@@ -340,3 +340,13 @@ test('Paige thinks it through and avoids stock names', () => {
   expect(system).toContain('Offer only the fifth');
   expect(system).toContain('Thorne, Blackwood');
 });
+
+test('first-message rules ask for a plan, short footing, distinct scenes and a self-check', () => {
+  const rules = paigeRules();
+  expect(rules).toContain('Plan before writing.');
+  expect(rules).toContain('The same scene reworded doesn\'t count as a new one.');
+  expect(rules).toContain('Never a backstory paragraph or a recap');
+  expect(rules).toContain('never a head-to-toe description');
+  expect(rules).toContain('Never one urgent order with only one way to answer it');
+  expect(rules).toContain('Before showing them, Paige checks each one');
+});

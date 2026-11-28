@@ -106,6 +106,17 @@ test('fixing steps Light thinking up to Medium, and leaves other settings alone'
   expect(thinkingFor(fixing, 'off')).toEqual({ source: 'off' });
 });
 
+test('writing first messages steps Light thinking up to Medium too', () => {
+  const turn = (role: 'user' | 'assistant', content: string) => ({ role, content, at: 0 });
+  const asked = { turns: [turn('assistant', 'Scenario saved.'), turn('user', 'Can you redo the first messages?')] } as never;
+  const offered = { turns: [turn('assistant', 'Want me to draft a few first messages for this?'), turn('user', 'yes please')] } as never;
+  const other = { turns: [turn('assistant', 'Who is she to him?'), turn('user', 'His sister.')] } as never;
+  expect(thinkingFor(asked, 'light')).toMatchObject({ effort: 'medium' });
+  expect(thinkingFor(offered, 'light')).toMatchObject({ effort: 'medium' });
+  expect(thinkingFor(other, 'light')).toMatchObject({ effort: 'low' });
+  expect(thinkingFor(asked, 'inherit')).toBeUndefined();
+});
+
 test('only new or changed looks count when fixing', () => {
   const { blocks } = cardToBlocks(card, entries, id, 1);
   expect(lookStatus(blocks)).toEqual({ added: [], changed: [] });

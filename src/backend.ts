@@ -36,8 +36,18 @@ function toBase64(bytes: Uint8Array): string {
   return btoa(raw);
 }
 
-/** Fixing a whole card takes more thought than building one section, so Light thinking steps up to Medium there. */
-export const thinkingFor = (session: Session, level: Thinking) => session.source && level === 'light' ? { source: 'custom', apiReasoning: true, effort: 'medium' } as const : REASONING[level];
+/** True when the reply about to be written is (or revises) first messages: asked for outright, or answering Paige's offer to draft them. */
+export function writingOpeners(session: Session): boolean {
+  const turns = session.turns ?? [];
+  const last = turns[turns.length - 1];
+  if (last?.role !== 'user') return false;
+  if (/first messages?|opening messages?|openers?|greetings?/i.test(last.content)) return true;
+  const before = turns[turns.length - 2];
+  return before?.role === 'assistant' && /first messages?/i.test(before.content) && /\?\s*$/.test(before.content.trim());
+}
+
+/** Fixing a whole card and writing first messages take more thought than building one section, so Light thinking steps up to Medium there. */
+export const thinkingFor = (session: Session, level: Thinking) => level === 'light' && (session.source || writingOpeners(session)) ? { source: 'custom', apiReasoning: true, effort: 'medium' } as const : REASONING[level];
 
 export function freshSession(mode: Mode): Session {
   return { version: 1, id: uuid(), mode, startedAt: Date.now(), turns: [{ role: 'assistant', content: greeting(mode), at: Date.now() }], blocks: [] };
