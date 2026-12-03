@@ -350,3 +350,12 @@ test('first-message rules ask for a plan, short footing, distinct scenes and a s
   expect(rules).toContain('Never one urgent order with only one way to answer it');
   expect(rules).toContain('Before showing them, Paige checks each one');
 });
+
+test('review rules: seen vs predicted, card vs preset, side characters with lives off-screen', () => {
+  const rules = paigeRules();
+  expect(rules).toContain("while {{user}} isn't around, so they can turn up with news");
+  const sys = buildMessages({ mode: 'full', blocks: [], turns: [{ role: 'user', content: 'hi' }], fixing: 'X' })[0].content as string;
+  expect(sys).toContain('The card says what, the preset says how.');
+  expect(sys).toContain('Predictions are fine; just call them that.');
+  expect(sys).toContain('so a guess never sounds like a finding');
+});
