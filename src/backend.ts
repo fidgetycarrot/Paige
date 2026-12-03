@@ -427,7 +427,7 @@ export function setupBackend(api: SpindleAPI) {
           }
         }
         for (const [index, entry] of plan.entries.entries()) {
-          await api.world_books.entries.create(book.id, { key: entry.key, comment: entry.comment, content: entry.content, constant: entry.constant, selective: false, disabled: false, case_sensitive: false, match_whole_words: true, order_value: 100 + index, extensions: { paige: { sessionId: current.id } } }, userId);
+          await api.world_books.entries.create(book.id, { key: entry.key, comment: entry.comment, content: entry.content, constant: entry.constant, selective: false, disabled: entry.disabled === true, case_sensitive: false, match_whole_words: true, order_value: 100 + index, extensions: { paige: { sessionId: current.id } } }, userId);
         }
         const fields = { ...plan.card, world_book_ids: [...new Set([...(old?.world_book_ids ?? []), book.id])] };
         const character = old ? await api.characters.update(old.id, fields, userId) : await api.characters.create({ ...fields, extensions: mark }, userId);
@@ -598,8 +598,8 @@ export function setupBackend(api: SpindleAPI) {
         if (!original) throw new Error('That card isn’t in Lumiverse anymore. Tick “Save as a copy” to save the fixes as a new card.');
         const mark = { sessionId: current.id };
         const notes = [...plan.notes];
-        const newEntry = (e: { comment: string; key: string[]; content: string; constant: boolean }, i: number) =>
-          ({ key: e.key, comment: e.comment, content: e.content, constant: e.constant, selective: false, disabled: false, case_sensitive: false, match_whole_words: true, order_value: 100 + i, extensions: { paige: mark } });
+        const newEntry = (e: { comment: string; key: string[]; content: string; constant: boolean; disabled?: boolean }, i: number) =>
+          ({ key: e.key, comment: e.comment, content: e.content, constant: e.constant, selective: false, disabled: e.disabled === true, case_sensitive: false, match_whole_words: true, order_value: 100 + i, extensions: { paige: mark } });
         let target = original;
         if (!asCopy) {
           for (const u of plan.updates) {

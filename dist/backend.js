@@ -86,6 +86,7 @@ var K = new Uint32Array([
 
 // src/blocks.ts
 var BLOCK_TYPES = ["Narrator", "Main character", "Side character", "Scenario", "Location", "Item", "Faction", "History", "Concept", "Lore", "Card field", "Persona", "First message", "Notes"];
+var NOTE_TYPES = ["Notes"];
 var LORE_TYPES = ["Location", "Item", "Faction", "History", "Concept"];
 var LABELS = {
   "main character": "Main character",
@@ -268,7 +269,8 @@ function looksFrom(blocks) {
   const looks = [];
   for (const b of blocks) {
     const kind = b.type === "Persona" ? "persona" : "character";
-    const parts = b.type === "Main character" ? pick(b.body, ["identity", "appearance & vibe", "body & intimate details"]) : b.type === "Side character" ? pick(b.body, ["identity", "appearance", "look"]) : b.type === "Persona" ? pick(b.body, ["identity", "appearance", "body & intimate details"]) : [];
+    const look = sections(b.body).has("appearance") || sections(b.body).has("appearance & vibe") ? "appearance" : "look";
+    const parts = b.type === "Main character" ? pick(b.body, ["identity", look === "look" ? "look" : "appearance & vibe", "body & intimate details"]) : b.type === "Side character" ? pick(b.body, ["identity", look]) : b.type === "Persona" ? pick(b.body, ["identity", look, "body & intimate details"]) : [];
     if (!parts.some((p) => !p.startsWith("## Identity")))
       continue;
     const name = b.type === "Persona" ? personaName(b) : b.name;
@@ -308,6 +310,120 @@ function lookStatus(blocks, sent = {}) {
   }
   return { added, changed };
 }
+var PEOPLE = ["Main character", "Side character", "Persona"];
+var APPEARANCE = /^[ \t]*#{2,3}[ \t]+[*_]*appearance(?:[ \t]*(?:&|and)[ \t]*vibe)?[*_]*[ \t]*#*[ \t]*$/im;
+var LOOK = /^[ \t]*#{2,3}[ \t]+[*_]*look[*_]*[ \t]*#*[ \t]*$/im;
+var HEADING = /^[ \t]*#{2,3}[ \t]+\S/m;
+function appearanceOf(body) {
+  const m = APPEARANCE.exec(body);
+  if (!m)
+    return "";
+  const rest = body.slice(m.index + m[0].length);
+  const next = HEADING.exec(rest);
+  return body.slice(m.index, m.index + m[0].length + (next ? next.index : rest.length)).trim();
+}
+var hasLook = (body) => {
+  const m = LOOK.exec(body);
+  if (!m)
+    return false;
+  const rest = body.slice(m.index + m[0].length);
+  const next = HEADING.exec(rest);
+  return !!rest.slice(0, next ? next.index : rest.length).trim();
+};
+function storyText(type, body) {
+  if (!PEOPLE.includes(type) || !hasLook(body))
+    return body;
+  const full = appearanceOf(body);
+  if (!full)
+    return body;
+  return body.replace(full, "").replace(/\n{3,}/g, `
+
+`).trim();
+}
+function withAppearance(body, appearance) {
+  if (!appearance || appearanceOf(body))
+    return body;
+  const m = LOOK.exec(body);
+  if (!m)
+    return `${body.trim()}
+
+${appearance}`;
+  const rest = body.slice(m.index + m[0].length);
+  const next = HEADING.exec(rest);
+  const at = m.index + m[0].length + (next ? next.index : rest.length);
+  return `${body.slice(0, at).trimEnd()}
+
+${appearance}${next ? `
+
+${body.slice(at).trimStart()}` : ""}`.trim();
+}
+var LOOKS_LABEL = "[Looks for pictures]";
+function looksEntry(blocks) {
+  const people = blocks.filter((b) => (b.type === "Main character" || b.type === "Side character") && storyText(b.type, b.body) !== b.body);
+  if (!people.length)
+    return "";
+  return `${LOOKS_LABEL}
+Everyone's full look, for pictures. This entry stays switched off; the story reads each person's short Look.
+
+${people.map((b) => `### ${b.name}
+${appearanceOf(b.body)}`).join(`
+
+`)}`;
+}
+function readLooksEntry(text) {
+  const out = new Map;
+  if (!text.startsWith(LOOKS_LABEL))
+    return out;
+  for (const part of text.split(/^###[ \t]+/m).slice(1)) {
+    const nl = part.indexOf(`
+`);
+    if (nl < 0)
+      continue;
+    const name = part.slice(0, nl).trim(), look = part.slice(nl + 1).trim();
+    if (name && look)
+      out.set(name.toLowerCase(), look);
+  }
+  return out;
+}
+var tokens = (text) => Math.round(text.length / 4);
+function cardSize(blocks) {
+  const size = { always: 0, people: 0, lore: 0 };
+  const narratorCard = blocks.some((b) => b.type === "Narrator");
+  const mains = blocks.filter((b) => b.type === "Main character");
+  for (const b of blocks) {
+    const t = tokens(storyText(b.type, b.body));
+    if (b.type === "Narrator" || b.type === "Scenario" || b.type === "Card field" || b.type === "Persona")
+      size.always += t;
+    else if (b.type === "Main character") {
+      if (!narratorCard && (b.source?.field === "description" || mains.length === 1 || b === mains[0]))
+        size.always += t;
+      else if (narratorCard)
+        size.people += t;
+      else
+        size.always += t;
+    } else if (b.type === "Side character")
+      size.people += t;
+    else if (b.type === "Lore") {
+      if (fieldOf(b.body, "Trigger words").trim().toLowerCase() === "(always on)")
+        size.always += t;
+      else
+        size.lore += t;
+    } else if (LORE_TYPES.includes(b.type))
+      size.lore += t;
+  }
+  if (narratorCard)
+    size.always += tokens(castList(blocks));
+  return size;
+}
+function sizeLine(size) {
+  const k = (n) => n >= 1000 ? `${(n / 1000).toFixed(1).replace(/\.0$/, "")}k` : String(n);
+  const parts = [`about ${k(size.always)} tokens always on`];
+  if (size.people)
+    parts.push(`${k(size.people)} more when the people come up`);
+  if (size.lore)
+    parts.push(`${k(size.lore)} more lore when it comes up`);
+  return parts.join(", ");
+}
 var PLAYER_RULE = "This is the human-controlled player. These are starting facts, not a script. During live play the human supplies their actions, dialogue, thoughts, feelings and decisions.";
 var CAST_LABEL = "[Cast]";
 function castList(blocks) {
@@ -338,13 +454,13 @@ function planCard(blocks, options = {}) {
     entries.push({ comment: "Cast list", key: [], content: cast, constant: true });
   for (const extra of narrators.length ? mains : mains.slice(1))
     entries.push({ comment: `Main character \xB7 ${extra.name}`, key: [extra.name, ...listOf(fieldOf(extra.body, "Aliases"))], content: `[Main character]
-${extra.body}`, constant: !narrators.length });
+${storyText("Main character", extra.body)}`, constant: !narrators.length });
   for (const extra of scenarios.slice(1))
     entries.push({ comment: "Scenario (more)", key: [], content: `[Scenario]
 ${extra.body}`, constant: true });
   for (const side of of("Side character")) {
     entries.push({ comment: `Side character \xB7 ${side.name}`, key: [side.name, ...listOf(fieldOf(side.body, "Aliases"))].slice(0, 12), content: `[Side character]
-${side.body}`, constant: false });
+${storyText("Side character", side.body)}`, constant: false });
   }
   for (const type of LORE_TYPES)
     for (const lore of of(type)) {
@@ -352,18 +468,21 @@ ${side.body}`, constant: false });
       entries.push({ comment: `${type} \xB7 ${lore.name}`, key: (triggers.length ? triggers : [lore.name]).slice(0, 16), content: `[${type}]
 ${lore.body}`, constant: false });
     }
+  const looks = looksEntry(blocks);
+  if (looks)
+    entries.push({ comment: "Looks for pictures (switched off)", key: [], content: looks, constant: false, disabled: true });
   const firsts = of("First message").filter((b) => b.keep !== false).map((b) => b.body.trim()).filter(Boolean);
   if (!firsts.length)
     notes.push("No first message is kept, so the chat will start empty.");
   const description = narrators[0] ? `[Narrator]
-${narrators[0].body.trim()}` : mains[0]?.body.trim() ?? [`${name}`, scenarios[0] ? "The story is set out in the scenario. Characters and lore are in the lorebook." : "Characters and lore are in the lorebook."].join(`
+${narrators[0].body.trim()}` : mains[0] ? storyText("Main character", mains[0].body).trim() : [`${name}`, scenarios[0] ? "The story is set out in the scenario. Characters and lore are in the lorebook." : "Characters and lore are in the lorebook."].join(`
 
 `);
   const personaBlock = of("Persona")[0];
   const realName = personaBlock ? personaName(personaBlock) : "";
   if (personaBlock && !realName)
     notes.push("Your persona doesn\u2019t have a real name yet (it says {{user}}), so it wasn\u2019t made. Open it in the notebook, give it a name, then press Update.");
-  const personaPlan = personaBlock && realName ? { name: realName, title: name, description: `${personaBlock.body.trim().replace(/\{\{\s*user\s*\}\}/gi, realName)}
+  const personaPlan = personaBlock && realName ? { name: realName, title: name, description: `${storyText("Persona", personaBlock.body).trim().replace(/\{\{\s*user\s*\}\}/gi, realName)}
 
 ${PLAYER_RULE}` } : null;
   if (of("Persona").length > 1)
@@ -595,6 +714,7 @@ function paigeRules() {
 ### Section notes: Persona ({{user}}'s own character)
 - Identity: Full name, Aliases, Age, Race / species, Role (who they are in this story).
 - Appearance: the same fields as the main character's Appearance & vibe, following the look rules. Non-human only: the same extra fields as the main character.
+- Look: two sentences at most, plain: apparent age and build, hair, eyes, the one or two details people know them by (anything not human comes first), and the usual outfit. Paige writes it herself from the Appearance once that's settled; don't ask {{user}} for it. This is what the story reads every turn; the full Appearance is for pictures.
 - Body & intimate details (NSFW only): same fields as the main character. Optional.
 - Presence & body language: what other characters notice.
 - Background: only what the people in this story would know or could find out.
@@ -604,15 +724,17 @@ function paigeRules() {
 - In the Persona block, write the persona's real name everywhere: in Name, Full name and all through the text. Never write {{user}} in a Persona block.
 - A persona describes. It never scripts: no example dialogue, no decisions or feelings {{user}} hasn't chosen. {{user}} plays them live.`);
   text = replaceOnce(text, "- Appearance & vibe: Height, Skin, Eyes, Hair, Face, Body type, Usual clothes, Overall vibe (what people think at first glance). Non-human only:", "- Appearance & vibe: " + LOOK_FIELDS + " Follow the look rules. Non-human only:");
-  text = replaceOnce(text, "- Presence & body language: posture, how they move, what their hands do. Used for action beats.", "- Presence & body language: first impression (what people think at first glance), posture, how they move, what their hands do. Used for action beats.");
-  text = replaceOnce(text, "- Look: one or two sentences. The one detail someone would use to describe them.", "- Appearance: the same fields as the main character's Appearance & vibe, following the look rules. Ask only for the one detail someone would use to describe them; fill in every other field yourself and show the section for keep or change. The rest of a side character stays short.");
+  text = replaceOnce(text, "- Presence & body language: posture, how they move, what their hands do. Used for action beats.", `- Look: two sentences at most, plain: apparent age and build, hair, eyes, the one or two details people know them by (anything not human comes first), and the usual outfit. Paige writes it herself from the Appearance once that's settled; don't ask {{user}} for it. This is what the story reads every turn; the full Appearance is for pictures.
+- Presence & body language: first impression (what people think at first glance), posture, how they move, what their hands do. Used for action beats.`);
+  text = replaceOnce(text, "- Look: one or two sentences. The one detail someone would use to describe them.", `- Appearance: the same fields as the main character's Appearance & vibe, following the look rules. Ask only for the one detail someone would use to describe them; fill in every other field yourself and show the section for keep or change. The rest of a side character stays short.
+- Look: two sentences at most, plain: apparent age and build, hair, eyes, the one or two details people know them by (anything not human comes first), and the usual outfit. Paige writes it herself from the Appearance once that's settled; don't ask {{user}} for it. This is what the story reads every turn; the full Appearance is for pictures.`);
   text = replaceOnce(text, "- Side character: Identity first, then the rest three or four sections per message. Side characters are short on purpose.", "- Side character: Identity first, then the rest three or four sections per message. Side characters are short on purpose, except their Appearance.");
   text = replaceOnce(text, "- Relationships: who, then the dynamic. Anyone who'll show up a lot is worth building as a side character next.", "- Relationships: start with {{user}}: where they stand with {{user}} right now (strangers, coworkers, rivals, old friends) and how much they trust them, so the story doesn't rush it. Then everyone else: who, then the dynamic. Anyone who'll show up a lot is worth building as a side character next.");
   text = replaceOnce(text, "- Function in the story: Why they show up, Connection to the main cast.", "- Function in the story: Why they show up, Connection to the main cast, With {{user}} (where they stand with {{user}} right now, one line).");
   text = replaceOnce(text, '"The kitchen" fires every time anyone mentions any kitchen. Blank keys on the name.', '"The kitchen" fires every time anyone mentions any kitchen. Blank keys on the name. Add the indirect ways people refer to it in a scene: nicknames, descriptions ("the blue-haired maid", "the scar", "that night"). Leave out everyday words that come up in every scene.');
   text = replaceOnce(text, "- Identity: Full name, Aliases (they become trigger words), Age, Race / species, Role.", '- Identity: Full name, Aliases (they become trigger words, so include what people call them in passing: "the blue-haired maid", "the new guard"), Age, Race / species, Role.');
   text = replaceOnce(text, "- Help {{user}} build any mix of: Main character, Side characters, Scenario,", "- Help {{user}} build any mix of: Narrator, Main character, Side characters, Scenario,");
-  text = replaceOnce(text, "- Where blocks go: Main character in the card's description.", "- Where blocks go: Main character, or Narrator on a narrator card, in the card's description. On a narrator card every person goes in the lorebook and loads when they come up, and the app adds a short always-on cast list so the narrator knows who exists. Keep each lead's sheet lean on a narrator card: fill what matters for this story and skip the rest, since several leads add up fast.");
+  text = replaceOnce(text, "- Where blocks go: Main character in the card's description.", "- Where blocks go: Main character, or Narrator on a narrator card, in the card's description. On a narrator card every person goes in the lorebook and loads when they come up, and the app adds a short always-on cast list so the narrator knows who exists. On a narrator card, the people load nearly every turn, so several leads add up fast: keep each lead's sheet closer to a side character's than a full main character's, about half its length. What earns room: Identity, Current status, Look, Presence, triggers, Core contradiction, Relationships and Voice. Backstory only what this story uses; Hobbies, Likes, Quirks and Personal goal a line each or skip; NSFW sections a few lines each, not every field.");
   text = replaceOnce(text, "- Ask, in one message: what to build first (menu: Main character, Side character, Scenario, Lore), NSFW on or off, and writing style (**embellished** or **direct**).", "- Ask, in one message: the pitch, NSFW on or off, and writing style (**embellished** or **direct**). Don't ask what to build first; the pitch decides that.");
   text = replaceOnce(text, "- Ask for the pitch in a few sentences: the character or world, and the story it's in. Restate it in 2-3 lines so {{user}} can correct it.", `- Ask for the pitch in a few sentences: the character or world, and the story it's in. Restate it in 2-3 lines so {{user}} can correct it.
 - Then call the card's shape yourself, in a line or two, with why. A **character card**: the story is about one person, and {{char}} is that person. A **narrator card**: the story is about a world, a group, or a journey through many places, or no one person is at the center, and {{char}} is the narrator running all of it. {{user}} can overrule you. If {{user}} already said what to build, go with that. Then start: the main character first on a character card; on a narrator card, the Narrator, then the Scenario, then the people.`);
@@ -633,6 +755,8 @@ function paigeRules() {
   text = replaceOnce(text, "- Scenario, Level of technology:", `- Scenario, Threads in motion: two or three smaller things already moving: who wants what, what they're doing about it right now, and what happens if nobody steps in. These are what the story brings to {{user}}, and first messages pull their lanes from them.
 - Scenario, Level of technology:`);
   text = replaceOnce(text, "- What they want: gives them something to push for, so scenes with them go somewhere.", "- What they want: gives them something to push for, so scenes with them go somewhere. Add, in a line, what they're doing about it while {{user}} isn't around, so they can turn up with news, a problem or a favor to ask.");
+  text = replaceOnce(text, "- Offer one short honest note: the weakest part of what was built and how to fix it.", `- Offer one short honest note: the weakest part of what was built and how to fix it.
+- Tell {{user}} the card's size in one line, from Card size in the notebook. If what's always on plus the people comes past about 6k tokens, say what you'd trim and offer to do it.`);
   return text;
 }
 var LOOK_FIELDS = 'Age & height, Body type (slim to heavyset, how toned or soft), Body shape (shoulders; chest and breast size, or "flat" for a flat-chested male; waist; hips; thighs; overall outline), Skin & marks (skin tone; lasting freckles, moles, scars, tattoos and where they are), Hair (colour, length, style, and how the bangs or fringe sit: blunt, swept to one side, parted, between the eyes, or none), Face (shape, jaw, cheekbones), Nose (size, shape), Eyes (colour; shape: upturned, downturned, almond, round, hooded or deep-set; lashes), Eyebrows (thickness, shape, colour), Mouth & extras (lips; teeth or fangs; lasting makeup, glasses, piercings), Usual outfit (the default: one garment at a time with colours, then shoes and accessories), Home outfit (what they wear off duty or at home, the same way; side characters only if they will be seen there).';
@@ -673,7 +797,8 @@ Names are where models are laziest, and {{user}} can smell it.
 - This is for new names. Names already on a card stay unless {{user}} asks to change them.`;
 var LOOK_RULES = `### Look rules (Appearance sections)
 - LumiCast reads these to draw every picture of a character, and it only keeps what's written. A face left vague comes out different in every picture.
-- The main character, every side character and the persona each get one Appearance section with every field filled, under the block's exact Name. That's the only place their look goes: don't scatter looks into other sections or other blocks, and other blocks refer to them by that same Name.
+- The main character, every side character and the persona each get one Appearance section with every field filled, under the block's exact Name, and right after it a Look section that sums it up in two sentences. Those are the only places their look goes: don't scatter looks into other sections or other blocks, and other blocks refer to them by that same Name.
+- The story model reads only the Look; the full Appearance stays in the notebook and on the card for pictures, out of the story's way. So the Look carries what the story needs to keep someone recognisable in prose, using the same words as the Appearance (same colours, same signature detail), and nothing the Appearance doesn't say.
 - One look per character. Usual outfit is the default; Home outfit is what they change into off duty, so they don't wear armor to bed. Any other outfits go in Notes.
 - If {{user}} hasn't decided a field, pick what fits the character and write it down. Faces always get Face, Nose, Eyes and Eyebrows. Mention what you picked in one line so {{user}} can change it.
 - Plain facts in both styles: "black hair", never "hair like ink". The look gets no flavor even in embellished style.
@@ -735,6 +860,7 @@ function sheetText(blocks, fixing = false) {
   }
   return [
     "### The notebook (saved pieces, newest version of each)",
+    ...pieces.some((b) => !NOTE_TYPES.includes(b.type)) ? [`Card size: ${sizeLine(cardSize(blocks))} (rough tokens the story model reads each turn).`] : [],
     ...full,
     ...short.length ? [`More pieces, too many to show in full (names and first lines only; ask {{user}} to paste one if you need it):
 ${short.join(`
@@ -765,6 +891,7 @@ The card is "${card}". All of its pieces are in the notebook below, as they are 
   - The relationship moves too fast: the card never says where they stand with {{user}} right now.
   - The same outfit in every scene: no Home outfit.
   - Contradictions or a character described two ways: the same fact lives in two pieces.
+  - Lore-heavy, hard to follow, characters drift or blur: the card is too big for the story to hold (see Card size in the notebook). Usual causes: full looks on the story's path (a person with an Appearance but no Look section; add the two-sentence Look and the full Appearance moves off the story's path), long lead sheets on a narrator card, the same person in two lorebooks, or lore that comes up every turn.
 - Look at the card as a whole before blaming one line: does the premise fit what {{user}} wants to play? Does {{user}}'s character get fun things to do in it? Does the story have somewhere to go after its first scene? Does the main character have behavior that pulls the story forward, or only flavor?
 - Then size the fix honestly, and say which size and why:
   - Tweak: the piece works, one or two lines are wrong. Change those lines.
@@ -977,7 +1104,9 @@ function cardToBlocks(card, entries, id = () => uuid(), now = Date.now()) {
   const greetings = [card.first_mes, ...card.alternate_greetings ?? []].map((g) => (g ?? "").replace(/\r/g, "").trim()).filter(Boolean);
   greetings.forEach((g, i) => add("First message", `First message ${i + 1}`, g, { keep: true }));
   const castEntry = entries.find((e) => !e.disabled && !!e.extensions?.paige && e.content.startsWith(CAST_LABEL));
-  const live = entries.filter((e) => !e.disabled && e !== castEntry);
+  const looksStore = entries.find((e) => !!e.extensions?.paige && e.content.startsWith(LOOKS_LABEL));
+  const fullLooks = readLooksEntry(looksStore?.content ?? "");
+  const live = entries.filter((e) => !e.disabled && e !== castEntry && !(!!e.extensions?.paige && e.content.startsWith(LOOKS_LABEL)));
   const used = live.slice(0, MAX_ENTRIES);
   for (const entry of used) {
     const mine = !!entry.extensions?.paige && PAIGE_LABEL.test(entry.content);
@@ -995,10 +1124,15 @@ Trigger words: ${entry.constant ? ALWAYS : entry.key.join(", ")}`;
 ${entry.content}`, { source: { entryId: entry.id, bookId: entry.world_book_id, foreign: true } });
     }
   }
+  for (const b of blocks)
+    if ((b.type === "Main character" || b.type === "Side character") && fullLooks.has(b.name.toLowerCase())) {
+      b.body = withAppearance(b.body, fullLooks.get(b.name.toLowerCase()));
+      b.origin = b.body;
+    }
   const paigeBook = entries.find((e) => e.extensions?.paige)?.world_book_id;
   return {
     blocks,
-    source: { characterId: card.id, name: card.name, bookIds: [...card.world_book_ids], entryIds: used.map((e) => e.id), greetings, skipped: live.length - used.length, broughtAt: now, ...paigeBook ? { paigeBookId: paigeBook } : {}, ...castEntry ? { castEntryId: castEntry.id, cast: castEntry.content } : {} }
+    source: { characterId: card.id, name: card.name, bookIds: [...card.world_book_ids], entryIds: used.map((e) => e.id), greetings, skipped: live.length - used.length, broughtAt: now, ...paigeBook ? { paigeBookId: paigeBook } : {}, ...castEntry ? { castEntryId: castEntry.id, cast: castEntry.content } : {}, ...looksStore ? { looksEntryId: looksStore.id, looks: looksStore.content } : {} }
   };
 }
 function entryFor(block, narratorCard = false) {
@@ -1013,13 +1147,13 @@ function entryFor(block, narratorCard = false) {
   const aliases = listOf(fieldOf(block.body, "Aliases"));
   if (block.type === "Main character")
     return { comment: `Main character \xB7 ${block.name}`, key: [block.name, ...aliases], content: `[Main character]
-${block.body}`, constant: !narratorCard, foreign: false };
+${storyText("Main character", block.body)}`, constant: !narratorCard, foreign: false };
   if (block.type === "Scenario")
     return { comment: "Scenario (more)", key: [], content: `[Scenario]
 ${block.body}`, constant: true, foreign: false };
   if (block.type === "Side character")
     return { comment: `Side character \xB7 ${block.name}`, key: [block.name, ...aliases].slice(0, 12), content: `[Side character]
-${block.body}`, constant: false, foreign: false };
+${storyText("Side character", block.body)}`, constant: false, foreign: false };
   const triggers = listOf(fieldOf(block.body, "Trigger words"));
   return { comment: `${block.type} \xB7 ${block.name}`, key: (triggers.length ? triggers : [block.name]).slice(0, 16), content: `[${block.type}]
 ${block.body}`, constant: false, foreign: false };
@@ -1036,7 +1170,7 @@ function planFix(blocks, source) {
     const block = fromField(field);
     if (block && changed(block)) {
       patch[field] = block.type === "Narrator" ? `[Narrator]
-${withoutAddedName(block)}` : withoutAddedName(block);
+${withoutAddedName(block)}` : storyText(block.type, withoutAddedName(block));
       summary.push(`card ${field === "description" ? "description" : field === "scenario" ? "scenario" : FIELD_NAMES[field].toLowerCase()}`);
     }
   }
@@ -1056,7 +1190,7 @@ ${block.body.trim()}`;
         notes.push("There is already a narrator, so the second one was left out.");
     } else if (block.type === "Main character") {
       if (!hadDescription && patch.description === undefined) {
-        patch.description = block.body.trim();
+        patch.description = storyText("Main character", block.body).trim();
         summary.push("card description");
       } else {
         create.push(entryFor(block, narratorCard));
@@ -1115,13 +1249,24 @@ ${block.body.trim()}`;
       summary.push("new lorebook entry: cast list");
     }
   }
+  const looks = looksEntry(blocks);
+  const looksPlan = { comment: "Looks for pictures (switched off)", key: [], content: looks, constant: false, disabled: true };
+  if (source.looksEntryId) {
+    if (looks && looks !== source.looks) {
+      updates.push({ entryId: source.looksEntryId, plan: looksPlan });
+      summary.push("looks for pictures");
+    }
+  } else if (looks) {
+    create.push(looksPlan);
+    summary.push("new switched-off entry: looks for pictures");
+  }
   if (disable.length)
     summary.push(`${disable.length} lorebook ${disable.length === 1 ? "entry" : "entries"} switched off`);
   const personaBlock = blocks.find((b) => b.type === "Persona");
   const realName = personaBlock ? personaName(personaBlock) : "";
   if (personaBlock && !realName)
     notes.push("Your persona doesn\u2019t have a real name yet (it says {{user}}), so it wasn\u2019t made. Give it a name in the notebook first.");
-  const persona = personaBlock && realName ? { name: realName, title: source.name, description: `${personaBlock.body.trim().replace(/\{\{\s*user\s*\}\}/gi, realName)}
+  const persona = personaBlock && realName ? { name: realName, title: source.name, description: `${storyText("Persona", personaBlock.body).trim().replace(/\{\{\s*user\s*\}\}/gi, realName)}
 
 ${PLAYER_RULE}` } : null;
   return { patch, updates, disable, create, persona, notes, summary };
@@ -1840,7 +1985,7 @@ function setupBackend(api) {
           }
         }
         for (const [index, entry] of plan.entries.entries()) {
-          await api.world_books.entries.create(book.id, { key: entry.key, comment: entry.comment, content: entry.content, constant: entry.constant, selective: false, disabled: false, case_sensitive: false, match_whole_words: true, order_value: 100 + index, extensions: { paige: { sessionId: current.id } } }, userId);
+          await api.world_books.entries.create(book.id, { key: entry.key, comment: entry.comment, content: entry.content, constant: entry.constant, selective: false, disabled: entry.disabled === true, case_sensitive: false, match_whole_words: true, order_value: 100 + index, extensions: { paige: { sessionId: current.id } } }, userId);
         }
         const fields = { ...plan.card, world_book_ids: [...new Set([...old?.world_book_ids ?? [], book.id])] };
         const character = old ? await api.characters.update(old.id, fields, userId) : await api.characters.create({ ...fields, extensions: mark }, userId);
@@ -2033,7 +2178,7 @@ ${body}` }],
           throw new Error("That card isn\u2019t in Lumiverse anymore. Tick \u201CSave as a copy\u201D to save the fixes as a new card.");
         const mark = { sessionId: current.id };
         const notes = [...plan.notes];
-        const newEntry = (e, i) => ({ key: e.key, comment: e.comment, content: e.content, constant: e.constant, selective: false, disabled: false, case_sensitive: false, match_whole_words: true, order_value: 100 + i, extensions: { paige: mark } });
+        const newEntry = (e, i) => ({ key: e.key, comment: e.comment, content: e.content, constant: e.constant, selective: false, disabled: e.disabled === true, case_sensitive: false, match_whole_words: true, order_value: 100 + i, extensions: { paige: mark } });
         let target = original;
         if (!asCopy) {
           for (const u of plan.updates) {

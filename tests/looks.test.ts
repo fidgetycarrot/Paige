@@ -1,0 +1,74 @@
+import { expect, test } from 'bun:test';
+import { appearanceOf, cardSize, looksFrom, LOOKS_LABEL, planCard, sizeLine, storyText, type Block } from '../src/blocks';
+import { cardToBlocks, planFix, type EntryIn } from '../src/fix';
+import { buildMessages, paigeRules } from '../src/prompt';
+
+const APPEAR = `## Appearance\nAge & height: fifties, 5'9"\nHair: grey, pulled into a tight bun\nEyes: brown, hooded\nSkin & marks: burn scar across the back of the left hand\nUsual outfit: brown wool dress, stained leather apron`;
+const marta = `Name: Marta Lindner\n## Identity\nFull name: Marta Lindner\nRole: runs the bathhouse\n${APPEAR}\n## Look\nA broad, grey-haired woman in her fifties with a burn scar across her left hand, in a brown wool dress and stained leather apron.\n## What they want\nKeep the bathhouse open.`;
+const mainBody = `Name: Ilse Brandt\n## Identity\nFull name: Ilse Brandt\n## Appearance & vibe\nHair: black, cropped short\nEyes: green\n## Look\nA wiry woman with cropped black hair and green eyes.\n## Voice & example dialogue\nTone: dry`;
+const old = `Name: Tara Novak\n## Identity\nFull name: Tara Novak\n## Appearance\nHair: red, long\n## Behavior\n- When teased, she teases back.`;
+const block = (type: Block['type'], name: string, body: string): Block => ({ id: name, type, name, body, updatedAt: 1 });
+const blocks = [block('Main character', 'Ilse Brandt', mainBody), block('Side character', 'Marta Lindner', marta), block('Side character', 'Tara Novak', old)];
+
+test('the story reads the short Look; the full Appearance comes off only when a Look stands in for it', () => {
+  const story = storyText('Side character', marta);
+  expect(story).toContain('## Look');
+  expect(story).not.toContain('Hair: grey');
+  expect(story).toContain('## What they want');
+  expect(storyText('Side character', old)).toBe(old);
+  expect(storyText('Location', marta)).toBe(marta);
+});
+
+test('a new card keeps full looks in one switched-off entry, and LumiCast still gets the full look', () => {
+  const plan = planCard(blocks);
+  expect(plan.card.description).toContain('## Look');
+  expect(plan.card.description).not.toContain('## Appearance');
+  const side = plan.entries.find(e => e.comment.includes('Marta'))!;
+  expect(side.content).not.toContain('Hair: grey');
+  const looks = plan.entries.find(e => e.disabled)!;
+  expect(looks.content.startsWith(LOOKS_LABEL)).toBe(true);
+  expect(looks.content).toContain('### Marta Lindner');
+  expect(looks.content).toContain('Hair: grey, pulled into a tight bun');
+  expect(looks.content).not.toContain('Tara Novak');
+  const sent = looksFrom(blocks);
+  expect(sent.find(l => l.name === 'Marta Lindner')!.description).toContain('Hair: grey');
+  expect(sent.find(l => l.name === 'Marta Lindner')!.description).not.toContain('A broad, grey-haired woman');
+});
+
+test('bringing the card back puts the full looks back, and an untouched card saves nothing', () => {
+  const plan = planCard(blocks);
+  const entries: EntryIn[] = plan.entries.map((e, i) => ({ id: `e${i}`, world_book_id: 'b', key: e.key, content: e.content, comment: e.comment, constant: e.constant, disabled: !!e.disabled, extensions: { paige: { sessionId: 's' } } }));
+  const card = { id: 'c', name: 'Ilse Brandt', description: plan.card.description, personality: '', scenario: '', first_mes: '', mes_example: '', system_prompt: '', post_history_instructions: '', alternate_greetings: [], world_book_ids: ['b'] };
+  const { blocks: back, source } = cardToBlocks(card, entries);
+  const m = back.find(b => b.name === 'Marta Lindner')!;
+  expect(appearanceOf(m.body)).toContain('Hair: grey');
+  expect(back.find(b => b.type === 'Main character')!.body).toContain('Hair: black, cropped short');
+  expect(back.some(b => b.type === 'Lore')).toBe(false);
+  const none = planFix(back, source);
+  expect(none.updates).toEqual([]);
+  expect(none.create).toEqual([]);
+  expect(none.patch.description).toBeUndefined();
+  // A changed look updates the switched-off entry; the story entry stays short.
+  m.body = m.body.replace('grey, pulled into a tight bun', 'white, in a loose braid');
+  const fix = planFix(back, source);
+  const looks = fix.updates.find(u => u.plan.disabled)!;
+  expect(looks.plan.content).toContain('white, in a loose braid');
+  const story = fix.updates.find(u => u.plan.comment.includes('Marta') && !u.plan.disabled);
+  expect(story?.plan.content ?? '').not.toContain('loose braid');
+});
+
+test('card size counts what the story reads, not the full looks', () => {
+  const size = cardSize(blocks);
+  expect(size.always).toBe(Math.round(storyText('Main character', mainBody).length / 4));
+  expect(size.people).toBeGreaterThan(0);
+  expect(sizeLine({ always: 3200, people: 4000, lore: 0 })).toBe('about 3.2k tokens always on, 4k more when the people come up');
+  const sys = buildMessages({ mode: 'full', blocks, turns: [{ role: 'user', content: 'hi' }] })[0].content as string;
+  expect(sys).toContain('Card size: about');
+});
+
+test('Paige writes a Look for every person, keeps narrator leads lean, and says the size at the hand-off', () => {
+  const rules = paigeRules();
+  expect(rules.match(/- Look: two sentences at most/g)?.length).toBe(3);
+  expect(rules).toContain('about half its length');
+  expect(rules).toContain("Tell {{user}} the card's size in one line");
+});

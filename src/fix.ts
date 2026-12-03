@@ -1,5 +1,5 @@
 /** Bringing a card back to Paige: card → notebook pieces, and the notebook's changes → back to the card. No host calls here. */
-import { CAST_LABEL, castList, fieldOf, LORE_TYPES, listOf, personaName, PLAYER_RULE, withoutAddedName, type Block, type BlockType, type CardField, type EntryPlan } from './blocks';
+import { CAST_LABEL, castList, fieldOf, LOOKS_LABEL, looksEntry, LORE_TYPES, listOf, personaName, PLAYER_RULE, readLooksEntry, storyText, withAppearance, withoutAddedName, type Block, type BlockType, type CardField, type EntryPlan } from './blocks';
 import { uuid } from './safe-id';
 
 /** The card fields Paige can fix besides the description and scenario, with the names she uses for them. */
@@ -22,6 +22,8 @@ export interface CardSource {
   paigeBookId?: string;
   /** A narrator card's cast list entry, which Paige keeps up to date herself, and its text when it was brought. */
   castEntryId?: string; cast?: string;
+  /** The switched-off entry with everyone's full look, and its text when it was brought. */
+  looksEntryId?: string; looks?: string;
   /** Entries left out because the lorebook was very big; they stay as they are. */
   skipped: number;
   broughtAt: number;
@@ -48,7 +50,10 @@ export function cardToBlocks(card: CardIn, entries: EntryIn[], id: () => string 
   greetings.forEach((g, i) => add('First message', `First message ${i + 1}`, g, { keep: true }));
   // The cast list isn't a piece: Paige rebuilds it from the people in the notebook.
   const castEntry = entries.find(e => !e.disabled && !!e.extensions?.paige && e.content.startsWith(CAST_LABEL));
-  const live = entries.filter(e => !e.disabled && e !== castEntry);
+  // The full looks live in a switched-off entry; they go back into each person's piece so Paige (and LumiCast) see them whole.
+  const looksStore = entries.find(e => !!e.extensions?.paige && e.content.startsWith(LOOKS_LABEL));
+  const fullLooks = readLooksEntry(looksStore?.content ?? '');
+  const live = entries.filter(e => !e.disabled && e !== castEntry && !(!!e.extensions?.paige && e.content.startsWith(LOOKS_LABEL)));
   const used = live.slice(0, MAX_ENTRIES);
   for (const entry of used) {
     const mine = !!entry.extensions?.paige && PAIGE_LABEL.test(entry.content);
@@ -63,10 +68,13 @@ export function cardToBlocks(card: CardIn, entries: EntryIn[], id: () => string 
       add('Lore', name, `${head}\n\n${entry.content}`, { source: { entryId: entry.id, bookId: entry.world_book_id, foreign: true } });
     }
   }
+  for (const b of blocks) if ((b.type === 'Main character' || b.type === 'Side character') && fullLooks.has(b.name.toLowerCase())) {
+    b.body = withAppearance(b.body, fullLooks.get(b.name.toLowerCase())!); b.origin = b.body;
+  }
   const paigeBook = entries.find(e => e.extensions?.paige)?.world_book_id;
   return {
     blocks,
-    source: { characterId: card.id, name: card.name, bookIds: [...card.world_book_ids], entryIds: used.map(e => e.id), greetings, skipped: live.length - used.length, broughtAt: now, ...(paigeBook ? { paigeBookId: paigeBook } : {}), ...(castEntry ? { castEntryId: castEntry.id, cast: castEntry.content } : {}) },
+    source: { characterId: card.id, name: card.name, bookIds: [...card.world_book_ids], entryIds: used.map(e => e.id), greetings, skipped: live.length - used.length, broughtAt: now, ...(paigeBook ? { paigeBookId: paigeBook } : {}), ...(castEntry ? { castEntryId: castEntry.id, cast: castEntry.content } : {}), ...(looksStore ? { looksEntryId: looksStore.id, looks: looksStore.content } : {}) },
   };
 }
 
@@ -82,9 +90,9 @@ export function entryFor(block: Block, narratorCard = false): EntryPlan & { fore
     return { comment: block.name, key: key.length || always ? key : [block.name], content: body, constant: always, foreign: true };
   }
   const aliases = listOf(fieldOf(block.body, 'Aliases'));
-  if (block.type === 'Main character') return { comment: `Main character · ${block.name}`, key: [block.name, ...aliases], content: `[Main character]\n${block.body}`, constant: !narratorCard, foreign: false };
+  if (block.type === 'Main character') return { comment: `Main character · ${block.name}`, key: [block.name, ...aliases], content: `[Main character]\n${storyText('Main character', block.body)}`, constant: !narratorCard, foreign: false };
   if (block.type === 'Scenario') return { comment: 'Scenario (more)', key: [], content: `[Scenario]\n${block.body}`, constant: true, foreign: false };
-  if (block.type === 'Side character') return { comment: `Side character · ${block.name}`, key: [block.name, ...aliases].slice(0, 12), content: `[Side character]\n${block.body}`, constant: false, foreign: false };
+  if (block.type === 'Side character') return { comment: `Side character · ${block.name}`, key: [block.name, ...aliases].slice(0, 12), content: `[Side character]\n${storyText('Side character', block.body)}`, constant: false, foreign: false };
   const triggers = listOf(fieldOf(block.body, 'Trigger words'));
   return { comment: `${block.type} · ${block.name}`, key: (triggers.length ? triggers : [block.name]).slice(0, 16), content: `[${block.type}]\n${block.body}`, constant: false, foreign: false };
 }
@@ -114,7 +122,7 @@ export function planFix(blocks: Block[], source: CardSource): FixPlan {
   // Card fields
   for (const field of ['description', 'scenario', ...Object.keys(FIELD_NAMES)] as CardField[]) {
     const block = fromField(field);
-    if (block && changed(block)) { patch[field] = block.type === 'Narrator' ? `[Narrator]\n${withoutAddedName(block)}` : withoutAddedName(block); summary.push(`card ${field === 'description' ? 'description' : field === 'scenario' ? 'scenario' : FIELD_NAMES[field as keyof typeof FIELD_NAMES].toLowerCase()}`); }
+    if (block && changed(block)) { patch[field] = block.type === 'Narrator' ? `[Narrator]\n${withoutAddedName(block)}` : storyText(block.type, withoutAddedName(block)); summary.push(`card ${field === 'description' ? 'description' : field === 'scenario' ? 'scenario' : FIELD_NAMES[field as keyof typeof FIELD_NAMES].toLowerCase()}`); }
   }
   const hadDescription = !!fromField('description'), hadScenario = !!fromField('scenario');
   for (const block of blocks.filter(b => !b.source)) {
@@ -126,7 +134,7 @@ export function planFix(blocks: Block[], source: CardSource): FixPlan {
         if (was?.type === 'Main character') { create.push(entryFor({ ...was, body: withoutAddedName(was) }, true)); summary.push(`new lorebook entry: ${was.name}`); }
       } else notes.push('There is already a narrator, so the second one was left out.');
     } else if (block.type === 'Main character') {
-      if (!hadDescription && patch.description === undefined) { patch.description = block.body.trim(); summary.push('card description'); }
+      if (!hadDescription && patch.description === undefined) { patch.description = storyText('Main character', block.body).trim(); summary.push('card description'); }
       else { create.push(entryFor(block, narratorCard)); summary.push(`new lorebook entry: ${block.name}`); }
     } else if (block.type === 'Scenario') {
       if (!hadScenario && patch.scenario === undefined) { patch.scenario = block.body.trim(); summary.push('card scenario'); }
@@ -160,11 +168,15 @@ export function planFix(blocks: Block[], source: CardSource): FixPlan {
     if (source.castEntryId) { if (cast && cast !== source.cast) { updates.push({ entryId: source.castEntryId, plan }); summary.push('cast list'); } }
     else if (cast) { create.push(plan); summary.push('new lorebook entry: cast list'); }
   }
+  const looks = looksEntry(blocks);
+  const looksPlan: EntryPlan = { comment: 'Looks for pictures (switched off)', key: [], content: looks, constant: false, disabled: true };
+  if (source.looksEntryId) { if (looks && looks !== source.looks) { updates.push({ entryId: source.looksEntryId, plan: looksPlan }); summary.push('looks for pictures'); } }
+  else if (looks) { create.push(looksPlan); summary.push('new switched-off entry: looks for pictures'); }
   if (disable.length) summary.push(`${disable.length} lorebook ${disable.length === 1 ? 'entry' : 'entries'} switched off`);
   // Persona, made the same way as for a new card
   const personaBlock = blocks.find(b => b.type === 'Persona');
   const realName = personaBlock ? personaName(personaBlock) : '';
   if (personaBlock && !realName) notes.push('Your persona doesn’t have a real name yet (it says {{user}}), so it wasn’t made. Give it a name in the notebook first.');
-  const persona = personaBlock && realName ? { name: realName, title: source.name, description: `${personaBlock.body.trim().replace(/\{\{\s*user\s*\}\}/gi, realName)}\n\n${PLAYER_RULE}` } : null;
+  const persona = personaBlock && realName ? { name: realName, title: source.name, description: `${storyText('Persona', personaBlock.body).trim().replace(/\{\{\s*user\s*\}\}/gi, realName)}\n\n${PLAYER_RULE}` } : null;
   return { patch, updates, disable, create, persona, notes, summary };
 }

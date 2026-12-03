@@ -1,5 +1,5 @@
 import { CARD } from './paige-card';
-import { BLOCK_TYPES, fence, type Block, type Mode } from './blocks';
+import { BLOCK_TYPES, cardSize, fence, NOTE_TYPES, sizeLine, type Block, type Mode } from './blocks';
 
 /** Swap one exact passage of Dei's text. Throws if the passage is missing, so a changed card can't silently skip an edit. */
 function replaceOnce(text: string, find: string, replace: string): string {
@@ -47,6 +47,7 @@ export function paigeRules(): string {
 ### Section notes: Persona ({{user}}'s own character)
 - Identity: Full name, Aliases, Age, Race / species, Role (who they are in this story).
 - Appearance: the same fields as the main character's Appearance & vibe, following the look rules. Non-human only: the same extra fields as the main character.
+- Look: two sentences at most, plain: apparent age and build, hair, eyes, the one or two details people know them by (anything not human comes first), and the usual outfit. Paige writes it herself from the Appearance once that's settled; don't ask {{user}} for it. This is what the story reads every turn; the full Appearance is for pictures.
 - Body & intimate details (NSFW only): same fields as the main character. Optional.
 - Presence & body language: what other characters notice.
 - Background: only what the people in this story would know or could find out.
@@ -60,10 +61,10 @@ export function paigeRules(): string {
     '- Appearance & vibe: ' + LOOK_FIELDS + ' Follow the look rules. Non-human only:');
   text = replaceOnce(text,
     '- Presence & body language: posture, how they move, what their hands do. Used for action beats.',
-    '- Presence & body language: first impression (what people think at first glance), posture, how they move, what their hands do. Used for action beats.');
+    '- Look: two sentences at most, plain: apparent age and build, hair, eyes, the one or two details people know them by (anything not human comes first), and the usual outfit. Paige writes it herself from the Appearance once that\'s settled; don\'t ask {{user}} for it. This is what the story reads every turn; the full Appearance is for pictures.\n- Presence & body language: first impression (what people think at first glance), posture, how they move, what their hands do. Used for action beats.');
   text = replaceOnce(text,
     '- Look: one or two sentences. The one detail someone would use to describe them.',
-    '- Appearance: the same fields as the main character\'s Appearance & vibe, following the look rules. Ask only for the one detail someone would use to describe them; fill in every other field yourself and show the section for keep or change. The rest of a side character stays short.');
+    '- Appearance: the same fields as the main character\'s Appearance & vibe, following the look rules. Ask only for the one detail someone would use to describe them; fill in every other field yourself and show the section for keep or change. The rest of a side character stays short.\n- Look: two sentences at most, plain: apparent age and build, hair, eyes, the one or two details people know them by (anything not human comes first), and the usual outfit. Paige writes it herself from the Appearance once that\'s settled; don\'t ask {{user}} for it. This is what the story reads every turn; the full Appearance is for pictures.');
   text = replaceOnce(text,
     '- Side character: Identity first, then the rest three or four sections per message. Side characters are short on purpose.',
     '- Side character: Identity first, then the rest three or four sections per message. Side characters are short on purpose, except their Appearance.');
@@ -85,7 +86,7 @@ export function paigeRules(): string {
     '- Help {{user}} build any mix of: Narrator, Main character, Side characters, Scenario,');
   text = replaceOnce(text,
     '- Where blocks go: Main character in the card\'s description.',
-    '- Where blocks go: Main character, or Narrator on a narrator card, in the card\'s description. On a narrator card every person goes in the lorebook and loads when they come up, and the app adds a short always-on cast list so the narrator knows who exists. Keep each lead\'s sheet lean on a narrator card: fill what matters for this story and skip the rest, since several leads add up fast.');
+    '- Where blocks go: Main character, or Narrator on a narrator card, in the card\'s description. On a narrator card every person goes in the lorebook and loads when they come up, and the app adds a short always-on cast list so the narrator knows who exists. On a narrator card, the people load nearly every turn, so several leads add up fast: keep each lead\'s sheet closer to a side character\'s than a full main character\'s, about half its length. What earns room: Identity, Current status, Look, Presence, triggers, Core contradiction, Relationships and Voice. Backstory only what this story uses; Hobbies, Likes, Quirks and Personal goal a line each or skip; NSFW sections a few lines each, not every field.');
   text = replaceOnce(text,
     '- Ask, in one message: what to build first (menu: Main character, Side character, Scenario, Lore), NSFW on or off, and writing style (**embellished** or **direct**).',
     '- Ask, in one message: the pitch, NSFW on or off, and writing style (**embellished** or **direct**). Don\'t ask what to build first; the pitch decides that.');
@@ -115,6 +116,9 @@ export function paigeRules(): string {
   text = replaceOnce(text,
     '- What they want: gives them something to push for, so scenes with them go somewhere.',
     '- What they want: gives them something to push for, so scenes with them go somewhere. Add, in a line, what they\'re doing about it while {{user}} isn\'t around, so they can turn up with news, a problem or a favor to ask.');
+  text = replaceOnce(text,
+    '- Offer one short honest note: the weakest part of what was built and how to fix it.',
+    '- Offer one short honest note: the weakest part of what was built and how to fix it.\n- Tell {{user}} the card\'s size in one line, from Card size in the notebook. If what\'s always on plus the people comes past about 6k tokens, say what you\'d trim and offer to do it.');
   return text;
 }
 
@@ -163,7 +167,8 @@ Names are where models are laziest, and {{user}} can smell it.
 /** How looks are written, because LumiCast turns them into image tags and keeps only what's stated. */
 const LOOK_RULES = `### Look rules (Appearance sections)
 - LumiCast reads these to draw every picture of a character, and it only keeps what's written. A face left vague comes out different in every picture.
-- The main character, every side character and the persona each get one Appearance section with every field filled, under the block's exact Name. That's the only place their look goes: don't scatter looks into other sections or other blocks, and other blocks refer to them by that same Name.
+- The main character, every side character and the persona each get one Appearance section with every field filled, under the block's exact Name, and right after it a Look section that sums it up in two sentences. Those are the only places their look goes: don't scatter looks into other sections or other blocks, and other blocks refer to them by that same Name.
+- The story model reads only the Look; the full Appearance stays in the notebook and on the card for pictures, out of the story's way. So the Look carries what the story needs to keep someone recognisable in prose, using the same words as the Appearance (same colours, same signature detail), and nothing the Appearance doesn't say.
 - One look per character. Usual outfit is the default; Home outfit is what they change into off duty, so they don't wear armor to bed. Any other outfits go in Notes.
 - If {{user}} hasn't decided a field, pick what fits the character and write it down. Faces always get Face, Nose, Eyes and Eyebrows. Mention what you picked in one line so {{user}} can change it.
 - Plain facts in both styles: "black hair", never "hair like ink". The look gets no flavor even in embellished style.
@@ -224,7 +229,9 @@ export function sheetText(blocks: Block[], fixing = false): string {
     else short.push(`- ${block.type}: ${block.name} — ${block.body.replace(/^Name:.*\n?/im, '').trim().split('\n')[0].slice(0, 100)}`);
   }
   return [
-    '### The notebook (saved pieces, newest version of each)', ...full,
+    '### The notebook (saved pieces, newest version of each)',
+    ...(pieces.some(b => !NOTE_TYPES.includes(b.type)) ? [`Card size: ${sizeLine(cardSize(blocks))} (rough tokens the story model reads each turn).`] : []),
+    ...full,
     ...(short.length ? [`More pieces, too many to show in full (names and first lines only; ask {{user}} to paste one if you need it):\n${short.join('\n')}`] : []),
     ...(!fixing && firsts.length ? [`First messages saved so far: ${firsts.length}.`] : []),
   ].join('\n\n');
@@ -252,6 +259,7 @@ The card is "${card}". All of its pieces are in the notebook below, as they are 
   - The relationship moves too fast: the card never says where they stand with {{user}} right now.
   - The same outfit in every scene: no Home outfit.
   - Contradictions or a character described two ways: the same fact lives in two pieces.
+  - Lore-heavy, hard to follow, characters drift or blur: the card is too big for the story to hold (see Card size in the notebook). Usual causes: full looks on the story's path (a person with an Appearance but no Look section; add the two-sentence Look and the full Appearance moves off the story's path), long lead sheets on a narrator card, the same person in two lorebooks, or lore that comes up every turn.
 - Look at the card as a whole before blaming one line: does the premise fit what {{user}} wants to play? Does {{user}}'s character get fun things to do in it? Does the story have somewhere to go after its first scene? Does the main character have behavior that pulls the story forward, or only flavor?
 - Then size the fix honestly, and say which size and why:
   - Tweak: the piece works, one or two lines are wrong. Change those lines.

@@ -176,7 +176,8 @@ function looksFrom(blocks) {
   const looks = [];
   for (const b of blocks) {
     const kind = b.type === "Persona" ? "persona" : "character";
-    const parts = b.type === "Main character" ? pick(b.body, ["identity", "appearance & vibe", "body & intimate details"]) : b.type === "Side character" ? pick(b.body, ["identity", "appearance", "look"]) : b.type === "Persona" ? pick(b.body, ["identity", "appearance", "body & intimate details"]) : [];
+    const look = sections(b.body).has("appearance") || sections(b.body).has("appearance & vibe") ? "appearance" : "look";
+    const parts = b.type === "Main character" ? pick(b.body, ["identity", look === "look" ? "look" : "appearance & vibe", "body & intimate details"]) : b.type === "Side character" ? pick(b.body, ["identity", look]) : b.type === "Persona" ? pick(b.body, ["identity", look, "body & intimate details"]) : [];
     if (!parts.some((p) => !p.startsWith("## Identity")))
       continue;
     const name = b.type === "Persona" ? personaName(b) : b.name;
@@ -215,6 +216,90 @@ function lookStatus(blocks, sent = {}) {
       changed.push(look.name);
   }
   return { added, changed };
+}
+var PEOPLE = ["Main character", "Side character", "Persona"];
+var APPEARANCE = /^[ \t]*#{2,3}[ \t]+[*_]*appearance(?:[ \t]*(?:&|and)[ \t]*vibe)?[*_]*[ \t]*#*[ \t]*$/im;
+var LOOK = /^[ \t]*#{2,3}[ \t]+[*_]*look[*_]*[ \t]*#*[ \t]*$/im;
+var HEADING = /^[ \t]*#{2,3}[ \t]+\S/m;
+function appearanceOf(body) {
+  const m = APPEARANCE.exec(body);
+  if (!m)
+    return "";
+  const rest = body.slice(m.index + m[0].length);
+  const next = HEADING.exec(rest);
+  return body.slice(m.index, m.index + m[0].length + (next ? next.index : rest.length)).trim();
+}
+var hasLook = (body) => {
+  const m = LOOK.exec(body);
+  if (!m)
+    return false;
+  const rest = body.slice(m.index + m[0].length);
+  const next = HEADING.exec(rest);
+  return !!rest.slice(0, next ? next.index : rest.length).trim();
+};
+function storyText(type, body) {
+  if (!PEOPLE.includes(type) || !hasLook(body))
+    return body;
+  const full = appearanceOf(body);
+  if (!full)
+    return body;
+  return body.replace(full, "").replace(/\n{3,}/g, `
+
+`).trim();
+}
+var tokens = (text) => Math.round(text.length / 4);
+function cardSize(blocks) {
+  const size = { always: 0, people: 0, lore: 0 };
+  const narratorCard = blocks.some((b) => b.type === "Narrator");
+  const mains = blocks.filter((b) => b.type === "Main character");
+  for (const b of blocks) {
+    const t = tokens(storyText(b.type, b.body));
+    if (b.type === "Narrator" || b.type === "Scenario" || b.type === "Card field" || b.type === "Persona")
+      size.always += t;
+    else if (b.type === "Main character") {
+      if (!narratorCard && (b.source?.field === "description" || mains.length === 1 || b === mains[0]))
+        size.always += t;
+      else if (narratorCard)
+        size.people += t;
+      else
+        size.always += t;
+    } else if (b.type === "Side character")
+      size.people += t;
+    else if (b.type === "Lore") {
+      if (fieldOf(b.body, "Trigger words").trim().toLowerCase() === "(always on)")
+        size.always += t;
+      else
+        size.lore += t;
+    } else if (LORE_TYPES.includes(b.type))
+      size.lore += t;
+  }
+  if (narratorCard)
+    size.always += tokens(castList(blocks));
+  return size;
+}
+function sizeLine(size) {
+  const k = (n) => n >= 1000 ? `${(n / 1000).toFixed(1).replace(/\.0$/, "")}k` : String(n);
+  const parts = [`about ${k(size.always)} tokens always on`];
+  if (size.people)
+    parts.push(`${k(size.people)} more when the people come up`);
+  if (size.lore)
+    parts.push(`${k(size.lore)} more lore when it comes up`);
+  return parts.join(", ");
+}
+var CAST_LABEL = "[Cast]";
+function castList(blocks) {
+  const people = blocks.filter((b) => b.type === "Main character" || b.type === "Side character");
+  if (!people.length)
+    return "";
+  const line = (b) => {
+    const what = b.type === "Main character" ? fieldOf(b.body, "Occupation") || fieldOf(b.body, "Goal") : fieldOf(b.body, "Role");
+    const why = b.type === "Side character" ? fieldOf(b.body, "Why they show up") : "";
+    return `- ${b.name}${what ? `: ${what.replace(/\.$/, "")}` : ""}${why ? `. ${why.replace(/\.$/, "")}` : ""}.`;
+  };
+  return `${CAST_LABEL}
+Everyone in this story. Each person's full entry loads when they come up.
+${people.map(line).join(`
+`)}`;
 }
 
 // src/contracts.ts
@@ -2054,6 +2139,8 @@ function setup(ctx, options = {}) {
       lines.push(`Not on the card yet: ${pending.map((b) => b.name || b.type).join(", ")}.`);
     else if (session?.card || session?.source)
       lines.push("Everything in the notebook is on the card.");
+    if (cardPieces.some((b) => b.type !== "First message"))
+      lines.push(`Size: ${sizeLine(cardSize(blocks))}.`);
     unsaved.textContent = lines.join(`
 `);
     unsaved.hidden = !lines.length;

@@ -193,9 +193,10 @@ export function looksFrom(blocks: Block[]): Look[] {
   const looks: Look[] = [];
   for (const b of blocks) {
     const kind = b.type === 'Persona' ? 'persona' : 'character';
-    const parts = b.type === 'Main character' ? pick(b.body, ['identity', 'appearance & vibe', 'body & intimate details'])
-      : b.type === 'Side character' ? pick(b.body, ['identity', 'appearance', 'look'])
-      : b.type === 'Persona' ? pick(b.body, ['identity', 'appearance', 'body & intimate details'])
+    const look = sections(b.body).has('appearance') || sections(b.body).has('appearance & vibe') ? 'appearance' : 'look';
+    const parts = b.type === 'Main character' ? pick(b.body, ['identity', look === 'look' ? 'look' : 'appearance & vibe', 'body & intimate details'])
+      : b.type === 'Side character' ? pick(b.body, ['identity', look])
+      : b.type === 'Persona' ? pick(b.body, ['identity', look, 'body & intimate details'])
       : [];
     // Without a look section there is nothing to draw.
     if (!parts.some(p => !p.startsWith('## Identity'))) continue;
@@ -236,9 +237,97 @@ export function lookStatus(blocks: Block[], sent: Record<string, string> = {}): 
   return { added, changed };
 }
 
+/** People pieces: the ones with a look. */
+export const PEOPLE: BlockType[] = ['Main character', 'Side character', 'Persona'];
+const APPEARANCE = /^[ \t]*#{2,3}[ \t]+[*_]*appearance(?:[ \t]*(?:&|and)[ \t]*vibe)?[*_]*[ \t]*#*[ \t]*$/im;
+const LOOK = /^[ \t]*#{2,3}[ \t]+[*_]*look[*_]*[ \t]*#*[ \t]*$/im;
+const HEADING = /^[ \t]*#{2,3}[ \t]+\S/m;
+
+/** The full Appearance section of a piece, heading and all, or ''. */
+export function appearanceOf(body: string): string {
+  const m = APPEARANCE.exec(body);
+  if (!m) return '';
+  const rest = body.slice(m.index + m[0].length);
+  const next = HEADING.exec(rest);
+  return body.slice(m.index, m.index + m[0].length + (next ? next.index : rest.length)).trim();
+}
+const hasLook = (body: string) => { const m = LOOK.exec(body); if (!m) return false; const rest = body.slice(m.index + m[0].length); const next = HEADING.exec(rest); return !!rest.slice(0, next ? next.index : rest.length).trim(); };
+
+/**
+ * What the story model reads for a person: their piece with the full Appearance taken out, when a short Look stands in for it.
+ * The full look is for pictures (LumiCast) and stays in the notebook and the card's switched-off looks entry.
+ */
+export function storyText(type: BlockType, body: string): string {
+  if (!PEOPLE.includes(type) || !hasLook(body)) return body;
+  const full = appearanceOf(body);
+  if (!full) return body;
+  return body.replace(full, '').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+/** Puts a full Appearance back after a piece's Look section (or at the end), for a card brought back to Paige. */
+export function withAppearance(body: string, appearance: string): string {
+  if (!appearance || appearanceOf(body)) return body;
+  const m = LOOK.exec(body);
+  if (!m) return `${body.trim()}\n\n${appearance}`;
+  const rest = body.slice(m.index + m[0].length);
+  const next = HEADING.exec(rest);
+  const at = m.index + m[0].length + (next ? next.index : rest.length);
+  return `${body.slice(0, at).trimEnd()}\n\n${appearance}${next ? `\n\n${body.slice(at).trimStart()}` : ''}`.trim();
+}
+
+/** The switched-off entry that keeps everyone's full look on the card, for pictures and for bringing the card back to Paige. */
+export const LOOKS_LABEL = '[Looks for pictures]';
+export function looksEntry(blocks: Block[]): string {
+  const people = blocks.filter(b => (b.type === 'Main character' || b.type === 'Side character') && storyText(b.type, b.body) !== b.body);
+  if (!people.length) return '';
+  return `${LOOKS_LABEL}\nEveryone's full look, for pictures. This entry stays switched off; the story reads each person's short Look.\n\n${people.map(b => `### ${b.name}\n${appearanceOf(b.body)}`).join('\n\n')}`;
+}
+/** Name → full Appearance section, read back from the looks entry. */
+export function readLooksEntry(text: string): Map<string, string> {
+  const out = new Map<string, string>();
+  if (!text.startsWith(LOOKS_LABEL)) return out;
+  for (const part of text.split(/^###[ \t]+/m).slice(1)) {
+    const nl = part.indexOf('\n');
+    if (nl < 0) continue;
+    const name = part.slice(0, nl).trim(), look = part.slice(nl + 1).trim();
+    if (name && look) out.set(name.toLowerCase(), look);
+  }
+  return out;
+}
+
+/** Rough tokens (characters / 4, as Lumiverse's own rough count does). */
+export const tokens = (text: string) => Math.round(text.length / 4);
+export interface CardSize { always: number; people: number; lore: number }
+/**
+ * About how much of the card the story model reads each turn, from the notebook: what's always on, the people's entries
+ * (on a narrator card they come up nearly every turn), and the other lore when it comes up. Notes and first messages don't count.
+ */
+export function cardSize(blocks: Block[]): CardSize {
+  const size: CardSize = { always: 0, people: 0, lore: 0 };
+  const narratorCard = blocks.some(b => b.type === 'Narrator');
+  const mains = blocks.filter(b => b.type === 'Main character');
+  for (const b of blocks) {
+    const t = tokens(storyText(b.type, b.body));
+    if (b.type === 'Narrator' || b.type === 'Scenario' || b.type === 'Card field' || b.type === 'Persona') size.always += t;
+    else if (b.type === 'Main character') { if (!narratorCard && (b.source?.field === 'description' || mains.length === 1 || b === mains[0])) size.always += t; else if (narratorCard) size.people += t; else size.always += t; }
+    else if (b.type === 'Side character') size.people += t;
+    else if (b.type === 'Lore') { if (fieldOf(b.body, 'Trigger words').trim().toLowerCase() === '(always on)') size.always += t; else size.lore += t; }
+    else if (LORE_TYPES.includes(b.type)) size.lore += t;
+  }
+  if (narratorCard) size.always += tokens(castList(blocks));
+  return size;
+}
+export function sizeLine(size: CardSize): string {
+  const k = (n: number) => n >= 1000 ? `${(n / 1000).toFixed(1).replace(/\.0$/, '')}k` : String(n);
+  const parts = [`about ${k(size.always)} tokens always on`];
+  if (size.people) parts.push(`${k(size.people)} more when the people come up`);
+  if (size.lore) parts.push(`${k(size.lore)} more lore when it comes up`);
+  return parts.join(', ');
+}
+
 export const PLAYER_RULE = 'This is the human-controlled player. These are starting facts, not a script. During live play the human supplies their actions, dialogue, thoughts, feelings and decisions.';
 
-export interface EntryPlan { comment: string; key: string[]; content: string; constant: boolean }
+export interface EntryPlan { comment: string; key: string[]; content: string; constant: boolean; /** Kept on the card but never read by the story model. */ disabled?: boolean }
 export interface CardPlan {
   card: { name: string; description: string; scenario: string; first_mes: string; alternate_greetings: string[]; tags: string[]; creator: string; creator_notes: string };
   entries: EntryPlan[];
@@ -272,24 +361,26 @@ export function planCard(blocks: Block[], options: { name?: string } = {}): Card
   if (cast) entries.push({ comment: 'Cast list', key: [], content: cast, constant: true });
   // A main character who isn't in the description rides in the lorebook, always on.
   // On a narrator card they load when they come up (the cast list keeps everyone known); a second lead on a character card stays always on.
-  for (const extra of narrators.length ? mains : mains.slice(1)) entries.push({ comment: `Main character · ${extra.name}`, key: [extra.name, ...listOf(fieldOf(extra.body, 'Aliases'))], content: `[Main character]\n${extra.body}`, constant: !narrators.length });
+  for (const extra of narrators.length ? mains : mains.slice(1)) entries.push({ comment: `Main character · ${extra.name}`, key: [extra.name, ...listOf(fieldOf(extra.body, 'Aliases'))], content: `[Main character]\n${storyText('Main character', extra.body)}`, constant: !narrators.length });
   for (const extra of scenarios.slice(1)) entries.push({ comment: 'Scenario (more)', key: [], content: `[Scenario]\n${extra.body}`, constant: true });
   for (const side of of('Side character')) {
-    entries.push({ comment: `Side character · ${side.name}`, key: [side.name, ...listOf(fieldOf(side.body, 'Aliases'))].slice(0, 12), content: `[Side character]\n${side.body}`, constant: false });
+    entries.push({ comment: `Side character · ${side.name}`, key: [side.name, ...listOf(fieldOf(side.body, 'Aliases'))].slice(0, 12), content: `[Side character]\n${storyText('Side character', side.body)}`, constant: false });
   }
   for (const type of LORE_TYPES) for (const lore of of(type)) {
     const triggers = listOf(fieldOf(lore.body, 'Trigger words'));
     // Blank trigger words key on the name, as the section notes say.
     entries.push({ comment: `${type} · ${lore.name}`, key: (triggers.length ? triggers : [lore.name]).slice(0, 16), content: `[${type}]\n${lore.body}`, constant: false });
   }
+  const looks = looksEntry(blocks);
+  if (looks) entries.push({ comment: 'Looks for pictures (switched off)', key: [], content: looks, constant: false, disabled: true });
   const firsts = of('First message').filter(b => b.keep !== false).map(b => b.body.trim()).filter(Boolean);
   if (!firsts.length) notes.push('No first message is kept, so the chat will start empty.');
-  const description = narrators[0] ? `[Narrator]\n${narrators[0].body.trim()}` : mains[0]?.body.trim() ?? [`${name}`, scenarios[0] ? 'The story is set out in the scenario. Characters and lore are in the lorebook.' : 'Characters and lore are in the lorebook.'].join('\n\n');
+  const description = narrators[0] ? `[Narrator]\n${narrators[0].body.trim()}` : mains[0] ? storyText('Main character', mains[0].body).trim() : [`${name}`, scenarios[0] ? 'The story is set out in the scenario. Characters and lore are in the lorebook.' : 'Characters and lore are in the lorebook.'].join('\n\n');
   const personaBlock = of('Persona')[0];
   // The persona is the player's own character: it needs a real name, and {{user}} in its text becomes that name.
   const realName = personaBlock ? personaName(personaBlock) : '';
   if (personaBlock && !realName) notes.push('Your persona doesn’t have a real name yet (it says {{user}}), so it wasn’t made. Open it in the notebook, give it a name, then press Update.');
-  const personaPlan = personaBlock && realName ? { name: realName, title: name, description: `${personaBlock.body.trim().replace(/\{\{\s*user\s*\}\}/gi, realName)}\n\n${PLAYER_RULE}` } : null;
+  const personaPlan = personaBlock && realName ? { name: realName, title: name, description: `${storyText('Persona', personaBlock.body).trim().replace(/\{\{\s*user\s*\}\}/gi, realName)}\n\n${PLAYER_RULE}` } : null;
   if (of('Persona').length > 1) notes.push('There is more than one persona; only the first one is made.');
   return {
     card: {
