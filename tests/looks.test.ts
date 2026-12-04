@@ -72,3 +72,16 @@ test('Paige writes a Look for every person, keeps narrator leads lean, and says 
   expect(rules).toContain('about half its length');
   expect(rules).toContain("Tell {{user}} the card's size in one line");
 });
+
+test('leads get a Drive, side characters want something from the player, threads move without endings', () => {
+  const rules = paigeRules();
+  expect(rules).toContain('- Drive: what pulls the story along.');
+  expect(rules).toContain("Won't give up, even for {{user}}");
+  expect(rules).not.toContain('- Personal goal: the private want.');
+  expect(rules).toContain('- What they want from {{user}}:');
+  expect(rules).toContain('Steps, not endings');
+  expect(rules).toContain("Say the card's engine in one line");
+  const sys = buildMessages({ mode: 'full', blocks: [], turns: [{ role: 'user', content: 'hi' }] })[0].content as string;
+  expect(sys).toContain('Build pressures, not answers');
+  expect(sys).toContain('wants something specific from {{user}} in this scene');
+});
