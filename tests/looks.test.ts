@@ -91,3 +91,11 @@ test('the cast is laid out as a whole before any Drive', () => {
   expect(sys).toContain('lay the whole cast\'s wants out together in one message');
   expect(sys).toContain('Notes piece named "How they fit"');
 });
+
+test('one main want per person, three threads at most, plain words on NSFW cards', () => {
+  const sys = buildMessages({ mode: 'full', blocks: [], turns: [{ role: 'user', content: 'hi' }] })[0].content as string;
+  expect(sys).toContain('Each person\'s one main want in a line');
+  expect(sys).toContain('each want still has a stake outside sex');
+  expect(sys).toContain('The two or three strongest collisions become the Threads in motion');
+  expect(sys).toContain('say sexual things plainly');
+});
