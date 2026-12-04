@@ -85,3 +85,9 @@ test('leads get a Drive, side characters want something from the player, threads
   expect(sys).toContain('Build pressures, not answers');
   expect(sys).toContain('wants something specific from {{user}} in this scene');
 });
+
+test('the cast is laid out as a whole before any Drive', () => {
+  const sys = buildMessages({ mode: 'full', blocks: [], turns: [{ role: 'user', content: 'hi' }] })[0].content as string;
+  expect(sys).toContain('lay the whole cast\'s wants out together in one message');
+  expect(sys).toContain('Notes piece named "How they fit"');
+});
