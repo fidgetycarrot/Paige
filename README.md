@@ -56,6 +56,8 @@ If a reply ends before Paige finishes (it hits the length limit, or breaks off i
 
 **Reading the roleplay with trackers.** If your preset has regex scripts that keep trackers and status boxes out of the main chat's prompt, Paige runs the same ones over the roleplay she reads, so she gets the story and can read further back. Next to the switch, **How far back** picks Recent, More, A lot or Whole chat; further back costs more on every message. It needs the regex_scripts permission; scripts that use macros are skipped.
 
+**Delete a message.** Each message has a small × (it shows on hover, or faintly on a phone). Press it twice to take that message out of the chat, so Paige stops seeing it. Handy for a refusal, since one left in the chat makes more likely. Your notebook keeps any pieces the message saved.
+
 **Pictures.** Send a picture with a message (the picture button, paste, or drop it on the chat): a character, a place or a mood. Paige writes the look straight from it, so LumiCast's pictures match your art. She sees each picture once, with its message, and writes down what she needs, so it doesn't cost more on every turn. Pictures are shrunk before sending and kept in Paige's storage. When you make the card you can pick one as the card's picture. Paige's model connection has to be one that can see pictures.
 
 **What Paige knows about you** (Settings) is a short note of your tastes, one per line. Paige starts every card from it, so she asks less about things she already knows. When she learns a lasting taste, she suggests a line under her reply with **Add** and **No thanks**; nothing is added without your yes. She's told to keep card details out of it and not to make every card alike.

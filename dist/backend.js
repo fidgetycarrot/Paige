@@ -1061,6 +1061,17 @@ function buildMessages(input) {
 
 `);
   const messages = [{ role: "system", content: system }];
+  const push = (m) => {
+    const prev = messages[messages.length - 1];
+    if (messages.length < 2 || prev.role !== m.role || m.role === "system") {
+      messages.push(m);
+      return;
+    }
+    const parts = (c) => typeof c === "string" ? [{ type: "text", text: c }] : c;
+    prev.content = typeof prev.content === "string" && typeof m.content === "string" ? `${prev.content}
+
+${m.content}` : [...parts(prev.content), ...parts(m.content)];
+  };
   if (trimmed)
     messages.push({ role: "system", content: "(Older messages were trimmed to save room. Every finished piece is in the notebook above.)" });
   for (const raw of kept) {
@@ -1072,13 +1083,13 @@ function buildMessages(input) {
 ${raw.dryRun}
 </what_the_model_sees>` };
     if (turn.picture && turn.picture !== "seen")
-      messages.push({ role: turn.role, content: [{ type: "image", data: turn.picture.data, mime_type: turn.picture.mime }, { type: "text", text: turn.content || "(I sent a picture.)" }] });
+      push({ role: turn.role, content: [{ type: "image", data: turn.picture.data, mime_type: turn.picture.mime }, { type: "text", text: turn.content || "(I sent a picture.)" }] });
     else if (turn.picture === "seen")
-      messages.push({ role: turn.role, content: `${turn.content ? `${turn.content}
+      push({ role: turn.role, content: `${turn.content ? `${turn.content}
 
 ` : ""}(I sent a picture with this message. You saw it then; what you took from it is in your reply and the notebook.)` });
     else
-      messages.push({ role: turn.role, content: turn.content });
+      push({ role: turn.role, content: turn.content });
   }
   if (messages[1]?.role === "assistant")
     messages.splice(1, 0, { role: "user", content: "(The user opened the help desk.)" });
@@ -1739,6 +1750,18 @@ function setupBackend(api) {
           await api.userStorage.setJson(`old/${session().id}.json`, session(), { userId });
         } catch {}
         state.session = freshSession(input.mode === "quick" ? "quick" : "full");
+        await persist();
+        broadcast();
+        return session();
+      }
+      if (r.action === "deleteTurn") {
+        const turns = session().turns;
+        const at = Number(input.at);
+        const index = turns.findIndex((t) => t.at === at && t.role === input.role);
+        if (index < 0)
+          throw new Error("That message is already gone.");
+        turns.splice(index, 1);
+        delete session().undo;
         await persist();
         broadcast();
         return session();

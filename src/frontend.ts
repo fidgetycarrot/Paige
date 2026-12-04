@@ -192,7 +192,13 @@ const STYLES = `
 /* The page: faint rules every line, and the margin line. The rules scroll with the writing. */
 .pg-page{background:linear-gradient(90deg,transparent calc(var(--pg-m) - 1px),var(--pg-margin) calc(var(--pg-m) - 1px) var(--pg-m),transparent var(--pg-m)),repeating-linear-gradient(transparent 0 calc(var(--pg-row) - 1px),var(--pg-rule) calc(var(--pg-row) - 1px) var(--pg-row)),var(--pg-paper);background-attachment:local}
 .pg-log{flex:1;min-height:0;overflow-y:auto;padding:var(--pg-row) 18px var(--pg-row) calc(var(--pg-m) + 14px);position:relative}
-.pg-msg{margin:0 0 var(--pg-row)}
+.pg-msg{margin:0 0 var(--pg-row);position:relative}
+.pg-paige{padding-right:26px}
+.pg-del{position:absolute;top:0;right:0;display:inline-flex;align-items:center;gap:4px;min-width:24px;height:24px;padding:0 4px;border:0;border-radius:6px;background:transparent;color:var(--pg-pencil);font:inherit;font-size:12px;cursor:pointer;opacity:.45}
+.pg-user .pg-del{top:-10px;right:-10px;background:var(--pg-paper);border:1px solid var(--pg-edge);border-radius:12px;opacity:.7}
+.pg-del svg{width:14px;height:14px}
+.pg-del[data-armed]{opacity:1;color:#ffc9b8;background:#5a2a2a;border-color:#ffc9b8}
+@media (hover:hover){.pg-del{opacity:0}.pg-msg:hover .pg-del,.pg-del:focus-visible{opacity:.8}.pg-del[data-armed]{opacity:1}}
 .pg-msg p{margin:0 0 var(--pg-row)}.pg-msg>p:last-child,.pg-msg>ul:last-child{margin-bottom:0}.pg-msg ul{margin:0 0 var(--pg-row);padding-left:20px}
 .pg-paige em{color:var(--pg-pencil)}
 .pg-paige strong{color:#fff;background:linear-gradient(transparent 58%,#b583ff40 58%)}
@@ -981,9 +987,25 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
         turn.remember?.forEach((line, i) => { if (line.state !== 'skipped') node.append(rememberNote(turn.at, i, line)); });
         if (index === lastSaved && Date.now() - turn.at < 4000) node.querySelectorAll('.pg-card').forEach(t => t.classList.add('pg-new'));
       }
+      node.append(deleteButton(turn));
       log.append(node);
     });
     log.scrollTop = toBottom || (wasBottom && !keepReading) ? log.scrollHeight : keep;
+  }
+
+  /** Takes one message out of the chat, after a second press. Paige stops seeing it; the notebook keeps its pieces. */
+  function deleteButton(turn: Session['turns'][number]): HTMLButtonElement {
+    const button = el('button', undefined, 'pg-del'); button.type = 'button';
+    button.title = 'Delete this message. Paige won’t see it anymore; your notebook keeps its pieces.';
+    button.setAttribute('aria-label', 'Delete this message');
+    button.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+    let armed: ReturnType<typeof setTimeout> | null = null;
+    button.addEventListener('click', () => {
+      if (!armed) { button.dataset.armed = 'true'; button.textContent = 'Delete?'; armed = setTimeout(() => { armed = null; delete button.dataset.armed; button.replaceChildren(); button.insertAdjacentHTML('afterbegin', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>'); }, 4000); return; }
+      clearTimeout(armed); armed = null;
+      void act(() => rpc.request<Session>('deleteTurn', { at: turn.at, role: turn.role }).then(s => { session = s; }));
+    });
+    return button;
   }
 
   /** Pictures from this chat, fetched once and kept for showing. */

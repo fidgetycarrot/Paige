@@ -234,6 +234,17 @@ export function setupBackend(api: SpindleAPI) {
         await persist(); broadcast();
         return session();
       }
+      if (r.action === 'deleteTurn') {
+        // Takes one message out of the chat Paige sees (a refusal left in the history invites more). The notebook keeps its pieces.
+        const turns = session().turns;
+        const at = Number(input.at);
+        const index = turns.findIndex(t => t.at === at && t.role === input.role);
+        if (index < 0) throw new Error('That message is already gone.');
+        turns.splice(index, 1);
+        delete session().undo;
+        await persist(); broadcast();
+        return session();
+      }
       if (r.action === 'editBlock') {
         const block = session().blocks.find(b => b.id === input.id);
         if (!block) throw new Error('That piece is no longer in the notebook.');

@@ -429,6 +429,13 @@ export function buildMessages(input: { mode: Mode; blocks: Block[]; turns: ChatT
   const trimmed = kept.length < input.turns.length;
   const system = [paigeRules(), CARD_RULES, JUDGMENT_RULES, LOOK_RULES, appNotes(input.mode), ...(input.perspective ? [input.perspective] : []), aboutMeText(input.aboutMe ?? ''), ...(input.turns.some(t => t.picture) ? [PICTURE_NOTES] : []), ...(input.fixing ? [fixNotes(input.fixing, !!input.roleplay)] : []), exampleText(), sheetText(input.blocks, !!input.fixing), ...(input.roleplay ? [input.roleplay] : [])].join('\n\n');
   const messages: PromptMessage[] = [{ role: 'system', content: system }];
+  // Two messages in a row from the same side (after one was deleted) go in as one; some providers refuse them otherwise.
+  const push = (m: PromptMessage) => {
+    const prev = messages[messages.length - 1];
+    if (messages.length < 2 || prev.role !== m.role || m.role === 'system') { messages.push(m); return; }
+    const parts = (c: PromptMessage['content']) => typeof c === 'string' ? [{ type: 'text' as const, text: c }] : c;
+    prev.content = typeof prev.content === 'string' && typeof m.content === 'string' ? `${prev.content}\n\n${m.content}` : [...parts(prev.content), ...parts(m.content)] as PromptMessage['content'];
+  };
   if (trimmed) messages.push({ role: 'system', content: '(Older messages were trimmed to save room. Every finished piece is in the notebook above.)' });
   // The greeting is Paige's first line; most providers want a user turn first, so it rides along as context.
   for (const raw of kept) {
@@ -436,9 +443,9 @@ export function buildMessages(input: { mode: Mode; blocks: Block[]; turns: ChatT
     const turn = raw.dryRun === undefined ? raw : { ...raw, content: raw.dryRun === 'seen'
       ? `${raw.content}\n\n(I sent you what my main model sees here. You read it then; what you took from it is in your Notes piece and your reply.)`
       : `${raw.content}\n\n<what_the_model_sees>\n${raw.dryRun}\n</what_the_model_sees>` };
-    if (turn.picture && turn.picture !== 'seen') messages.push({ role: turn.role, content: [{ type: 'image', data: turn.picture.data, mime_type: turn.picture.mime }, { type: 'text', text: turn.content || '(I sent a picture.)' }] });
-    else if (turn.picture === 'seen') messages.push({ role: turn.role, content: `${turn.content ? `${turn.content}\n\n` : ''}(I sent a picture with this message. You saw it then; what you took from it is in your reply and the notebook.)` });
-    else messages.push({ role: turn.role, content: turn.content });
+    if (turn.picture && turn.picture !== 'seen') push({ role: turn.role, content: [{ type: 'image', data: turn.picture.data, mime_type: turn.picture.mime }, { type: 'text', text: turn.content || '(I sent a picture.)' }] });
+    else if (turn.picture === 'seen') push({ role: turn.role, content: `${turn.content ? `${turn.content}\n\n` : ''}(I sent a picture with this message. You saw it then; what you took from it is in your reply and the notebook.)` });
+    else push({ role: turn.role, content: turn.content });
   }
   if (messages[1]?.role === 'assistant') messages.splice(1, 0, { role: 'user', content: '(The user opened the help desk.)' });
   messages.push({ role: 'system', content: CARD.post_history_instructions + '\n- Finished blocks use the app\'s format: type label alone on the first line inside the code fence.' });

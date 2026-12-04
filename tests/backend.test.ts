@@ -155,6 +155,25 @@ describe('Paige backend', () => {
     expect(host.personas.size).toBe(1);
   });
 
+  test('deleting a message takes it out of what Paige sees, and back-to-back messages merge', async () => {
+    const host = fakeHost(['I can\'t help with that.', 'Sure, here goes.']);
+    await host.call('saveSettings', { connectionId: 'c1', thinking: 'off' });
+    await host.call('send', { text: 'A dark one.' });
+    const snap = await host.call<{ session: { turns: { role: string; at: number; content: string }[] } }>('snapshot');
+    const refusal = snap.session.turns.at(-1)!;
+    expect(refusal.content).toContain('can\'t');
+    const after = await host.call<{ turns: { content: string }[] }>('deleteTurn', { at: refusal.at, role: 'assistant' });
+    expect(after.turns.some(t => t.content.includes('can\'t'))).toBe(false);
+    await expect(host.call('deleteTurn', { at: refusal.at, role: 'assistant' })).rejects.toThrow('already gone');
+    await host.call('send', { text: 'Try it this way.' });
+    const sent = (host.requests.at(-1) as { messages: { role: string; content: unknown }[] }).messages;
+    const text = JSON.stringify(sent);
+    expect(text).not.toContain('can\'t help');
+    const users = sent.filter(m => m.role === 'user');
+    expect(users.some(m => typeof m.content === 'string' && m.content.includes('A dark one.') && m.content.includes('Try it this way.'))).toBe(true);
+    sent.slice(1).forEach((m, i, all) => { if (i > 0 && m.role !== 'system') expect(m.role === all[i - 1].role && all[i - 1].role !== 'system').toBe(false); });
+  });
+
   test('first messages match the main chat preset, read once until it changes', async () => {
     const host = fakeHost(['Hi.', 'Again.', 'Once more.', 'Fixed.']);
     const snap = await host.call<{ presets: { id: string }[]; defaultPreset: { name: string } }>('snapshot');
