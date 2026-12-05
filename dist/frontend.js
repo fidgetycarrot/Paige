@@ -286,6 +286,34 @@ function sizeLine(size) {
     parts.push(`${k(size.lore)} more lore when it comes up`);
   return parts.join(", ");
 }
+var CAST_LIMIT = { leads: 1, sides: 2, tokens: 6000 };
+function castCheck(blocks) {
+  const narratorCard = blocks.some((b) => b.type === "Narrator");
+  const mains = blocks.filter((b) => b.type === "Main character"), sides = blocks.filter((b) => b.type === "Side character");
+  const size = cardSize(blocks);
+  const tooMany = mains.length > CAST_LIMIT.leads || sides.length > CAST_LIMIT.sides;
+  const heavy = narratorCard && size.always + size.people > CAST_LIMIT.tokens;
+  if (!tooMany && !heavy)
+    return null;
+  const others = [...mains.slice(1), ...sides];
+  const pieces = blocks.filter((b) => b.type !== "First message" && !NOTE_TYPES.includes(b.type));
+  const ties = (p) => {
+    const names = [p.name, p.name.trim().split(/\s+/)[0], ...listOf(fieldOf(p.body, "Aliases"))].map((n) => n.trim()).filter((n) => n.length > 2);
+    const said = names.map((n) => new RegExp(`(?<![\\p{L}\\p{N}])${n.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}(?![\\p{L}\\p{N}])`, "iu"));
+    return pieces.filter((b) => b !== p && said.some((re) => re.test(b.body))).length;
+  };
+  const ranked = others.map((p) => ({ p, ties: ties(p), size: tokens(storyText(p.type, p.body)) })).sort((a, b) => a.ties - b.ties || b.size - a.size);
+  const excess = Math.max(0, mains.length - CAST_LIMIT.leads) + Math.max(0, sides.length - CAST_LIMIT.sides);
+  const cut = ranked.slice(0, Math.max(excess, heavy && ranked.length ? 1 : 0)).map((r) => r.p.name);
+  return { leads: mains.length, sides: sides.length, heavy, cut };
+}
+function castLine(check) {
+  const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  const who = `${count(check.leads, "lead", "leads")} and ${count(check.sides, "side character", "side characters")}`;
+  const why = check.leads > CAST_LIMIT.leads || check.sides > CAST_LIMIT.sides ? `Big cast: ${who}. Cards play best with one lead and a couple of side characters.` : `Heavy cast: on a narrator card everyone loads most turns, and this cast comes past about 6k tokens.`;
+  const names = check.cut.length > 1 ? `${check.cut.slice(0, -1).join(", ")} and ${check.cut[check.cut.length - 1]}` : check.cut[0];
+  return check.cut.length ? `${why} Cut or fold into someone else first: ${names} (fewest ties to the rest).` : why;
+}
 var CAST_LABEL = "[Cast]";
 function castList(blocks) {
   const people = blocks.filter((b) => b.type === "Main character" || b.type === "Side character");
@@ -2183,6 +2211,9 @@ function setup(ctx, options = {}) {
       lines.push("Everything in the notebook is on the card.");
     if (cardPieces.some((b) => b.type !== "First message"))
       lines.push(`Size: ${sizeLine(cardSize(blocks))}.`);
+    const cast = castCheck(blocks);
+    if (cast)
+      lines.push(castLine(cast));
     unsaved.textContent = lines.join(`
 `);
     unsaved.hidden = !lines.length;

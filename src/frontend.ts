@@ -1,5 +1,5 @@
 import type { SpindleFrontendContext } from 'lumiverse-spindle-types';
-import { BLOCK_TYPES, cardSize, isRemember, labelOf, lookStatus, NOTE_TYPES, looksFrom, sizeLine, type Block, type BlockType, type Mode } from './blocks';
+import { BLOCK_TYPES, cardSize, castCheck, castLine, isRemember, labelOf, lookStatus, NOTE_TYPES, looksFrom, sizeLine, type Block, type BlockType, type Mode } from './blocks';
 import { ABOUT_MAX, REACH_NAMES, REACHES } from './contracts';
 import type { PictureMime } from './contracts';
 import type { CardListItem, CardResult, CastStatus, ChatListItem, LumiCastStatus, Session, Settings, Snapshot } from './contracts';
@@ -1237,6 +1237,8 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     if (pending.length) lines.push(`Not on the card yet: ${pending.map(b => b.name || b.type).join(', ')}.`);
     else if (session?.card || session?.source) lines.push('Everything in the notebook is on the card.');
     if (cardPieces.some(b => b.type !== 'First message')) lines.push(`Size: ${sizeLine(cardSize(blocks))}.`);
+    const cast = castCheck(blocks);
+    if (cast) lines.push(castLine(cast));
     unsaved.textContent = lines.join('\n'); unsaved.hidden = !lines.length; unsaved.dataset.warn = String(warn);
   }
 

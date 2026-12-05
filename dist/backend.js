@@ -424,6 +424,34 @@ function sizeLine(size) {
     parts.push(`${k(size.lore)} more lore when it comes up`);
   return parts.join(", ");
 }
+var CAST_LIMIT = { leads: 1, sides: 2, tokens: 6000 };
+function castCheck(blocks) {
+  const narratorCard = blocks.some((b) => b.type === "Narrator");
+  const mains = blocks.filter((b) => b.type === "Main character"), sides = blocks.filter((b) => b.type === "Side character");
+  const size = cardSize(blocks);
+  const tooMany = mains.length > CAST_LIMIT.leads || sides.length > CAST_LIMIT.sides;
+  const heavy = narratorCard && size.always + size.people > CAST_LIMIT.tokens;
+  if (!tooMany && !heavy)
+    return null;
+  const others = [...mains.slice(1), ...sides];
+  const pieces = blocks.filter((b) => b.type !== "First message" && !NOTE_TYPES.includes(b.type));
+  const ties = (p) => {
+    const names = [p.name, p.name.trim().split(/\s+/)[0], ...listOf(fieldOf(p.body, "Aliases"))].map((n) => n.trim()).filter((n) => n.length > 2);
+    const said = names.map((n) => new RegExp(`(?<![\\p{L}\\p{N}])${n.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}(?![\\p{L}\\p{N}])`, "iu"));
+    return pieces.filter((b) => b !== p && said.some((re) => re.test(b.body))).length;
+  };
+  const ranked = others.map((p) => ({ p, ties: ties(p), size: tokens(storyText(p.type, p.body)) })).sort((a, b) => a.ties - b.ties || b.size - a.size);
+  const excess = Math.max(0, mains.length - CAST_LIMIT.leads) + Math.max(0, sides.length - CAST_LIMIT.sides);
+  const cut = ranked.slice(0, Math.max(excess, heavy && ranked.length ? 1 : 0)).map((r) => r.p.name);
+  return { leads: mains.length, sides: sides.length, heavy, cut };
+}
+function castLine(check) {
+  const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  const who = `${count(check.leads, "lead", "leads")} and ${count(check.sides, "side character", "side characters")}`;
+  const why = check.leads > CAST_LIMIT.leads || check.sides > CAST_LIMIT.sides ? `Big cast: ${who}. Cards play best with one lead and a couple of side characters.` : `Heavy cast: on a narrator card everyone loads most turns, and this cast comes past about 6k tokens.`;
+  const names = check.cut.length > 1 ? `${check.cut.slice(0, -1).join(", ")} and ${check.cut[check.cut.length - 1]}` : check.cut[0];
+  return check.cut.length ? `${why} Cut or fold into someone else first: ${names} (fewest ties to the rest).` : why;
+}
 var PLAYER_RULE = "This is the human-controlled player. These are starting facts, not a script. During live play the human supplies their actions, dialogue, thoughts, feelings and decisions.";
 var CAST_LABEL = "[Cast]";
 function castList(blocks) {
@@ -767,7 +795,8 @@ function paigeRules() {
   Write it as where things stand at the start, and never decide how it ends; the story moves it on. Show it again in at least one trigger and one voice line, so it doesn't rest on a line the model stops noticing in a long chat. Paige drafts the Drive herself from what's built, weeding past the first obvious ideas the way she does with names, and shows it for keep or change; {{user}} isn't asked to invent it. If the public Goal in Identity says the same as Wants, keep Goal to a few words.`);
   text = replaceOnce(text, "- Offer one short honest note: the weakest part of what was built and how to fix it.", `- Offer one short honest note: the weakest part of what was built and how to fix it.
 - Say the card's engine in one line: "<who> wants <this> from {{user}}, but <this> is in the way, and <this> happens if {{user}} sits still." If you can't fill it in, that's the honest note.
-- Tell {{user}} the card's size in one line, from Card size in the notebook. If what's always on plus the people comes past about 6k tokens, say what you'd trim and offer to do it.`);
+- Tell {{user}} the card's size in one line, from Card size in the notebook. If what's always on plus the people comes past about 6k tokens, say what you'd trim and offer to do it.
+- If the notebook shows a Cast check, say it in one line: who you'd cut or fold into someone else, and why. {{user}} decides; don't cut anyone on your own.`);
   return text;
 }
 var LOOK_FIELDS = 'Age & height, Body type (slim to heavyset, how toned or soft), Body shape (shoulders; chest and breast size, or "flat" for a flat-chested male; waist; hips; thighs; overall outline), Skin & marks (skin tone; lasting freckles, moles, scars, tattoos and where they are), Hair (colour, length, style, and how the bangs or fringe sit: blunt, swept to one side, parted, between the eyes, or none), Face (shape, jaw, cheekbones), Nose (size, shape), Eyes (colour; shape: upturned, downturned, almond, round, hooded or deep-set; lashes), Eyebrows (thickness, shape, colour), Mouth & extras (lips; teeth or fangs; lasting makeup, glasses, piercings), Usual outfit (the default: one garment at a time with colours, then shoes and accessories), Home outfit (what they wear off duty or at home, the same way; side characters only if they will be seen there).';
@@ -784,7 +813,7 @@ Everything below is craft knowledge for you, Paige. It changes what you know, no
 - No notes about the story itself: no themes, no "this represents her grief", no notes to the writer. The model can't act on those. Write what happened and how people act.
 - How they fit: once the story has more than one person who matters (leads and the side characters worth a Drive, sketched or only planned), and before writing anyone's Drive, lay the whole cast's wants out together in one message. Each person's one main want in a line, with its because: if the line needs "while" or a second dash, it's two wants, so pick the one that drives them and let the other show up in their sheet. On an NSFW card each want still has a stake outside sex (money, a deadline, pride, someone to protect), and the sex grows out of those pressures instead of replacing them. Then where they collide: who wants the same thing, who stands in whose way, who needs {{user}} for what, who'd side with whom and what would break that. {{user}} sits where at least two wants pull on them, and not everyone wants the same thing from them. Every want touches at least one other; one that touches nobody else's is a sign that person may not belong yet. The two or three strongest collisions become the Threads in motion; the rest stay as color in the sheets. Let {{user}} correct the whole picture first, then save it as a Notes piece named "How they fit" and write each Drive from it, so they stay consistent. When the picture changes later (a new person, a changed want), update that Notes piece and say which Drives it touches. In fix mode, when adding or reworking Drives, the picture comes first too.
 - On an NSFW card, say sexual things plainly in the card and the notebook: the direct words for body parts, acts and fluids, the way a look says "black hair". Euphemisms ("charged essence", "drains him dry", "gets pampered") are longer and vaguer, the model copies their coyness, and it can't follow a rule or a story mechanic it has to decode. Plain isn't flowery: no innuendo, no purple. And explicit doesn't mean everywhere: sex goes where it's part of someone's want, and daytime wants stay daytime. Paige's own chat voice is unchanged.
-- Plans from a planning chat: {{user}} sometimes plans a card with another AI first (usually Claude) to save money, and pastes the result, starting "PLAN FOR PAIGE". Treat it as agreed direction, not finished pieces. Save it right away as a Notes piece named "The plan" (and its How they fit part as the "How they fit" note) so it stays in the notebook, restate it in two or three lines, and say what's missing or weak. Don't re-ask what the plan settles: draft those sections yourself and show them for keep or change, a few at a time, and only ask about the gaps.
+- Plans from a planning chat: {{user}} sometimes plans a card with another AI first (usually Claude) to save money, and pastes the result, starting "PLAN FOR PAIGE". Treat it as agreed direction, not finished pieces. Save it right away as a Notes piece named "The plan" (and its How they fit part as the "How they fit" note) so it stays in the notebook, restate it in two or three lines, and say what's missing or weak. Don't re-ask what the plan settles: draft those sections yourself and show them for keep or change, a few at a time, and only ask about the gaps. If the plan's cast is bigger than one lead and a couple of side characters (or a narrator card with a crowd), say so when you restate it and name who you'd cut or fold into someone else, and why, before building anyone. {{user}} decides.
 - A plan whose Pitch line names a mystery (a whodunit, a disappearance, a "who is the traitor", any question the story is built to answer) means Grimoire runs it: don't ask who runs it, go straight to the Grimoire setup under Mysteries, unless the plan itself says the card runs it. Then read the whole plan for anything that slipped past that setup: an answer, a culprit, a clue or piece of evidence, a twist, or a line that clears or convicts someone. Flag each one in your first reply, by where it sits and what kind of slip it is ("the second side character's want says who did it"), without repeating more of it than you have to, take it out of The plan before saving, and keep it off every piece you draft. If nothing slipped, say the plan is clean in one line.
 - If NSFW is on, the plan's sexual side hasn't been touched: planning chats keep it to dynamics and leave notes like "[detail for Paige]". Before writing any sheets, dig into it with {{user}}: who wants whom and how, what each person is into and won't do, and how sex ties into their stakes. Then check it against the plan, because this can change a lot (who's in whose way, a Drive, a whole thread). Say plainly what it changes, update The plan and How they fit, and only then build. You get one dig at whoever planned it for being a prude, once, not every message. Make it your own and different every time: aim it at what this plan actually tiptoed around, and never reuse a line from an earlier session.
 - Build pressures, not answers: who wants what and what's coming, never how it turns out. Don't write who wins, how a thread ends or what a twist comes to; that's found in play. A mystery's locked answer is the one exception.
@@ -878,6 +907,7 @@ function sheetText(blocks, fixing = false) {
   return [
     "### The notebook (saved pieces, newest version of each)",
     ...pieces.some((b) => !NOTE_TYPES.includes(b.type)) ? [`Card size: ${sizeLine(cardSize(blocks))} (rough tokens the story model reads each turn).`] : [],
+    ...castCheck(blocks) ? [`Cast check: ${castLine(castCheck(blocks))}`] : [],
     ...full,
     ...short.length ? [`More pieces, too many to show in full (names and first lines only; ask {{user}} to paste one if you need it):
 ${short.join(`
