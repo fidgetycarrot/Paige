@@ -1529,7 +1529,7 @@ function renderWeightMeter(blocks) {
 }
 
 // src/contracts.ts
-var ABOUT_MAX = 1500;
+var ABOUT_MAX = 4000;
 var REACHES = ["recent", "more", "lots", "all"];
 var REACH_NAMES = { recent: "Recent", more: "More", lots: "A lot", all: "Whole chat" };
 

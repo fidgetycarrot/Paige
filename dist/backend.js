@@ -1988,7 +1988,7 @@ ${PLAYER_RULE}` } : null;
 
 // src/contracts.ts
 var THINKING = ["light", "off", "inherit"];
-var ABOUT_MAX = 1500;
+var ABOUT_MAX = 4000;
 var PICTURE_MIMES = ["image/jpeg", "image/png", "image/webp"];
 var PICTURE_MAX_BYTES = 3000000;
 var REACHES = ["recent", "more", "lots", "all"];

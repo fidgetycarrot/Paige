@@ -18,7 +18,7 @@ export interface Settings {
   pairTipShown?: boolean;
 }
 /** Room in the about-me note, so it stays a short list of tastes. */
-export const ABOUT_MAX = 1500;
+export const ABOUT_MAX = 4000;
 
 export interface Turn {
   role: 'user' | 'assistant'; content: string; at: number; /** What this reply put on the Sheet, for the little note under it. */ saved?: string[];
