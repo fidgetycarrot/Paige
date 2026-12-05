@@ -13,7 +13,7 @@ test('the brief asks for the plan in the shape Paige reads', () => {
   expect(PLAN_FORMAT.split('\n')[0]).toBe(PLAN_HEADER);
   expect(brief).toContain('```\n' + PLAN_FORMAT + '\n```');
   expect(brief).toContain(`The first line must be ${PLAN_HEADER}`);
-  for (const part of ['Pitch:', 'NSFW:', '\nHow they fit\n', 'Threads in motion', '[detail for Paige]']) expect(brief).toContain(part);
+  for (const part of ['Pitch:', 'NSFW:', '\nHow they fit\n', 'Threads in motion', '[detail for Paige]', 'Decided:', 'Changes from the card:']) expect(brief).toContain(part);
   // Paige's own prompt looks for the same header and the same "How they fit" part.
   const sys = allText(buildMessages({ mode: 'full', blocks: [], turns: [{ role: 'user', content: `${PLAN_HEADER}\nPitch: x` }] }));
   expect(sys).toContain(`starting "${PLAN_HEADER}"`);

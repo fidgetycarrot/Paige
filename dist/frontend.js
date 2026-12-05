@@ -416,6 +416,8 @@ Threads in motion (two or three)
 - The pressure, and the visible steps it takes if nobody steps in. No endings.
 
 Ways in: one or two places the first scene could start (optional)
+Decided: choices we made that Paige shouldn't reopen (who or what we cut, renames, ideas we turned down), each with a short why
+Changes from the card: only when reworking a card I already have: who or what is cut, renamed, merged or reworked. Paige asks about anything on the card this doesn't mention
 Open questions: what we didn't settle`;
 var RULES = `Where the card gets played
 - I play in Lumiverse (it's like SillyTavern). The main character goes in the card; side characters, places and lore are lorebook entries that load when their names come up. On a narrator card every person is an entry and loads most turns, so a big cast gets heavy. My best cards were small: one lead and a couple of side characters. If the plan grows past that, say what you'd cut.
@@ -435,6 +437,7 @@ ${tastes.map((l) => l.startsWith("-") ? l : `- ${l}`).join(`
     `When the plan is settled
 Write it out once, in one code block, in exactly this shape. The first line must be ${PLAN_HEADER}. Keep each line short, since Paige drafts the full pieces, and leave out any section with nothing in it.
 If NSFW is on, keep the sexual side to the dynamics (who's drawn to whom, and what makes it complicated). Paige works out the details with me, so put [detail for Paige] where they'd go.
+If I'm reworking a card I already have, fill in Changes from the card, and check the card for anything the plan quietly drops (a person, a rule, an exception) so it's either listed there or kept on purpose.
 
 \`\`\`
 ${PLAN_FORMAT}

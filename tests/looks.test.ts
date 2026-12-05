@@ -109,8 +109,11 @@ test('a pasted plan is saved, built from, and its NSFW side dug into before any 
   expect(sys).toContain('starting "PLAN FOR PAIGE"');
   expect(sys).toContain('Notes piece named "The plan"');
   expect(sys).toContain("the plan's sexual side hasn't been touched");
-  expect(sys).toContain('once, not every message');
-  expect(sys).toContain('different every time');
+  expect(sys).toContain('a handoff to you, not gaps or flinching');
+  expect(sys).not.toContain('being a prude');
+  expect(sys).toContain('settled together over a real conversation');
+  expect(sys).toContain('never ask whether a cut or rename was on purpose');
+  expect(sys).toContain('ask once, in one list, whether each stays as it is');
   expect(sys).not.toContain('buttoned-up planning buddy');
   const rules = paigeRules();
   expect(rules).toContain('Make it fresh every time');
@@ -125,4 +128,9 @@ test("a pasted plan whose Pitch names a mystery goes straight to Grimoire's setu
   expect(sys).toContain("a line that clears or convicts someone");
   expect(sys).toContain("take it out of The plan before saving");
   expect(sys).toContain("or a pasted plan's Pitch line names the mystery, don't ask");
+});
+
+test('a plan pasted while fixing a card skips the what-went-wrong intake', () => {
+  const sys = allText(buildMessages({ mode: 'full', blocks: [], fixing: 'Spoils', turns: [{ role: 'user', content: 'PLAN FOR PAIGE\nPitch: x' }] }));
+  expect(sys).toContain("Don't ask what went wrong in play");
 });
