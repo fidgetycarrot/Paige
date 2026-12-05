@@ -325,6 +325,45 @@ export function sizeLine(size: CardSize): string {
   return parts.join(', ');
 }
 
+/** Cards play best with one lead and a couple of side characters; past that, or past this much always on plus people, the cast is heavy. */
+export const CAST_LIMIT = { leads: 1, sides: 2, tokens: 6000 };
+export interface CastCheck { leads: number; sides: number; heavy: boolean; /** People with the fewest ties to the rest of the notebook, best to cut or fold into someone else first. */ cut: string[] }
+/**
+ * Whether the cast has grown past one lead and a couple of side characters, or (on a narrator card, where everyone loads
+ * most turns) past about 6k tokens with what's always on. Suggests cuts: the people other pieces mention least, biggest first on a tie.
+ * Null when the cast is fine.
+ */
+export function castCheck(blocks: Block[]): CastCheck | null {
+  const narratorCard = blocks.some(b => b.type === 'Narrator');
+  const mains = blocks.filter(b => b.type === 'Main character'), sides = blocks.filter(b => b.type === 'Side character');
+  const size = cardSize(blocks);
+  const tooMany = mains.length > CAST_LIMIT.leads || sides.length > CAST_LIMIT.sides;
+  const heavy = narratorCard && size.always + size.people > CAST_LIMIT.tokens;
+  if (!tooMany && !heavy) return null;
+  // The first lead stays; everyone else can be cut. A second lead is weighed like a side character.
+  const others = [...mains.slice(1), ...sides];
+  const pieces = blocks.filter(b => b.type !== 'First message' && !NOTE_TYPES.includes(b.type));
+  const ties = (p: Block) => {
+    // Full name, first name and aliases, as whole words: other pieces often say just "Marta".
+    const names = [p.name, p.name.trim().split(/\s+/)[0], ...listOf(fieldOf(p.body, 'Aliases'))].map(n => n.trim()).filter(n => n.length > 2);
+    const said = names.map(n => new RegExp(`(?<![\\p{L}\\p{N}])${n.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'iu'));
+    return pieces.filter(b => b !== p && said.some(re => re.test(b.body))).length;
+  };
+  const ranked = others.map(p => ({ p, ties: ties(p), size: tokens(storyText(p.type, p.body)) })).sort((a, b) => a.ties - b.ties || b.size - a.size);
+  const excess = Math.max(0, mains.length - CAST_LIMIT.leads) + Math.max(0, sides.length - CAST_LIMIT.sides);
+  const cut = ranked.slice(0, Math.max(excess, heavy && ranked.length ? 1 : 0)).map(r => r.p.name);
+  return { leads: mains.length, sides: sides.length, heavy, cut };
+}
+export function castLine(check: CastCheck): string {
+  const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+  const who = `${count(check.leads, 'lead', 'leads')} and ${count(check.sides, 'side character', 'side characters')}`;
+  const why = check.leads > CAST_LIMIT.leads || check.sides > CAST_LIMIT.sides
+    ? `Big cast: ${who}. Cards play best with one lead and a couple of side characters.`
+    : `Heavy cast: on a narrator card everyone loads most turns, and this cast comes past about 6k tokens.`;
+  const names = check.cut.length > 1 ? `${check.cut.slice(0, -1).join(', ')} and ${check.cut[check.cut.length - 1]}` : check.cut[0];
+  return check.cut.length ? `${why} Cut or fold into someone else first: ${names} (fewest ties to the rest).` : why;
+}
+
 export const PLAYER_RULE = 'This is the human-controlled player. These are starting facts, not a script. During live play the human supplies their actions, dialogue, thoughts, feelings and decisions.';
 
 export interface EntryPlan { comment: string; key: string[]; content: string; constant: boolean; /** Kept on the card but never read by the story model. */ disabled?: boolean }
