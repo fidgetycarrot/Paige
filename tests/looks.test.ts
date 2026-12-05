@@ -100,3 +100,11 @@ test('one main want per person, three threads at most, plain words on NSFW cards
   expect(sys).toContain('The two or three strongest collisions become the Threads in motion');
   expect(sys).toContain('say sexual things plainly');
 });
+
+test('a pasted plan is saved, built from, and its NSFW side dug into before any sheets', () => {
+  const sys = allText(buildMessages({ mode: 'full', blocks: [], turns: [{ role: 'user', content: 'PLAN FOR PAIGE: build from this.' }] }));
+  expect(sys).toContain('starting "PLAN FOR PAIGE"');
+  expect(sys).toContain('Notes piece named "The plan"');
+  expect(sys).toContain("the plan's sexual side hasn't been touched");
+  expect(sys).toContain('once, not every message');
+});
