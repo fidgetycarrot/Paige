@@ -31,6 +31,7 @@ How they fit
 - Each person: their one main want, because ...
 - Collisions: who wants the same thing, who stands in whose way, who needs me for what
 - Where I sit: the two or more wants that pull on me
+- Connections: Name -> You : what they want [want], Name <-> Other : where they collide [clash]
 
 Threads in motion (two or three)
 - The pressure, and the visible steps it takes if nobody steps in. No endings.

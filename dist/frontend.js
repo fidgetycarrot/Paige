@@ -98,6 +98,7 @@ var LABELS = {
   note: "Notes",
   "diagnosis notes": "Notes",
   diagnosis: "Notes",
+  "cast map": "Notes",
   "side character": "Side character",
   side: "Side character",
   npc: "Side character",
@@ -278,15 +279,6 @@ function cardSize(blocks) {
       size.always += tokens(shortText(b));
   return size;
 }
-function sizeLine(size) {
-  const k = (n) => n >= 1000 ? `${(n / 1000).toFixed(1).replace(/\.0$/, "")}k` : String(n);
-  const parts = [`about ${k(size.always)} tokens always on`];
-  if (size.people)
-    parts.push(`${k(size.people)} more when the people come up`);
-  if (size.lore)
-    parts.push(`${k(size.lore)} more lore when it comes up`);
-  return parts.join(", ");
-}
 var CAST_LIMIT = { leads: 1, sides: 2, tokens: 6000 };
 function castCheck(blocks) {
   const narratorCard = blocks.some((b) => b.type === "Narrator");
@@ -362,6 +354,1180 @@ ${lines.join(`
 `)}`;
 }
 
+// src/board.ts
+var COLOR_MAP = {
+  black: "#1f2028",
+  charcoal: "#363945",
+  soot: "#282a33",
+  ash: "#8b8f9e",
+  grey: "#8e93a4",
+  gray: "#8e93a4",
+  silver: "#c4cad8",
+  iron: "#686e7d",
+  steel: "#7a8499",
+  white: "#eceff6",
+  snow: "#f4f6fb",
+  ivory: "#efe8d8",
+  cream: "#eadec9",
+  pale: "#dfd5c7",
+  platinum: "#dfe3ee",
+  flaxen: "#e2cf9f",
+  blond: "#dfc17b",
+  blonde: "#dfc17b",
+  gold: "#d9a84e",
+  golden: "#d9a84e",
+  brass: "#c49645",
+  bronze: "#a87943",
+  amber: "#d98a3c",
+  yellow: "#dec05f",
+  ochre: "#c2883a",
+  ginger: "#c96a3b",
+  copper: "#b9653f",
+  rust: "#a84c32",
+  orange: "#d4763b",
+  auburn: "#8f3d32",
+  chestnut: "#7a4434",
+  brown: "#6f4e3b",
+  walnut: "#593d2e",
+  tan: "#b5926e",
+  khaki: "#a39674",
+  leather: "#78523a",
+  hazel: "#8e7645",
+  olive: "#6f7d48",
+  moss: "#587246",
+  sage: "#7aa089",
+  green: "#4d9b6e",
+  forest: "#2f6849",
+  jade: "#449e84",
+  teal: "#3d8f96",
+  cyan: "#4ba8bd",
+  turquoise: "#47a8a3",
+  blue: "#4b7ec4",
+  navy: "#2c4675",
+  slate: "#5d6f8a",
+  indigo: "#4f52a8",
+  cobalt: "#3863b8",
+  sky: "#73a4d9",
+  violet: "#936ee0",
+  purple: "#7e57c2",
+  plum: "#6e3d6b",
+  lilac: "#b695e8",
+  lavender: "#a68ee0",
+  red: "#c94a4a",
+  crimson: "#b53542",
+  scarlet: "#d4423f",
+  burgundy: "#782838",
+  maroon: "#6b2934",
+  wine: "#732b3d",
+  pink: "#d47ca6",
+  rose: "#c46684",
+  coral: "#d9756c",
+  peach: "#e09f87"
+};
+var COLOR_KEYS = Object.keys(COLOR_MAP).sort((a, b) => b.length - a.length);
+var COLOR_RE = new RegExp(`\\b(${COLOR_KEYS.join("|")})\\b`, "gi");
+function extractSwatches(body) {
+  const all = sections(body);
+  const app = all.get("appearance & vibe") ?? all.get("appearance") ?? all.get("look") ?? "";
+  if (!app)
+    return [];
+  const targets = [
+    ["Hair", /^[ \t]*[*_]*Hair[*_]*[ \t]*:[ \t]*(.+)$/im],
+    ["Eyes", /^[ \t]*[*_]*Eyes[*_]*[ \t]*:[ \t]*(.+)$/im],
+    ["Outfit", /^[ \t]*[*_]*(?:Usual (?:outfit|clothes)|Outfit|Clothes)[*_]*[ \t]*:[ \t]*(.+)$/im]
+  ];
+  const found = [];
+  for (const [part, re] of targets) {
+    const line = re.exec(app)?.[1] ?? (part !== "Outfit" ? app : "");
+    if (!line)
+      continue;
+    COLOR_RE.lastIndex = 0;
+    const m = COLOR_RE.exec(line);
+    if (m) {
+      const key = m[1].toLowerCase();
+      found.push({ part, name: key, hex: COLOR_MAP[key] });
+    }
+  }
+  return found;
+}
+function extractSignature(body) {
+  for (const label of ["Skin & marks", "Mouth & extras"]) {
+    const v = fieldOf(body, label);
+    if (!v)
+      continue;
+    const parts = v.split(/[;,]/).map((s) => s.trim()).filter(Boolean);
+    const mark = parts.find((p) => /scar|tattoo|freckle|mole|burn|patch|brand|pierc|glasses|spectacles|eyepatch|ring|fang|gold/i.test(p));
+    if (mark)
+      return mark.replace(/\.$/, "").slice(0, 60);
+  }
+  const look = sections(body).get("look") ?? "";
+  const m = /\b((?:burn |jaw |lip |brow )?scar[^.,;]{0,30}|wire-rimmed glasses|glasses|eyepatch|tattoo[^.,;]{0,25}|prosthetic[^.,;]{0,25})/i.exec(look);
+  return m ? m[1].trim() : "";
+}
+function parseDrive(body) {
+  const sec = sections(body).get("drive");
+  if (!sec)
+    return null;
+  const pick = (re) => {
+    const m = re.exec(sec);
+    return m ? m[1].replace(/^[*_\s]+|[*_\s]+$/g, "").trim() : "";
+  };
+  const wants = pick(/^[ \t]*(?:[-*•][ \t]*)?[*_]*Wants?[*_]*[ \t]*:[ \t]*(.+)$/im);
+  const because = pick(/^[ \t]*(?:[-*•][ \t]*)?[*_]*Because[*_]*[ \t]*:[ \t]*(.+)$/im);
+  const but = pick(/^[ \t]*(?:[-*•][ \t]*)?[*_]*But[*_]*[ \t]*:[ \t]*(.+)$/im);
+  const moves = pick(/^[ \t]*(?:[-*•][ \t]*)?[*_]*Moves?[*_]*[ \t]*:[ \t]*(.+)$/im);
+  const wontGiveUp = pick(/^[ \t]*(?:[-*•][ \t]*)?[*_]*Won['’]t give up[^:\n]*[*_]*[ \t]*:[ \t]*(.+)$/im);
+  if (!wants && !but && !wontGiveUp)
+    return null;
+  return { wants, because, but, moves, wontGiveUp };
+}
+function parseThreads(blocks) {
+  const scenario = blocks.find((b) => b.type === "Scenario");
+  const plan = blocks.find((b) => b.type === "Notes" && /^the plan$/i.test(b.name.trim()));
+  const raw = (scenario ? sections(scenario.body).get("threads in motion") : undefined) ?? (plan ? sections(plan.body).get("threads in motion") ?? sections(plan.body).get("threads") : undefined) ?? "";
+  if (!raw.trim())
+    return [];
+  const chunks = [];
+  for (const line of raw.split(`
+`)) {
+    const trimmed = line.trim();
+    if (!trimmed)
+      continue;
+    if (/^(?:[-*•]|\d+[.)])\s+/.test(trimmed) || /^#{3,4}\s+/.test(trimmed)) {
+      chunks.push(trimmed.replace(/^(?:[-*•]|\d+[.)]|#{3,4})\s+/, ""));
+    } else if (chunks.length) {
+      chunks[chunks.length - 1] += " " + trimmed;
+    } else {
+      chunks.push(trimmed);
+    }
+  }
+  return chunks.slice(0, 4).map((chunk, idx) => {
+    let title = `Thread ${idx + 1}`;
+    let rest = chunk;
+    const boldLead = /^\*\*([^*]{2,55})\*\*[ \t]*[:\-–—.]?[ \t]*(.+)$/.exec(chunk);
+    const colonLead = !boldLead ? /^([^:.!?]{2,45}):[ \t]+(.+)$/.exec(chunk) : null;
+    if (boldLead) {
+      title = boldLead[1].trim();
+      rest = boldLead[2].trim();
+    } else if (colonLead) {
+      title = colonLead[1].replace(/[*_]+/g, "").trim();
+      rest = colonLead[2].trim();
+    }
+    let steps = [];
+    if (/\s*(?:->|→|⇒)\s*/.test(rest)) {
+      steps = rest.split(/\s*(?:->|→|⇒)\s*/).map((s) => s.replace(/[*_]+/g, "").trim()).filter(Boolean);
+    } else {
+      steps = rest.split(/(?<=[.!?])\s+|\s*;\s*|\s+then\s+(?=[A-Z])/g).map((s) => s.replace(/[*_]+/g, "").replace(/[.]+$/, "").trim()).filter((s) => s.length > 3);
+    }
+    if (!steps.length && rest)
+      steps = [rest.replace(/[*_]+/g, "").trim()];
+    return { title, steps: steps.slice(0, 4) };
+  });
+}
+var cleanName = (raw) => raw.replace(/[*_`"'“”]+/g, "").replace(/\s+/g, " ").trim();
+var isYou = (raw) => /^(?:\{\{\s*user\s*\}\}|you|player|the player|your character|protagonist)$/i.test(cleanName(raw));
+var slug = (raw) => isYou(raw) ? "you" : cleanName(raw).toLowerCase();
+function inferEdgeKind(arrow, tag, label) {
+  const t = tag.toLowerCase().trim();
+  if (t === "clash" || t === "conflict" || t === "rival" || t === "against" || t === "blocks")
+    return "clash";
+  if (t === "want" || t === "wants" || t === "need" || t === "needs" || t === "pull")
+    return "want";
+  if (t === "ally" || t === "allies" || t === "tie" || t === "friend" || t === "trust")
+    return "ally";
+  if (t === "secret" || t === "hidden")
+    return "secret";
+  if (arrow === "?->" || arrow === "~>")
+    return "secret";
+  if (arrow === "<->" || arrow === "><" || arrow === "↔")
+    return "clash";
+  if (arrow === "--" || arrow === "—")
+    return "ally";
+  if (/\b(secret|hides?|doesn['’]t know|unaware|secretly)\b/i.test(label))
+    return "secret";
+  if (/\b(rival|hunts?|blocks?|against|stands? in|feud|hat(?:e|es)|distrust|betray|debt|blackmail|threat|fight|clash|suspect)\b/i.test(label))
+    return "clash";
+  if (/\b(ally|allies|friend|partner|loyal|protects?|sides? with|trusts?|owes)\b/i.test(label) && !/\b(wants?|needs?)\b/i.test(label))
+    return "ally";
+  return "want";
+}
+function parseNoteMap(text) {
+  const edges = [];
+  const wants = [];
+  const arrowRe = /^[ \t]*(?:[-*•][ \t]*)?(?:\[([a-z]+)\][ \t]*)?([^:\n<>\-?~→↔]{1,50}?)[ \t]*(\?->|~>|<->|><|↔|->|→|--)[ \t]*([^:\n\[|]{1,50}?)(?:[ \t]*(?::|—|–|\|)[ \t]*(.+?))?(?:[ \t]*\[([a-z]+)\])?[ \t]*$/i;
+  for (const raw of text.replace(/\r/g, "").split(`
+`)) {
+    const line = raw.trim();
+    if (!line || /^#{1,4}\s/.test(line))
+      continue;
+    const m = arrowRe.exec(line);
+    if (m) {
+      const [, preTag = "", left, arrow, right, desc = "", postTag = ""] = m;
+      const from = cleanName(left), to = cleanName(right);
+      if (from && to && from.toLowerCase() !== to.toLowerCase()) {
+        const cleanDesc = desc.replace(/\[[a-z]+\]\s*$/i, "").replace(/[*_]+/g, "").trim();
+        const kind = inferEdgeKind(arrow, postTag || preTag, cleanDesc);
+        const bi = arrow === "<->" || arrow === "><" || arrow === "↔" || arrow === "--";
+        edges.push({ from, to, kind, label: cleanDesc || kind, bidirectional: bi });
+        continue;
+      }
+    }
+    const wantBullet = /^[ \t]*[-*•][ \t]*\*\*([^*:]{2,45})\*\*[ \t]*[:\-–—][ \t]*(.+)$/.exec(line) ?? /^[ \t]*[-*•][ \t]*([A-Z][A-Za-z'’ -]{1,40}):[ \t]*(wants?\b.+|needs?\b.+)$/i.exec(line);
+    if (wantBullet) {
+      const who = cleanName(wantBullet[1]);
+      const want = wantBullet[2].replace(/[*_]+/g, "").trim();
+      if (who && !/^(threads?|where they collide|collisions?|pitch|shape|cast|notes?|mysteries|setting)$/i.test(who)) {
+        wants.push({ who, want });
+      }
+    }
+  }
+  return { edges, wants };
+}
+function firstSentence(text, max = 110, userLabel = "you") {
+  const clean = text.replace(/\{\{\s*user\s*\}\}/gi, userLabel).replace(/[*_`]+/g, "").replace(/\s+/g, " ").trim();
+  if (!clean)
+    return "";
+  const m = /^.+?[.!?](?=\s|$)/.exec(clean);
+  const s = (m ? m[0] : clean).trim();
+  return s.length > max ? `${s.slice(0, max - 1).replace(/[,;:\s]+$/, "")}…` : s;
+}
+function buildBoardGraph(blocks) {
+  const nodes = new Map;
+  const aliasToId = new Map;
+  const persona = blocks.find((b) => b.type === "Persona");
+  const pName = persona ? personaName(persona) : "";
+  nodes.set("you", {
+    id: "you",
+    label: pName ? `${pName} (You)` : "You",
+    kind: "you",
+    role: (persona ? fieldOf(persona.body, "Role") : "") || "Player character",
+    want: "",
+    look: persona ? firstSentence(sections(persona.body).get("look") ?? "", 140) : "",
+    signature: persona ? extractSignature(persona.body) : "",
+    swatches: persona ? extractSwatches(persona.body) : [],
+    aliases: pName ? [pName, pName.split(/\s+/)[0]] : [],
+    blockId: persona?.id
+  });
+  aliasToId.set("you", "you");
+  if (pName) {
+    aliasToId.set(pName.toLowerCase(), "you");
+    aliasToId.set(pName.split(/\s+/)[0].toLowerCase(), "you");
+  }
+  const register = (node) => {
+    nodes.set(node.id, node);
+    aliasToId.set(node.id, node.id);
+    aliasToId.set(node.label.toLowerCase(), node.id);
+    const first = node.label.split(/\s+/)[0]?.toLowerCase();
+    if (first && first.length > 2 && !aliasToId.has(first))
+      aliasToId.set(first, node.id);
+    for (const a of node.aliases) {
+      const k = a.toLowerCase().trim();
+      if (k.length > 1 && !aliasToId.has(k))
+        aliasToId.set(k, node.id);
+    }
+  };
+  for (const b of blocks) {
+    if (b.type === "Main character" || b.type === "Side character") {
+      const drive = parseDrive(b.body);
+      const sideWant = fieldOf(b.body, "What they want from {{user}}") || fieldOf(b.body, "What they want") || (sections(b.body).get("what they want from {{user}}") ?? sections(b.body).get("what they want") ?? "");
+      const goal = fieldOf(b.body, "Goal");
+      const role = fieldOf(b.body, "Occupation") || fieldOf(b.body, "Role") || (b.type === "Main character" ? "Lead" : "Side character");
+      const id = slug(b.name);
+      if (!id || id === "you")
+        continue;
+      register({
+        id,
+        label: b.name,
+        kind: b.type === "Main character" ? "lead" : "side",
+        role: firstSentence(role, 52).replace(/\.$/, ""),
+        want: firstSentence(drive?.wants || sideWant || goal, 100),
+        look: firstSentence(sections(b.body).get("look") ?? "", 150),
+        signature: extractSignature(b.body),
+        swatches: extractSwatches(b.body),
+        aliases: listOf(fieldOf(b.body, "Aliases")),
+        blockId: b.id
+      });
+    } else if (b.type === "Faction" || b.type === "Location") {
+      const id = slug(b.name);
+      if (!id)
+        continue;
+      register({
+        id,
+        label: b.name,
+        kind: b.type === "Faction" ? "faction" : "location",
+        role: firstSentence(fieldOf(b.body, "Type") || b.type, 44).replace(/\.$/, ""),
+        want: firstSentence(fieldOf(b.body, "Goal") || fieldOf(b.body, "Public goal") || (sections(b.body).get("overall vibe & senses") ?? sections(b.body).get("overall vibe") ?? ""), 90),
+        look: "",
+        signature: "",
+        swatches: [],
+        aliases: listOf(fieldOf(b.body, "Trigger words")),
+        blockId: b.id
+      });
+    }
+  }
+  const resolveId = (raw, createPlanned = false) => {
+    if (isYou(raw))
+      return "you";
+    const cleaned = cleanName(raw);
+    if (!cleaned)
+      return null;
+    const direct = aliasToId.get(cleaned.toLowerCase());
+    if (direct)
+      return direct;
+    for (const [alias, id] of aliasToId) {
+      if (alias.length > 3 && (cleaned.toLowerCase().includes(alias) || alias.includes(cleaned.toLowerCase())))
+        return id;
+    }
+    if (!createPlanned)
+      return null;
+    const id = slug(cleaned);
+    if (!id)
+      return null;
+    register({
+      id,
+      label: cleaned,
+      kind: "side",
+      role: "Sketched",
+      want: "",
+      look: "",
+      signature: "",
+      swatches: [],
+      aliases: [],
+      planned: true
+    });
+    return id;
+  };
+  const edges = [];
+  const edgeKeys = new Set;
+  const addEdge = (from, to, kind, label, bidirectional = false) => {
+    if (!from || !to || from === to)
+      return;
+    const pairKey = [from, to].sort().join("::") + "::" + kind;
+    if (edgeKeys.has(pairKey))
+      return;
+    edgeKeys.add(pairKey);
+    edges.push({
+      id: `${from}-${to}-${edges.length}`,
+      from,
+      to,
+      kind,
+      label: firstSentence(label, 72).replace(/\.$/, ""),
+      ...bidirectional ? { bidirectional: true } : {}
+    });
+  };
+  const mapNotes = blocks.filter((b) => b.type === "Notes" && /^(?:cast map|how they fit|the plan)$/i.test(b.name.trim()));
+  let hasExplicitMap = false;
+  for (const note of mapNotes) {
+    const parsed = parseNoteMap(note.body);
+    for (const w of parsed.wants) {
+      const id = resolveId(w.who, true);
+      if (id && id !== "you") {
+        const node = nodes.get(id);
+        if (!node.want)
+          node.want = firstSentence(w.want, 100);
+        if (/\{\{\s*user\s*\}\}|\byou\b/i.test(w.want) && !parsed.edges.length) {
+          addEdge(id, "you", inferEdgeKind("->", "", w.want), w.want);
+        }
+      }
+    }
+    for (const e of parsed.edges) {
+      const from = resolveId(e.from, true), to = resolveId(e.to, true);
+      if (from && to) {
+        hasExplicitMap = true;
+        addEdge(from, to, e.kind, e.label, e.bidirectional);
+      }
+    }
+  }
+  const hasAnyPair = (a, b) => edges.some((e) => e.from === a && e.to === b || e.from === b && e.to === a);
+  for (const b of blocks) {
+    if (b.type !== "Main character" && b.type !== "Side character" && b.type !== "Persona")
+      continue;
+    const fromId = b.type === "Persona" ? "you" : resolveId(b.name);
+    if (!fromId)
+      continue;
+    if (fromId !== "you" && !hasAnyPair(fromId, "you")) {
+      const drive = parseDrive(b.body);
+      const secWant = sections(b.body).get("what they want from {{user}}") ?? sections(b.body).get("what they want") ?? "";
+      const wantFromUser = fieldOf(b.body, "What they want from {{user}}") || fieldOf(b.body, "What they want") || secWant || (drive?.wants && /\{\{\s*user\s*\}\}|\byou\b/i.test(drive.wants) ? drive.wants : "");
+      const withUser = fieldOf(b.body, "With {{user}}");
+      if (wantFromUser)
+        addEdge(fromId, "you", inferEdgeKind("->", "want", wantFromUser), wantFromUser);
+      else if (withUser)
+        addEdge(fromId, "you", inferEdgeKind("--", "", withUser), withUser, true);
+      else if (b.type === "Main character" && (drive?.wants || fieldOf(b.body, "Goal"))) {
+        addEdge(fromId, "you", "want", drive?.wants || fieldOf(b.body, "Goal"));
+      }
+    }
+    const relSec = sections(b.body).get("relationships") ?? "";
+    for (const line of relSec.split(`
+`)) {
+      const m = /^[ \t]*[-*•]?[ \t]*[*_]*([^:\n]{2,45})[*_]*[ \t]*:[ \t]*(.+)$/.exec(line.trim());
+      if (!m)
+        continue;
+      const targetId = resolveId(m[1], false);
+      if (targetId && targetId !== fromId && !hasAnyPair(fromId, targetId)) {
+        const desc = m[2].trim();
+        const kind = inferEdgeKind("->", "", desc);
+        addEdge(fromId, targetId, kind, desc, kind === "ally" || kind === "clash");
+      }
+    }
+    const conn = [fieldOf(b.body, "Connection to the main cast"), parseDrive(b.body)?.but ?? ""].filter(Boolean).join(". ");
+    if (conn) {
+      for (const other of nodes.values()) {
+        if (other.id === fromId || other.id === "you" || hasAnyPair(fromId, other.id))
+          continue;
+        const first = other.label.split(/\s+/)[0];
+        const re = new RegExp(`\\b(${other.label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}${first.length > 3 ? `|${first.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}` : ""})\\b`, "i");
+        if (re.test(conn))
+          addEdge(fromId, other.id, inferEdgeKind("->", "", conn), conn);
+      }
+    }
+  }
+  for (const b of blocks) {
+    if (b.type !== "Location" && b.type !== "Faction")
+      continue;
+    const placeId = resolveId(b.name);
+    if (!placeId)
+      continue;
+    const partOf = fieldOf(b.body, "Part of");
+    if (partOf) {
+      const parentId = resolveId(partOf, false);
+      if (parentId && !hasAnyPair(placeId, parentId))
+        addEdge(placeId, parentId, "tie", `part of ${partOf}`);
+    }
+    const notable = sections(b.body).get("notable people") ?? sections(b.body).get("key members") ?? "";
+    for (const other of nodes.values()) {
+      if (other.id === placeId || other.id === "you" || other.kind !== "lead" && other.kind !== "side")
+        continue;
+      if (notable && new RegExp(`\\b${other.label.split(/\s+/)[0].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(notable) && !hasAnyPair(other.id, placeId)) {
+        addEdge(other.id, placeId, "tie", b.type === "Faction" ? "member" : "found here");
+      }
+    }
+  }
+  const mainBlock = blocks.find((b) => b.type === "Main character");
+  const mainDrive = mainBlock ? parseDrive(mainBlock.body) : null;
+  const whoUser = pName ? pName.split(/\s+/)[0] : "the player";
+  let engine = "";
+  if (mainBlock && mainDrive?.wants) {
+    let w = firstSentence(mainDrive.wants, 85, whoUser).replace(/\.$/, "");
+    if (/^(?:wants?|needs?)\b/i.test(w))
+      w = w[0].toLowerCase() + w.slice(1);
+    else if (/^to\b/i.test(w))
+      w = `wants ${w[0].toLowerCase()}${w.slice(1)}`;
+    else
+      w = `wants to ${w[0].toLowerCase()}${w.slice(1)}`;
+    const b = mainDrive.but ? firstSentence(mainDrive.but, 130, whoUser).replace(/\.$/, "") : "";
+    const bLow = b ? /^(?:the |a |an |his |her |their )/i.test(b) || b.startsWith(whoUser) ? b : b[0].toLowerCase() + b.slice(1) : "";
+    const joined = `${mainBlock.name} ${w}${bLow ? ` — but ${bLow}` : ""}`;
+    engine = joined.endsWith("…") ? joined : `${joined}.`;
+  }
+  return {
+    nodes: [...nodes.values()],
+    edges,
+    threads: parseThreads(blocks),
+    engine,
+    hasExplicitMap
+  };
+}
+
+// src/board-view.ts
+var SVG_NS = "http://www.w3.org/2000/svg";
+function svgEl(tag, attrs = {}) {
+  const n = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs))
+    n.setAttribute(k, String(v));
+  return n;
+}
+function htmlEl(tag, text, cls) {
+  const n = document.createElement(tag);
+  if (text !== undefined)
+    n.textContent = text;
+  if (cls)
+    n.className = cls;
+  return n;
+}
+function trimWords(raw, max) {
+  const s = raw.replace(/\s+/g, " ").trim();
+  if (s.length <= max)
+    return s;
+  const cut = s.slice(0, max - 1);
+  const space = cut.lastIndexOf(" ");
+  return `${(space >= Math.floor(max * 0.55) ? cut.slice(0, space) : cut).replace(/[,;:\-–—\s]+$/, "")}…`;
+}
+function hashSeed(key) {
+  let h = 2166136261 >>> 0;
+  for (let i = 0;i < key.length; i++) {
+    h ^= key.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return () => {
+    h ^= h << 13;
+    h >>>= 0;
+    h ^= h >>> 17;
+    h >>>= 0;
+    h ^= h << 5;
+    h >>>= 0;
+    return (h >>> 0) / 4294967296 * 2 - 1;
+  };
+}
+function sketchLoopPath(cx, cy, rx, ry, seedKey, pass = 0) {
+  const rnd = hashSeed(`${seedKey}:${pass}`);
+  const steps = 8;
+  const pts = [];
+  const wobble = pass === 0 ? 1.8 : 2.9;
+  for (let i = 0;i < steps; i++) {
+    const a = i / steps * Math.PI * 2 + (pass ? 0.25 : 0);
+    const jx = rnd() * wobble, jy = rnd() * wobble;
+    pts.push([cx + Math.cos(a) * (rx + rnd() * 1.5) + jx, cy + Math.sin(a) * (ry + rnd() * 1.5) + jy]);
+  }
+  const mid = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+  const start = mid(pts[steps - 1], pts[0]);
+  let d = `M ${start[0].toFixed(1)} ${start[1].toFixed(1)}`;
+  for (let i = 0;i < steps; i++) {
+    const curr = pts[i], next = pts[(i + 1) % steps];
+    const m = mid(curr, next);
+    d += ` Q ${curr[0].toFixed(1)} ${curr[1].toFixed(1)} ${m[0].toFixed(1)} ${m[1].toFixed(1)}`;
+  }
+  return d + " Z";
+}
+function clipToBox(center, towards, hw, hh) {
+  const dx = towards.x - center.x, dy = towards.y - center.y;
+  if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5)
+    return { ...center };
+  const sx = Math.abs(dx) / hw, sy = Math.abs(dy) / hh;
+  const scale = 1 / Math.max(sx, sy, 0.001);
+  return { x: center.x + dx * scale, y: center.y + dy * scale };
+}
+function sketchArrowPath(tx, ty, ux, uy, size, seedKey) {
+  const rnd = hashSeed(seedKey);
+  const px = -uy, py = ux;
+  const backX = tx - ux * size, backY = ty - uy * size;
+  const wing = size * 0.54;
+  const x1 = backX + px * wing + rnd() * 1.1, y1 = backY + py * wing + rnd() * 1.1;
+  const x2 = backX - px * wing + rnd() * 1.1, y2 = backY - py * wing + rnd() * 1.1;
+  return `M ${x1.toFixed(1)} ${y1.toFixed(1)} L ${tx.toFixed(1)} ${ty.toFixed(1)} L ${x2.toFixed(1)} ${y2.toFixed(1)}`;
+}
+var EDGE_COLORS = {
+  want: "#b993ff",
+  clash: "#f26d6d",
+  ally: "#5ec9a5",
+  secret: "#eab965",
+  tie: "#8295b8"
+};
+var EDGE_GLYPHS = {
+  want: "→",
+  clash: "✕",
+  ally: "―",
+  secret: "?",
+  tie: "·"
+};
+var EDGE_NAMES = {
+  want: "Want",
+  clash: "Clash",
+  ally: "Ally / Tie",
+  secret: "Secret",
+  tie: "Link"
+};
+var NODE_ACCENTS = {
+  you: "#f0b45a",
+  lead: "#b993ff",
+  side: "#6cc5d8",
+  faction: "#e58a65",
+  location: "#5ec9a5",
+  other: "#96a0b8"
+};
+var NODE_BADGES = {
+  you: "YOU",
+  lead: "LEAD",
+  side: "CAST",
+  faction: "FACTION",
+  location: "PLACE",
+  other: "NOTE"
+};
+function orderRing(outer, edges) {
+  if (outer.length <= 2)
+    return outer;
+  const adj = new Map;
+  for (const n of outer)
+    adj.set(n.id, new Set);
+  for (const e of edges) {
+    if (e.from !== "you" && e.to !== "you") {
+      adj.get(e.from)?.add(e.to);
+      adj.get(e.to)?.add(e.from);
+    }
+  }
+  const remaining = [...outer];
+  remaining.sort((a, b) => (a.kind === "lead" ? -1 : 0) - (b.kind === "lead" ? -1 : 0));
+  const ordered = [remaining.shift()];
+  while (remaining.length) {
+    const last = ordered[ordered.length - 1];
+    const neighbors = adj.get(last.id);
+    const nextIdx = neighbors ? remaining.findIndex((n) => neighbors.has(n.id)) : -1;
+    ordered.push(remaining.splice(nextIdx >= 0 ? nextIdx : 0, 1)[0]);
+  }
+  return ordered;
+}
+function createBoardView(options) {
+  const root = htmlEl("div", undefined, "pg-board-wrap");
+  const pinnedCoords = new Map;
+  let selectedNodeId = null;
+  let hoveredNodeId = null;
+  let hoveredEdgeId = null;
+  let castOnly = false;
+  let showLabels = false;
+  let lastBlocks = [];
+  function draw(blocks) {
+    lastBlocks = blocks;
+    const expanded = !!options.isExpanded?.();
+    const graph = buildBoardGraph(blocks);
+    root.replaceChildren();
+    const worldNodes = graph.nodes.filter((n) => n.kind === "faction" || n.kind === "location");
+    const shownNodes = castOnly ? graph.nodes.filter((n) => n.kind !== "faction" && n.kind !== "location") : graph.nodes;
+    const shownIds = new Set(shownNodes.map((n) => n.id));
+    const shownEdges = graph.edges.filter((e) => shownIds.has(e.from) && shownIds.has(e.to));
+    const head = htmlEl("div", undefined, "pg-board-head");
+    const titleGroup = htmlEl("div", undefined, "pg-board-titles");
+    titleGroup.append(htmlEl("h3", "Story Board", "pg-board-title"), htmlEl("p", graph.engine || "Cast dynamics, active pressure tracks, and card weight — updated live from your session.", "pg-board-sub"));
+    head.append(titleGroup);
+    const tools = htmlEl("div", undefined, "pg-board-tools");
+    if (worldNodes.length > 0) {
+      const toggle = htmlEl("div", undefined, "pg-seg");
+      for (const [onlyCast, label] of [[false, "Full wall"], [true, "Cast only"]]) {
+        const b = htmlEl("button", label);
+        b.type = "button";
+        b.setAttribute("aria-pressed", String(castOnly === onlyCast));
+        b.addEventListener("click", () => {
+          castOnly = onlyCast;
+          draw(lastBlocks);
+        });
+        toggle.append(b);
+      }
+      tools.append(toggle);
+    }
+    if (expanded && shownEdges.length > 0) {
+      const lblBtn = htmlEl("button", showLabels ? "Hide labels" : "Show labels", "pg-btn pg-btn-sm");
+      lblBtn.type = "button";
+      lblBtn.setAttribute("aria-pressed", String(showLabels));
+      lblBtn.addEventListener("click", () => {
+        showLabels = !showLabels;
+        draw(lastBlocks);
+      });
+      tools.append(lblBtn);
+    }
+    if (pinnedCoords.size > 0) {
+      const reset = htmlEl("button", "Reset pins", "pg-btn pg-btn-sm");
+      reset.type = "button";
+      reset.addEventListener("click", () => {
+        pinnedCoords.clear();
+        draw(lastBlocks);
+      });
+      tools.append(reset);
+    }
+    if (options.onToggleExpand) {
+      const exp = htmlEl("button", undefined, "pg-btn pg-btn-sm pg-board-expand");
+      exp.type = "button";
+      exp.innerHTML = expanded ? '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></svg><span>Split view</span>' : '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg><span>Full board</span>';
+      exp.title = expanded ? "Return to Chat + Story Board side by side (Esc)" : "Expand the Story Board across the whole window";
+      exp.addEventListener("click", () => options.onToggleExpand?.());
+      tools.append(exp);
+    }
+    if (tools.childElementCount)
+      head.append(tools);
+    root.append(head);
+    const legend = htmlEl("div", undefined, "pg-legend");
+    for (const [kind, glyph] of [["want", "→"], ["clash", "✕"], ["ally", "―"], ["secret", "⋯"]]) {
+      const item = htmlEl("span", undefined, "pg-legend-item");
+      const sw = htmlEl("i", glyph, "pg-legend-mark");
+      sw.style.color = EDGE_COLORS[kind];
+      item.append(sw, document.createTextNode(EDGE_NAMES[kind]));
+      legend.append(item);
+    }
+    legend.append(htmlEl("span", "Hover or click any pin for details · Drag to move", "pg-legend-hint"));
+    root.append(legend);
+    const bodyGrid = htmlEl("div", undefined, "pg-board-body");
+    const mainCol = htmlEl("div", undefined, "pg-board-main");
+    const sideCol = htmlEl("div", undefined, "pg-board-side");
+    const stage = htmlEl("div", undefined, "pg-board-stage");
+    const outer = orderRing(shownNodes.filter((n) => n.id !== "you"), shownEdges);
+    const W = expanded ? 900 : 740;
+    const H = expanded ? outer.length > 5 ? 620 : 550 : outer.length > 5 ? 560 : 490;
+    const cx = W / 2, cy = H / 2;
+    const rx = expanded ? outer.length <= 2 ? 275 : 318 : outer.length <= 2 ? 225 : 254;
+    const ry = expanded ? outer.length > 5 ? 232 : 202 : outer.length > 5 ? 206 : 174;
+    const coords = new Map;
+    coords.set("you", pinnedCoords.get("you") ?? { x: cx, y: cy });
+    outer.forEach((node, idx) => {
+      const saved = pinnedCoords.get(node.id);
+      if (saved) {
+        coords.set(node.id, saved);
+        return;
+      }
+      const step = outer.length === 2 ? Math.PI : Math.PI * 2 / outer.length;
+      const startAngle = outer.length === 1 ? -Math.PI / 2 : outer.length === 2 ? -Math.PI * 0.82 : outer.length === 4 ? -Math.PI * 0.75 : -Math.PI / 2 + step * 0.5;
+      const angle = startAngle + idx * step;
+      coords.set(node.id, {
+        x: Math.round(cx + Math.cos(angle) * rx),
+        y: Math.round(cy + Math.sin(angle) * ry)
+      });
+    });
+    const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, class: "pg-board-svg", role: "img", "aria-label": "Cast and story relationship map" });
+    const bgLayer = svgEl("g", { class: "pg-svg-bg" });
+    const edgeLayer = svgEl("g", { class: "pg-svg-edges" });
+    const nodeLayer = svgEl("g", { class: "pg-svg-nodes" });
+    const labelLayer = svgEl("g", { class: "pg-svg-labels", "pointer-events": "none" });
+    svg.append(bgLayer, edgeLayer, nodeLayer, labelLayer);
+    const boxSize = (n) => n.kind === "you" ? { hw: 70, hh: 32 } : { hw: 80, hh: 34 };
+    const inspector = htmlEl("div", undefined, "pg-inspector");
+    inspector.hidden = true;
+    const renderDynamicSvg = () => {
+      bgLayer.replaceChildren();
+      edgeLayer.replaceChildren();
+      nodeLayer.replaceChildren();
+      labelLayer.replaceChildren();
+      const youPos = coords.get("you");
+      bgLayer.append(svgEl("path", { d: sketchLoopPath(youPos.x, youPos.y, 84, 46, "you-halo-outer", 0), fill: "none", stroke: "#f0b45a24", "stroke-width": 1.5, "stroke-dasharray": "5 6" }), svgEl("path", { d: sketchLoopPath(cx, cy, rx - 14, ry - 12, "orbit-ring", 1), fill: "none", stroke: "#ffffff09", "stroke-width": 1.2, "stroke-dasharray": "3 8" }));
+      const focusNodeId = hoveredNodeId ?? selectedNodeId;
+      const pairCounts = new Map;
+      const pairSeen = new Map;
+      for (const e of shownEdges) {
+        const k = [e.from, e.to].sort().join("::");
+        pairCounts.set(k, (pairCounts.get(k) ?? 0) + 1);
+      }
+      const showSinglePill = (edgeId) => hoveredEdgeId === edgeId || expanded && showLabels;
+      for (const edge of shownEdges) {
+        const a = coords.get(edge.from), b = coords.get(edge.to);
+        if (!a || !b)
+          continue;
+        const nodeA = shownNodes.find((n) => n.id === edge.from), nodeB = shownNodes.find((n) => n.id === edge.to);
+        const sizeA = boxSize(nodeA), sizeB = boxSize(nodeB);
+        const pairKey = [edge.from, edge.to].sort().join("::");
+        const total = pairCounts.get(pairKey) ?? 1;
+        const idx = pairSeen.get(pairKey) ?? 0;
+        pairSeen.set(pairKey, idx + 1);
+        const dx = b.x - a.x, dy = b.y - a.y;
+        const dist = Math.hypot(dx, dy) || 1;
+        const nx = -dy / dist, ny = dx / dist;
+        const rnd = hashSeed(edge.id);
+        const baseBow = total > 1 ? (idx - (total - 1) / 2) * 44 : edge.from !== "you" && edge.to !== "you" ? 32 : 18 * (rnd() >= 0 ? 1 : -1);
+        const ctrl = { x: (a.x + b.x) / 2 + nx * baseBow, y: (a.y + b.y) / 2 + ny * baseBow };
+        const start = clipToBox(a, ctrl, sizeA.hw + 4, sizeA.hh + 4);
+        const end = clipToBox(b, ctrl, sizeB.hw + 6, sizeB.hh + 6);
+        const color = EDGE_COLORS[edge.kind];
+        const isFocusedEdge = hoveredEdgeId === edge.id || focusNodeId !== null && (focusNodeId === edge.from || focusNodeId === edge.to);
+        const active = !focusNodeId && !hoveredEdgeId || isFocusedEdge;
+        const g = svgEl("g", { class: "pg-edge-group", "data-active": String(active), "data-kind": edge.kind });
+        const dMain = `M ${start.x.toFixed(1)} ${start.y.toFixed(1)} Q ${ctrl.x.toFixed(1)} ${ctrl.y.toFixed(1)} ${end.x.toFixed(1)} ${end.y.toFixed(1)}`;
+        const dEcho = `M ${(start.x + rnd() * 1.6).toFixed(1)} ${(start.y + rnd() * 1.6).toFixed(1)} Q ${(ctrl.x + rnd() * 3.5).toFixed(1)} ${(ctrl.y + rnd() * 3.5).toFixed(1)} ${(end.x + rnd() * 1.6).toFixed(1)} ${(end.y + rnd() * 1.6).toFixed(1)}`;
+        const dash = edge.kind === "secret" ? "6 5" : edge.kind === "tie" ? "3 4" : "";
+        const hitPath = svgEl("path", { d: dMain, fill: "none", stroke: "transparent", "stroke-width": 14, style: "cursor:pointer" });
+        const tip = svgEl("title");
+        tip.textContent = `${nodeA.label} → ${nodeB.label}: ${edge.label}`;
+        hitPath.append(tip);
+        hitPath.addEventListener("pointerenter", () => {
+          hoveredEdgeId = edge.id;
+          renderDynamicSvg();
+        });
+        hitPath.addEventListener("pointerleave", () => {
+          if (hoveredEdgeId === edge.id) {
+            hoveredEdgeId = null;
+            renderDynamicSvg();
+          }
+        });
+        const echoPath = svgEl("path", { d: dEcho, fill: "none", stroke: color, "stroke-width": 1, opacity: 0.28, "stroke-linecap": "round", ...dash ? { "stroke-dasharray": dash } : {} });
+        const mainPath = svgEl("path", { d: dMain, fill: "none", stroke: color, "stroke-width": isFocusedEdge ? 2.5 : 1.9, "stroke-linecap": "round", ...dash ? { "stroke-dasharray": dash } : {} });
+        g.append(echoPath, mainPath, hitPath);
+        const endTanX = end.x - ctrl.x, endTanY = end.y - ctrl.y;
+        const endLen = Math.hypot(endTanX, endTanY) || 1;
+        if (edge.kind !== "ally" && edge.kind !== "tie") {
+          g.append(svgEl("path", {
+            d: sketchArrowPath(end.x, end.y, endTanX / endLen, endTanY / endLen, 9.5, `${edge.id}:end`),
+            fill: "none",
+            stroke: color,
+            "stroke-width": 2,
+            "stroke-linecap": "round",
+            "stroke-linejoin": "round"
+          }));
+        }
+        if (edge.bidirectional && edge.kind === "clash") {
+          const startTanX = start.x - ctrl.x, startTanY = start.y - ctrl.y;
+          const startLen = Math.hypot(startTanX, startTanY) || 1;
+          g.append(svgEl("path", {
+            d: sketchArrowPath(start.x, start.y, startTanX / startLen, startTanY / startLen, 9.5, `${edge.id}:start`),
+            fill: "none",
+            stroke: color,
+            "stroke-width": 2,
+            "stroke-linecap": "round",
+            "stroke-linejoin": "round"
+          }));
+        }
+        const tBias = edge.to === "you" ? 0.42 : edge.from === "you" ? 0.58 : 0.5;
+        const omt = 1 - tBias;
+        const mx = omt * omt * start.x + 2 * omt * tBias * ctrl.x + tBias * tBias * end.x;
+        const my = omt * omt * start.y + 2 * omt * tBias * ctrl.y + tBias * tBias * end.y;
+        if (showSinglePill(edge.id)) {
+          const textStr = hoveredEdgeId === edge.id ? trimWords(`${nodeA.label} ${edge.bidirectional ? "↔" : "→"} ${nodeB.label}: ${edge.label}`, 48) : trimWords(edge.kind === "clash" ? `✕ ${edge.label}` : edge.label, 28);
+          const pillW = Math.max(54, textStr.length * 6 + 16);
+          const clampedX = Math.max(pillW / 2 + 8, Math.min(W - pillW / 2 - 8, mx));
+          const clampedY = Math.max(18, Math.min(H - 18, my));
+          const pill = svgEl("g", { class: "pg-edge-pill", transform: `translate(${clampedX.toFixed(1)}, ${clampedY.toFixed(1)})` });
+          pill.append(svgEl("rect", { x: -pillW / 2, y: -11, width: pillW, height: 22, rx: 6, fill: "#0b0e17fa", stroke: color, "stroke-width": 1.3 }), svgEl("text", { x: 0, y: 3.8, "text-anchor": "middle", fill: "#f0f3fc", "font-size": 10.5, "font-weight": 500, "font-family": "ui-sans-serif, -apple-system, system-ui, sans-serif" }));
+          pill.lastElementChild.textContent = textStr;
+          labelLayer.append(pill);
+        } else {
+          const badge = svgEl("g", { class: "pg-edge-token", transform: `translate(${mx.toFixed(1)}, ${my.toFixed(1)})` });
+          badge.style.cursor = "pointer";
+          const badgeTip = svgEl("title");
+          badgeTip.textContent = `${nodeA.label} → ${nodeB.label}: ${edge.label}`;
+          badge.append(badgeTip, svgEl("circle", { cx: 0, cy: 0, r: 8.5, fill: "#10131df2", stroke: `${color}88`, "stroke-width": 1.1 }), svgEl("text", { x: 0, y: 3.5, "text-anchor": "middle", fill: color, "font-size": 10, "font-weight": 700, "font-family": "ui-monospace, SFMono-Regular, Menlo, monospace" }));
+          badge.lastElementChild.textContent = EDGE_GLYPHS[edge.kind];
+          badge.addEventListener("pointerenter", () => {
+            hoveredEdgeId = edge.id;
+            renderDynamicSvg();
+          });
+          badge.addEventListener("pointerleave", () => {
+            if (hoveredEdgeId === edge.id) {
+              hoveredEdgeId = null;
+              renderDynamicSvg();
+            }
+          });
+          g.append(badge);
+        }
+        edgeLayer.append(g);
+      }
+      for (const node of shownNodes) {
+        const pos = coords.get(node.id);
+        const { hw, hh } = boxSize(node);
+        const accent = NODE_ACCENTS[node.kind];
+        const isSelected = selectedNodeId === node.id;
+        const isHovered = hoveredNodeId === node.id;
+        const connected = !focusNodeId || focusNodeId === node.id || shownEdges.some((e) => e.from === focusNodeId && e.to === node.id || e.to === focusNodeId && e.from === node.id);
+        const g = svgEl("g", {
+          class: `pg-node-pin pg-node-${node.kind}${node.planned ? " pg-node-planned" : ""}`,
+          transform: `translate(${pos.x.toFixed(1)}, ${pos.y.toFixed(1)})`,
+          "data-id": node.id,
+          "data-active": String(connected),
+          "data-selected": String(isSelected),
+          tabindex: "0",
+          role: "button",
+          "aria-label": `${node.label}, ${node.role}`
+        });
+        if (node.kind === "you" || isSelected || isHovered) {
+          g.append(svgEl("path", {
+            d: sketchLoopPath(0, 0, hw + 7, hh + 7, `ring:${node.id}`, 0),
+            fill: "none",
+            stroke: accent,
+            "stroke-width": isSelected ? 2 : 1.4,
+            opacity: isSelected ? 0.9 : 0.55
+          }));
+        }
+        g.append(svgEl("rect", {
+          x: -hw,
+          y: -hh,
+          width: hw * 2,
+          height: hh * 2,
+          rx: 9,
+          fill: node.kind === "you" ? "#231e19" : "#181c29",
+          stroke: isSelected || isHovered ? accent : `${accent}88`,
+          "stroke-width": isSelected ? 2 : 1.35,
+          ...node.planned ? { "stroke-dasharray": "5 4" } : {}
+        }), svgEl("circle", { cx: 0, cy: -hh, r: 4.5, fill: accent, stroke: "#0d0f16", "stroke-width": 1.5 }));
+        const badgeText = node.planned ? "SKETCH" : NODE_BADGES[node.kind];
+        const badge = svgEl("text", {
+          x: -hw + 10,
+          y: -hh + 15,
+          fill: accent,
+          "font-size": 9,
+          "font-weight": 700,
+          "letter-spacing": "0.08em",
+          "font-family": "ui-monospace, SFMono-Regular, Menlo, monospace"
+        });
+        badge.textContent = badgeText;
+        g.append(badge);
+        node.swatches.slice(0, 3).forEach((sw, i) => {
+          const cxDot = hw - 12 - i * 11;
+          const dot = svgEl("circle", { cx: cxDot, cy: -hh + 12, r: 4, fill: sw.hex, stroke: "#ffffff44", "stroke-width": 0.8 });
+          const t = svgEl("title");
+          t.textContent = `${sw.part}: ${sw.name}`;
+          dot.append(t);
+          g.append(dot);
+        });
+        const dispName = trimWords(node.label, 21);
+        const nameEl = svgEl("text", {
+          x: 0,
+          y: 4,
+          "text-anchor": "middle",
+          fill: "#f3f4f9",
+          "font-size": node.kind === "you" ? 13 : 12.5,
+          "font-weight": 650,
+          "font-family": "Georgia, 'Iowan Old Style', 'Palatino Linotype', serif"
+        });
+        nameEl.textContent = dispName;
+        g.append(nameEl);
+        const sub = trimWords(node.role || "", 25);
+        const subEl = svgEl("text", {
+          x: 0,
+          y: 19.5,
+          "text-anchor": "middle",
+          fill: "#97a0b8",
+          "font-size": 10,
+          "font-family": "ui-sans-serif, -apple-system, system-ui, sans-serif"
+        });
+        subEl.textContent = sub;
+        g.append(subEl);
+        let dragStart = null;
+        g.addEventListener("pointerenter", () => {
+          if (!dragStart && hoveredNodeId !== node.id) {
+            hoveredNodeId = node.id;
+            renderDynamicSvg();
+          }
+        });
+        g.addEventListener("pointerleave", () => {
+          if (!dragStart && hoveredNodeId === node.id) {
+            hoveredNodeId = null;
+            renderDynamicSvg();
+          }
+        });
+        g.addEventListener("pointerdown", (e) => {
+          e.stopPropagation();
+          const pt = clientToSvg(svg, e.clientX, e.clientY);
+          const cur = coords.get(node.id);
+          dragStart = { x: pt.x, y: pt.y, origX: cur.x, origY: cur.y, moved: booleanFalse() };
+          g.setPointerCapture?.(e.pointerId);
+        });
+        g.addEventListener("pointermove", (e) => {
+          if (!dragStart)
+            return;
+          const pt = clientToSvg(svg, e.clientX, e.clientY);
+          const dx = pt.x - dragStart.x, dy = pt.y - dragStart.y;
+          if (Math.hypot(dx, dy) > 4)
+            dragStart.moved = true;
+          if (!dragStart.moved)
+            return;
+          const nx = Math.max(hw + 10, Math.min(W - hw - 10, Math.round(dragStart.origX + dx)));
+          const ny = Math.max(hh + 12, Math.min(H - hh - 10, Math.round(dragStart.origY + dy)));
+          coords.set(node.id, { x: nx, y: ny });
+          pinnedCoords.set(node.id, { x: nx, y: ny });
+          renderDynamicSvg();
+        });
+        const finishPointer = () => {
+          if (!dragStart)
+            return;
+          const wasMoved = dragStart.moved;
+          dragStart = null;
+          if (!wasMoved) {
+            selectedNodeId = selectedNodeId === node.id ? null : node.id;
+            renderDynamicSvg();
+            renderInspector();
+          } else {
+            if (pinnedCoords.size === 1)
+              draw(lastBlocks);
+          }
+        };
+        g.addEventListener("pointerup", finishPointer);
+        g.addEventListener("keydown", (e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            selectedNodeId = selectedNodeId === node.id ? null : node.id;
+            renderDynamicSvg();
+            renderInspector();
+          }
+        });
+        nodeLayer.append(g);
+      }
+    };
+    const renderInspector = () => {
+      const node = shownNodes.find((n) => n.id === selectedNodeId);
+      if (!node) {
+        inspector.hidden = true;
+        inspector.replaceChildren();
+        return;
+      }
+      inspector.hidden = false;
+      inspector.replaceChildren();
+      const top = htmlEl("div", undefined, "pg-insp-head");
+      const badge = htmlEl("span", node.planned ? "SKETCHED" : NODE_BADGES[node.kind], "pg-badge");
+      badge.style.color = NODE_ACCENTS[node.kind];
+      badge.style.borderColor = `${NODE_ACCENTS[node.kind]}55`;
+      top.append(badge, htmlEl("strong", node.label, "pg-insp-name"), htmlEl("span", node.role, "pg-insp-role"));
+      if (node.blockId) {
+        const jump = htmlEl("button", "Open dossier →", "pg-btn pg-btn-sm");
+        jump.type = "button";
+        jump.addEventListener("click", () => options.onOpenBlock(node.blockId));
+        top.append(jump);
+      }
+      const close = htmlEl("button", "×", "pg-insp-close");
+      close.type = "button";
+      close.setAttribute("aria-label", "Close details");
+      close.addEventListener("click", () => {
+        selectedNodeId = null;
+        renderDynamicSvg();
+        renderInspector();
+      });
+      top.append(close);
+      inspector.append(top);
+      if (node.swatches.length) {
+        const swWrap = htmlEl("div", undefined, "pg-swatches");
+        for (const sw of node.swatches) {
+          const pill = htmlEl("span", undefined, "pg-swatch-pill");
+          const dot = htmlEl("i");
+          dot.style.background = sw.hex;
+          pill.append(dot, document.createTextNode(`${sw.part}: ${sw.name}`));
+          swWrap.append(pill);
+        }
+        inspector.append(swWrap);
+      }
+      if (node.want) {
+        const w = htmlEl("p", undefined, "pg-insp-want");
+        w.append(htmlEl("span", "WANTS", "pg-mini-tag"), document.createTextNode(" " + node.want));
+        inspector.append(w);
+      }
+      if (node.look)
+        inspector.append(htmlEl("p", node.look, "pg-insp-look"));
+      const related = shownEdges.filter((e) => e.from === node.id || e.to === node.id);
+      if (related.length) {
+        const list = htmlEl("div", undefined, "pg-insp-edges");
+        for (const e of related) {
+          const otherId = e.from === node.id ? e.to : e.from;
+          const other = shownNodes.find((n) => n.id === otherId);
+          if (!other)
+            continue;
+          const row = htmlEl("div", undefined, "pg-insp-edge");
+          const tag = htmlEl("span", EDGE_NAMES[e.kind], "pg-mini-tag");
+          tag.style.color = EDGE_COLORS[e.kind];
+          tag.style.borderColor = `${EDGE_COLORS[e.kind]}55`;
+          const dir = e.bidirectional ? "↔" : e.from === node.id ? "→" : "←";
+          row.append(tag, htmlEl("strong", `${dir} ${other.label}`), htmlEl("span", e.label ? ` — ${e.label}` : ""));
+          list.append(row);
+        }
+        inspector.append(list);
+      }
+    };
+    svg.addEventListener("click", (e) => {
+      if (e.target === svg && selectedNodeId) {
+        selectedNodeId = null;
+        renderDynamicSvg();
+        renderInspector();
+      }
+    });
+    renderDynamicSvg();
+    renderInspector();
+    stage.append(svg);
+    if (outer.length === 0) {
+      stage.append(htmlEl("p", "Pitch your idea in Chat — as Paige maps your cast, their wants, and where they collide, she pins everyone around you here.", "pg-board-empty-hint"));
+    }
+    mainCol.append(stage, inspector);
+    const threadsSec = htmlEl("section", undefined, "pg-board-sec");
+    threadsSec.append(htmlEl("h4", "Threads in Motion", "pg-sec-label"));
+    if (!graph.threads.length) {
+      threadsSec.append(htmlEl("p", "Once the Scenario settles, the 2–3 active pressures moving behind the scenes show up here as step-by-step tracks.", "pg-board-muted"));
+    } else {
+      const tracks = htmlEl("div", undefined, "pg-tracks");
+      graph.threads.forEach((thread, idx) => {
+        const card = htmlEl("div", undefined, "pg-track-card");
+        const thHead = htmlEl("div", undefined, "pg-track-head");
+        thHead.append(htmlEl("span", `0${idx + 1}`, "pg-track-num"), htmlEl("strong", thread.title, "pg-track-title"));
+        card.append(thHead);
+        const lane = htmlEl("div", undefined, "pg-track-steps");
+        thread.steps.forEach((step, sIdx) => {
+          const stop = htmlEl("div", undefined, `pg-track-step${sIdx === 0 ? " pg-step-now" : ""}`);
+          const stepLabel = sIdx === 0 ? "01 · NOW" : `0${sIdx + 1} · ${sIdx === 1 ? "NEXT" : "THEN"}`;
+          stop.append(htmlEl("span", stepLabel, "pg-step-tag"), htmlEl("span", step, "pg-step-text"));
+          lane.append(stop);
+        });
+        card.append(lane);
+        tracks.append(card);
+      });
+      threadsSec.append(tracks);
+    }
+    const meterSec = htmlEl("section", undefined, "pg-board-sec");
+    meterSec.append(htmlEl("h4", "Card Weight & Cast Roster", "pg-sec-label"), renderWeightMeter(blocks));
+    sideCol.append(threadsSec, meterSec);
+    bodyGrid.append(mainCol, sideCol);
+    root.append(bodyGrid);
+  }
+  return { root, render: draw };
+}
+var booleanFalse = () => false;
+function clientToSvg(svg, clientX, clientY) {
+  const ctm = svg.getScreenCTM?.();
+  if (ctm && typeof svg.createSVGPoint === "function") {
+    const pt = svg.createSVGPoint();
+    pt.x = clientX;
+    pt.y = clientY;
+    const out = pt.matrixTransform(ctm.inverse());
+    return { x: out.x, y: out.y };
+  }
+  const rect = svg.getBoundingClientRect();
+  const vb = svg.viewBox.baseVal;
+  const w = vb?.width || 740, h = vb?.height || 490;
+  return {
+    x: rect.width ? (clientX - rect.left) / rect.width * w : w / 2,
+    y: rect.height ? (clientY - rect.top) / rect.height * h : h / 2
+  };
+}
+function renderWeightMeter(blocks) {
+  const box = htmlEl("div", undefined, "pg-meter-card");
+  const size = cardSize(blocks);
+  const total = size.always + size.people + size.lore;
+  const budgetCap = Math.max(6000, total);
+  const pct = (n) => `${Math.min(100, Math.max(n > 0 ? 3 : 0, n / budgetCap * 100)).toFixed(1)}%`;
+  const fmt = (n) => n >= 1000 ? `${(n / 1000).toFixed(1).replace(/\.0$/, "")}k` : String(n);
+  const barWrap = htmlEl("div", undefined, "pg-meter-bar-wrap");
+  const bar = htmlEl("div", undefined, "pg-meter-bar");
+  if (size.always > 0) {
+    const s = htmlEl("span", undefined, "pg-seg-always");
+    s.style.width = pct(size.always);
+    s.title = `Always on: ~${size.always} tokens`;
+    bar.append(s);
+  }
+  if (size.people > 0) {
+    const s = htmlEl("span", undefined, "pg-seg-people");
+    s.style.width = pct(size.people);
+    s.title = `People (when triggered): ~${size.people} tokens`;
+    bar.append(s);
+  }
+  if (size.lore > 0) {
+    const s = htmlEl("span", undefined, "pg-seg-lore");
+    s.style.width = pct(size.lore);
+    s.title = `Lore (when triggered): ~${size.lore} tokens`;
+    bar.append(s);
+  }
+  barWrap.append(bar);
+  const markPct = Math.min(98, 6000 / budgetCap * 100);
+  const marker = htmlEl("div", "6k comfort line", "pg-meter-mark");
+  marker.style.left = `${markPct.toFixed(1)}%`;
+  barWrap.append(marker);
+  box.append(barWrap);
+  const stats = htmlEl("div", undefined, "pg-meter-stats");
+  const stat = (cls, label, val) => {
+    const el = htmlEl("span", undefined, `pg-meter-stat ${cls}`);
+    el.append(htmlEl("i"), htmlEl("strong", val), document.createTextNode(` ${label}`));
+    return el;
+  };
+  stats.append(stat("pg-st-always", "always on", `~${fmt(size.always)}`), stat("pg-st-people", "when people come up", `+${fmt(size.people)}`), stat("pg-st-lore", "lore on trigger", `+${fmt(size.lore)}`));
+  box.append(stats);
+  const leads = blocks.filter((b) => b.type === "Main character" || b.type === "Narrator").length;
+  const sides = blocks.filter((b) => b.type === "Side character").length;
+  const loreCount = blocks.filter((b) => LORE_TYPES.includes(b.type) || b.type === "Lore").length;
+  const greetings = blocks.filter((b) => b.type === "First message" && b.keep !== false).length;
+  const roster = htmlEl("div", undefined, "pg-roster-pills");
+  for (const [count, one, many] of [
+    [leads, "lead", "leads"],
+    [sides, "side character", "side cast"],
+    [loreCount, "world piece", "world pieces"],
+    [greetings, "greeting", "greetings"]
+  ]) {
+    roster.append(htmlEl("span", `${count} ${count === 1 ? one : many}`, "pg-roster-pill"));
+  }
+  box.append(roster);
+  const check = castCheck(blocks);
+  if (check) {
+    const warn = htmlEl("div", castLine(check), "pg-meter-warn");
+    box.append(warn);
+  }
+  return box;
+}
+
 // src/contracts.ts
 var ABOUT_MAX = 1500;
 var REACHES = ["recent", "more", "lots", "all"];
@@ -377,9 +1543,6 @@ var POV_NAMES = {
   "1st": "first person (the main character says “I”)"
 };
 var FALLBACK_POV = "3rd-limited";
-
-// src/font.ts
-var MARKER_WOFF2 = "d09GMgABAAAAAHN8AA4AAAABFIQAAHMhAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAABmAAgngIAgmCYQqDthiCuCcLgzAAATYCJAOGXBPXKgQgBYQaB4NnDAcb6dI5yLyWC9ztAFWz93yTUZSq2mkzIyWnb/P/////n51MRty2dVur+u/54AFkcxczmeDkkamQRTAnL5ZrMI9Worcl13VIizCEjVXuKYws0Ul0aSUTzUQztZnewlkIZ+2+MFcO5nznPVWnqZvJp2qyKq7wlS7wV3inG/4dfdChGvJAGKoHeqenqsgFoahe6IWOJIE13/D7B7Ur2jdpA/nh/6EXAe70ECkyngdobt22WySLWzBqGxuRC6JdFL3BaJERJQajbaLMp0QxKQGbNOrBShCMfFC037feN1+mg32YcpCg2I/93r2HSsieXbtVQrRWiWTINp1EpJHlS/J2PFEHv3e752nYfE81zCJP0tyDsNb3XdOoASfvLOrptkNqhiT8hIlT/9x5M1DYiUkc2Xna/HwNqnbjseV96CkHuHdbAP/zuuXPv4x14EglQS7Y7yGpiJ98l1GHvctkb3f5UD2xAD851/+vrbYIvpjb936MRRfb2LRLC+2cCYDiXmFIKq5gCm/XXTZ+fd+B+b+altXX7uuH6i7P7iZp0IwCQNewIRntoJPng8MLTli6yteqJpGhW2iPPCOPJcNbLwAMnNN8AhOZzrQp8qFJ0583Hj9qUT3hnE1TLsOOfp7jGxgEy1Y+TzqKLWQB82j/QrHU29lY6+iIjVJBZVNolXaD8/iRLvvW6SrVjAz/jm0fBQlQdDEghZuq01b6qqpB41loEIw/DiwgZJXVlY60rUP1p4LQB+N2l2GFxtLa4ppdXl8JFiZWY2R1hlZpauDUCSlmCn8D3ICNe1FwAzb+RUEzToDazrO0vl1fb3/BNtjZF7QKxsHOvxX8valp+z8+QCyORwnLkywoHxVJRymXIaXWsSh339sldv9fHBcfDMCCdwJBBRJK5PICiTt5wHgn8hSyY65iYlDgUZG8k1NOlSs3bWqdS5euSpdu7Sqnyl3nzlXp0q1rN41z2Zt/8u/xX3uygCYXqCB2MpXXbMAC/Xz1++2/k6HNUDTgV7C39r3L2LSQRyRhD2GzzYZaQ474Sqv/6WBTpJWEnWXo6nquG2t9h6OvoJBFAhWi7a1+q93zktBII40EEQkhhCB51/A+dw0ARCJhDZAA+HPWAIB1VyfD3klwwdhZ5aD2DXL+9JRHEVGAFOdBhS+assCbf1TucjP1Ml8IxxRCETa0CBhXwciweRdskM/6Sr8t0YnO+dzPwxeIw+ZYc3gcO44fR0n7HtTfqyy7/VIoanMah8WxLPNN72fds9Z5+P8nv/7/+jz9BQAAMH31qqYrpose8dHfBSzqtTuem277vnWPXRo1uWUHkmZbbNauV48pm0xosB0RQZudNjphEk6HPlgYeN32GvOnffKZbFXgjEKjTrvgrHPOu63IZRddsl8xsm2uueKqEiCUVmVKLbHMUst1WmGVlcpVqFKpWg2YWvXqrLbWGod0WW+dDf6AhHbYsBEnDRpyijwFAOEAWJ3PYLCt5LDfD6aRYRGvxwgwFyL7MYAZI8BdAHPiCAgXckAI3NwHQsrR4LtyHL0vd4CCK/3bGA9NSAjAwn+aJZeeIZXajf8h0o4ACmKgqwlooK8I9tWt2j8C0mUwOsJu6mce5aYGqSk6MpPF6PQdGbW416wOlUp90/z7lNNL0C7KyRyMDGtBS2onAqJr7nMBo5yn1NRW1rszehdzGMB2I80BIbA5VT59Z5XPvBZqrZZdqY2jmghYl8HCW1PjQkYBgV3kjijsTttngHYZSthHEn4T5BaDGnAwsEriFCFg3IG9k4AY7wTy3Ne+76d1iD8gNu4cBO//fzMc4H65SZC1/j187fD5YH1DNp4FIgYf81T7Ln7P4ODXAX8jj1/dBUStqR+MdtYKMDnfxWy/XglV5dGQjprg6ZXt6eVtSPeJmWfJFyS6uwmcWoj1PnOgQCjCTBAXm6FzEwh94vme0fEZhTldOSSajCR0E7oHC5xCI90vM7eSV1GxcULu6sPFS427/li0uSjWTsPUCXLx5T05cUvT1jakeaaE2gvayEVYaqQbd1l7UYl4U/2C9aYovooSJsjEl2xPiyyaV7OuRlIzl3QVaiddpG0OhDL6l1tKquhmr4Kq8EHecoGb+0+KkWqhs99cnIFNtH1Pnks1D3dzd1MFB4eGCt3dL9kd4dnbC4Vu49MhEIq8FgSHuru5CcU+yQ5zoGCByVbhurh/itPTui9LcbfrCSHvqpAD4zwnAbGtAC4LhPvg6WPTUZYnNsfHh+PgQlkOWoGW8+p8ojhOUWK+ppSmxMrsPfLLDAlMKrD023dFTU42BEyGmC9ehUDQioNtNJrmJek2X2hbzSX5h6fjc0aplUmBAHX9aaprD+DZQLAUdcvPGBO24TrdnhJNzoQSeD/F5bO5duh9ItvnM3DiI7NvBhKKcQAU8iQRAZN7Ebaj0jadZmkyM332KapXMPwMfbGg+DpirBPYsHF5tXqbPwi7a3HhECAxX6du6PS24ub+rlwIolWgooCQL479teYWRxsYzvoxZcjjvT1P3F5DnZNArJzCeVWpJ8lg4BDLMiSK9dNxJ6PkLzNhxnT3/bQV/EbiPJtMNo+IXRzEwWFHmhdZHSRXV0lQBWj7Be/ArzHT43limGBil5HmE81Ptajrynqm87O02f2FGCC0yyL3wwFqbK8/T1be4g/O3WWT9CCwtHyYkmVtzdeoGhRM89OJAZxkb5Xp2oeCQ5tSSOAYb95u829AuK0RHDwz9kFssXPVvOexqtQqqSnCh4imMZHib7s14Gz0efrPRuhqmrAvlZoACJplkOcXaeJh6vR6SlRJLNm94DX626rXmG+9IpqVvwhwR1/UgFJ7kOgWUNj5DFfwYFKtnGQ+zj0m7N9hbJdLE6vThkWukyf9NP8yxMXYaEUhmqjP/zQRu5Xw/ul7J2CgIc7+3bDurYQBaHWx5e6WeFiQ8VpFGYnvFDXNaEZvomnpoZMlUx1zp7nOe/ahj7ORNvk4Gb03KST/tvagH7iXENrl2OXVYU7/Ld7mSwDbYzyExPNc+TTZreuKQ9ayjE8jemXainLXsX5XmTMIi5DLaVcpYTady3KsVgNn5Vw9xZZfkViwa4sbUf3qbqJbiujKNvOsDDo8sbuWNr5W5zTNLd5LWdUmyjTmGSZyJ4Ld+8bd2bCJuaxqTqxbEjn16C4pnYKsYcjiLI1AcmDGAUeu4/deRrtRX8aMMIGySWmqHv9E/NEISYGzBFoM4VRxepo/ySj+i8f+7jVd8W//gu9Nmkvd042Th6eb7r4KUAifhpceYkhNkg/tQJowUdP5TreKnz+pbegPY+XT6YQFi7DbeowkQhnOmMQ3hgGC+sMR5t072Z81TTNsb7qZJmyeketJUdLQUghHMHGD9hWbxwnQtIDqRpRgeaDrxced77IH4CZhF/+e/FEmMVqyGp/MPI7ZSrhHaJatNFOQFX9tuuUIW7G14wKD6UoghFf0PUYRvZPzmncdy0eeiJAOKbLAhm36RNlHodJOu2gp96/1/9rWt4utvGVJwHlmM6ezq4JX7AG7OUsJ0I7XV0BlNl/n9GbTZ9yR5JcGI5gUgrBMFwpAae7mQpJMacP/9Lj+btuyPREg7VAbplTMgTFpnQTHMQshTxqL7GkkAQu20pTAmb8XGX8ohRwm8sn5nPOz5HvTNGSbSQC6JOa2bWsB2ZMktBgCEjd642cZEEGKNmWXrur8HGdCxfrN0pktErE7Osmec3cfFBslebl6MAEpduCCITn4oHv3nOCFy63nrmuuEKk9JBszAA9EnbI8LIuOWPVQ68ajAQWOkD8IqxAwDmZKvGWpSXQMxkTiie7LU/uiX2O6S2bePAtd71Hm/QLS9GxsPx2T6eU3+gUmsxaTJJRoCYxempZt5W/XjaZLAA3i3W9rZLLVNr4l09GSEgQWFcckT2ZbaUouJo69ozfe9AFhV5uVzoceq31pVJNbfO2Mq0nCEshpuQQ4P2CAURTWF0fy3614NKP6Er7ogtwRajncy5dPcjkMV2D4ju6MhnNPlXeXM7X3AzX961yGIZtCQZ0w3ztxgjZCwpNmV+4pk306R+ygUweiuoBU6Ys+GK9oAnMQDD4VVMAFljkBkTzxnIshJqe3WixJwq1ITwtKOpkHEpQGjVCj+fDhRqWUQc4ue+EhJ7Q7aQKHWFZMQSE1YhwsgRJyJVpGSQX0DqANnKYOAWufl2djHrPZJxwRkxgghrI5CuWw6gO7WKFFnzGJiX833B9yHuuLZ88OAPvSVYO/K7Zk6n65sqwK/4W3yjOIhPGTfysnSoDNyPHxu74hV1DtLmDOf1RqQHrPOm2aM4I3JMyPj2l5eGH6B21pJ/N5pJqbIxbbYmy9X+lAZDh1JxX4ll0Ex2VrLSjl0XURAvOiII7znFV9LqX1UlkYQ2xIVVFB8JfYHh472Jvja5Jv9zDe21fvzIxHnIwXfcjTkK1ug8TmjQyCTjsIbNv9UJBu7gNBmPsIIc7m8yBLOxeIGAJu3TOKRvvvtSqbZphXQi5Xr9fbLiiaUC6/1LUOiTG60zDDViSAjYyyeKjCguDdVovZo2b9HwCyhA+LkicsCwyTZZL3W8GXXQMzSH81wfBTfK9LorBNnhBSfXv4UziqwnVVfyVkLeYynY6gOBgg8njObf3w9OxPoxenFbE82yIG/bUMub/0dPFVhZGmkEv4ULXFxeFhkPUrLUtmXQmbj4sPYpiejL3hTdcheyfjZcsV0vv0ktZVFwCc3HM8dcsMRaMyEEKdWswwB0nDlBvEsL6S3Z4AQCNydo4UX5Vw0vbBx4BxowFZq3en045ZPnvBwyMbf0AIqe0W/Qs0BGAK62e35EK0EEHvWj5VkgzmUZyMsicIaY0CDORAUVh6ka/iGRHo0hQIADQd+sybha0sZnUujVP5vq14Xyujmvx+HMx+9cqdFAOW3h3zMD15WUy5vFAwTE7PkWRj508m0bBO3/YoS2zItkEbowzsICAkQB9Wv0ZA7Xbbjf72ICB/Kw52d912T7oul3dctlIAMQKb0jj3tyee65CrQIEgiYzvhvf2lHKnk0gRa1kjyiWyg7Z6Cjn5Wi0mIXEsoBaNQZBtJnhckacyBOl4Mrm+Kmb9BNgrUmxpOh9vgpkMspcBULPNUGkc5WQr1KKDz5jOSch2Ng0fG/0+gXamddTrTdV4jiL7Qpn0nMK8gnQPxZWkH/vXV7OZOyEAGcJHtnWWxr5YE23K/P1MAo6A1ChKxGSwG3EfvGEB3F772lt+g3s7sgjCNY3G3HkCpzR6Bh5PSxTFMsg3UyQFWFPZ4X8pDku0NI1QYlIxuVuXCOZnJGanoZpEAQKsJzKvN0bnoyFWB+xQJtRYLvfy2tIBarRYQo7Va6PEnufWL7JkBGbqCC+Lwg47PIgwYAnoF2EvC0sMwU/zM1U8naqwwHKsulzWBG4QM9q0lq4nQLRFDE3bfc1EPRgv0vCDlPdzz565Td5TrDivJpMqcz/dO+jmAEaROElolGK37hrce+HZvlUgsxlhGdey+YMvYixnoqHxLyBMCeg/dVmJhRSPu+RmjQG3tjAEcSW9hJ/IRhywr6nwBGpRQ7SnkZgxcjedqCmXauTsxg+eCfOJ/zELl0WSQuwavm4u4iq4E7spJMFVvQgA3YGGVl1rUdmg1dOzPHuGlJXnzBbNpVfERFCRZIB+pa6qcO5kHlS57IVSi/RlrpTv4ixy78hYEO7TDIEQEKxWaiYTPlWss0/UeoIKE+Lsz8/GXszzCWgBZsNN65XbNHtDAlz7vkzX/sa1bT+pf7Hwe41I+o/vK98YJF5SbNK2/vyz3TBIXgaaNCOc4K0eQjzG17n9VWPoeX83rTh9lgr3qBLK4b7p1xf/r/vdG3cS6biRoxJsDyr2+JgbvzQORaNMQMp7FxeVdcddRm5lWY9lOqo13GdEyXExbdr7YwINAdsfaIkT53HBFaGVGVvSxnb78bxAJfidi/e+X97czbMmlyQYJNfvQvqFe0lmhkpFwKfTy2rTtIDSnFeATyGlxFSbJgQbGznj1WDnwg+H+yMZ5hcXlZqCZfgmqRXgsno/B7xZwN1OcbySht09T2zymRLtXNVmKG7Q8bxLHwJBm66L6yj3ViuzDw20RTt8EM7Pp5c2Iwm9X7ClxNEuChmBRYsnM6vgV/N5lBOeiXEyHWoobDVgErKLgJCuo5kfv8g6UkiDTQtRXF19wSFBdlQyMQjzxXGoDcIU2KBuJFfF4St2lhKxzDBpjXixfpVawHYQYZgZxp5PJqkMLRSHzTJH512YA7JoSSYaEMLxNQbcEM5aluOHhjjNVyEoJ5lmA7KT6xwDgSQojae696IMvt6lYIoSQTMgkPthSf0sPdtI1CmwVYlfOnVHX9q1nBEW3vF/MRcIzcuulrLpnfOR4o5S0PN6WL8cuRrM7WfOFDUwPFBKzgtKVQJcSVsIv3M8qSsoY2+5oNfrn+XPKcW5MVLNAAwWLzRl6RCdEkEwbO3R26YFPwpcHSHfwSPYdf6xp8RuNXYhkMe0aweKuqY7riSAXNxlpbkUSFS+15tGb+eCWRmrPR6UTdSgru0vFh2pGg+VshW1woNbVxf5IRHkWXkS0qSFA47zLqn07jk+0y/O7Kl59iiOsE4tmycmcU/NUoHbQ0VTpN6osqC0iHbnAaPyUQ5wPkrP5jS1k7Av1DUf3wtvrXEaUM23IVBOzD0WPyTtOmHJx+E0tnVeHPtfTDFtX6e3WTNp7SlfZtiIgRYkhRzLTaFBtRSFmBsoMNJ39DwCDQOpuM3Y1tOQjaa2tQHGka9JLk7Wz4XsPKQVrqSKRAQ/2eXQDDptf3ggS2seJR72BUDBPPRlFFj6UPxP7V7u7+X0I3SsLXP8GgSMYFRYCidyu10XlpemWIbD1mODzgtasvRmMTK9qU+cD/9Cyy94l9neHJr1r95rYaia8HB5NA7GWtGfu/HHEafST1SNE5t94kXkbzrh4FIB+2s5gWZJcUchRnccV9ElmZBX/EiirhZV9jMwvLwDN3PAXqYpvFHm8G/HuVplRN2aNhEIkAlr9F92QdN2GxGKu1qDz18rhmq9Fst2eEDYTUNt01PgsEWfyEImPp4f2lUtBLp+QRC55rrf+Wx3Z9e9tC3RuofeB4wUhwUMn56uGcnQl8CPijGEw+OvP23H+7b9/JykAElMQvZwchhSjtNmXmGlj5wKzUeT/d3dHaMaG9mNsOoM1IzpvCh4jSUHLLBnokrg1WtbPpteRrJ65Q4Rce5E6cuA8pcFpSO2u3NUSbnPmCQe58w1arjefncNVGsgwBphz+YH5aeQZshEoDpb7PBladfh6UzwJpSApeIgWpKMd2BFr8bPXpO825eXhUk+3nN6uMlbUzrxDsWBO2aKh/fGIZOejhlYVDhXM/OItHLyMtpQ4uMoo6rbv+Z3/wk67nRcZA/7dOMntQn9oiSIbllmj2WppmbIJX+VXj+dnF0bIfOPKowAuLZnLJC43A0THhzIjew+2tZYbWe/Oz+PlBGanFRrKMWkcUcsejw797coMUajLgPXtuWC856KGF7fNHwoTGxF+Di2klFRF77KLXt+qScRPFxXzgKJW4wTOJjcc5Jbq3Q3fyacBR9zIankCT8pkSXNhJ0ujOq2uBVy3zjyxgHOBHamqtSolpQt3px0vuzq00KqZ5nU6r4W/rcaPlMVaYa0IfSgz6lAtvJa0cYDyekrhRqr3i3Kbk5GCZjIkAJy04P8k2j+nL2s1j8P5Hdyo+u/6JEh2uzKSbIcirwz1YEEODjl6ETipHm4PlZz6LFFh9diTFtvTfza9Sz1Zq9nYIFB2j1e3/8oWHNvKbFMGgxT1Y+0YRO665+bA/mKbbOX6VJrNOHxiZjoYOWx7d5oPCXWGlvkhp5fRG32vMsoS6UGwdhQwbRMd0kuXN43YzqdfWGUnte4gnpgJnBbZ5aifiH/3cFttNYmmk253xzev7IQauuX85bxLlY6xfV5UIHhKSwACqyffbbAg7YXLquSSDD1AoufDDd0PbYjZamlqIhXOK7HghujLLNe3PAT8gV1UDRj0rbywPQD8+p+9nGlXxYDxhkWK2+nSv0zkvQLPmX3tRt77m22LFarZDc3tVoaP58kH01c3It6kGPxHOfn02qScPXCPdy1kLv5hO1o4ZVFK+bM3Weyc3uS4QY2Df/NE3wPDryfObdZhBlfc/8R52dMGq2Elyb46lebBxhyPw3p5jPNAs691XzXSDvfKTbCWffiVQgPrjNzXpCydJCglTiTBKZEQ/iMmO7xqaph8rKYuC73KsaWyAs+BHdy11+yMU3jfcU7DINqefDxFBgMlG/efpwG82x1nwETGsUxiAsJFs2wYHCZpKur/NbRUsZaSnw941mCoGoRrlmhoURV9LkDV+E6+XmSCK9eNbra/Witg/ZKrZLg37+NvxildR8CDRvIYiLPsmRKv8LMU8kCP9hawOWBcWH6FhsoH2+0YR1Rzzp1gODlLEQ4CwMLehiLm3YmSQw3feO5GhlNPi72u4gJzZ+VsIferWkMWcNfom9SEe6nV5r+fApM07HibBX6QKRGZmIZPPxkS3UulNj/oBCdlCTr9XKeChc0LP9i+kMcLJ3vKiK4LEbXKLY9w1Jn/g4K1UqxmdvHGDELBrsvaDONBDI10Ma5mRTr4AyaQp6rWKBcBhTE/AsBHtLzMve7KOr3d4NwPTQwn9heUvFFFBT8sL4R/Oo8gc+zoTQjvimD/ma2f3AhNeIxN+BIYnZzfg5iowz3e8e+EU35uVuDO5j6d+twHA7jBx9zc4kbCkC7esvJUBMTcdZOL4VMZyHpTUeyLOYbcNhrwsrjsnxPiTavhMkp3oPYXX9HBlKGeLFFd+9o8eBTwl4IgsRFugOuAiHhMY9MHw1oq0AFGNIyv/UQ3sZr06ndLksiR3HTulaOWZLwwngqbgiQjdbaT4HM8Gaz25fGnrcHIrLW2xrRl/hQzWxmxV3wraa+1bk+dOPCvrB50ZteM7t/aJw0gvYNyonxL/7/+jQSkW8LkyL0ieyHRusocJQobqRtAg2d5O5UumqCGgtE7l0k4zmJEmgLta5bZxi085yMUw9HCzVNbQLWlBbk466IeZKDz+1GNhK4ULvsrprbm0TUPhbaK5es1Q33gNmzrWR9OcOaEV/F1Ilm9wIFXwVzgvuy/LS3j/rwbT7b31cE888qvXam6taW4WkAHWkq8gyeWtQFCxKBJyjKQ02bJ/9lWTnY5VGKI8ft9hoezk5oNIZAaDaCAILy5FUmYqEwKLJhJKv+UpeO3QKosCHoMBEAMWXN5VRsX25sgqzdvASAGu9z0O4/TpLCaNbibplnalKUWaUBXIZuQlbS/v904sUqI0KLvdBpIL0TQLPzLUJbf85Np7RyZ8F3F8obdxFDxYUx1DXYg6L5EmP9hjHUOx/PBvj18tRQpp4RqoFxKW3LCnicIKDDZpHWQXegFqdrO20ct7NGucFGM8sROAb8lo22NbxY/RJh65OTphiOME6/bDg4y/uL59mzmg5SmLiwo0wl6FPCLggvKcQqzA5VHNhIHO1e5BsLJhy2ZZy8cuhsjj9XpWKvdz/kF3C22YHUOcyy8sXF7XVDMQXeRnZrwjhZRENkPi9ezgXm5cu+PAghzhdev09yXcV/xcM0J56GDhxNUMiknG2NyVeF3nGpCbcl15VPachMR4pr4PSr80IlHzeye9gKtnKakNTp0FjrPBrbvrSaYzNuZ43Jq0BEkkazzpBwN3vrFd342Eys0aBQ2pNtIRajstxdnwbNCuMawqFYU1wHe1nwaCfXjUKaMbmCGbvxmRA4yaOPGdGlR+sW2azGzLQ/ZROt9+2gtniCuZr2CfS1EqkVE3VJ6NGfkbVM/eQRa9TEdFYC78Y7nOvk+EAv9A/4lbgUlBV2lXkWEdjNDAuUQydZjbfWhO3iAu0Is8g6QNCHYzKVYIuy8Hf+I5xyF0c5pYPq4Pm0WjbbV7mmm0fR+jijDwhh+1Cd075DucteVwkmsZbqNppbMoLRwBF3pVqhzqAoibjqvD+tb0AptkvgKy8576DPFy3vLE8MJcArADTFRuro6Ei2H0oKjXpyq572phvSNu4qtcAk3xyks0/AJxLHxWHHpeBLsA73n2ctc16o12XhCzIlvUQGs8Btr+1xRT2UY0FDKHeI+aiE5HYE4csgZoiZe3PpjfN3IKJgv2DQqpQfTxWkNq82EFKqw90+4Cxx6NMoqDR9GAhRZ3+uwliGGJg3J/2U1d2xR2cadsJIWpy1NyuHRSlRE2KKXywEzx8q0EGBrPdxhoaUOEiFD+WyIN2LPBNF8S11srnjgx3zoxC84Q3wopTGlJGyy7QdfVTEimSRIitd0NnoBT5DPuq7UArIwgTKETijprgO3uJVSIvTxOJdSLXAZg9XzXR3jqSyjBFwfYsplX2yS2bANPpH8rc3aoazUYIygjlAYLs96Auf7RkKQVQ+OH8Dy7eSOPq6m+fZDKzF2yXNaQtINwfiJkC0FtJS/Qb7PVrfRNBLjPUf+NSEj139lZMb5AumFRqLvCkYkSWnG0DC8EbCBLEPrbTDf03rMHnm/P2dr8VU3spMZca79fz3g+LsAjXMUPuWtjQ152fWs91g3x1qSxM6b866EC8MUwjzUDtKtJW0fdh4H5egDeWqlVIrAHJ9VYl43vpH34OmEK3feQ015GmujkEC1q8JIH3PShJeFcZ4NzALHsEscM9iqcIutcIsvU0lGWfLH/p6PqYJLvG1RA8ug3Nh0y458I46xoSJh7nOnHDhctBYLApWatE03NtT83M36lZq1WGbs+CibEgfEB83ct90fflt8BwtMrU5VkNOwSFEM7fLYzVWlUjC7tO9qxg5oLDlK+aSG3euHENZx5nAVwD5QfMx8RXFcdNDwHfGls1crdJkqsl27xkcWQGarmzsPB2rJHCar2IuKMREuXDE/81qdrqRbNXD0dnxCXIS0QQFnI0+aZoXqy5eEsfjXDHmuewebgTvGmdCPuXjsVEDDoLk1YQ+TwnYXh6g9kAZIggG8wyzTtgK0n8fM871XEjEBai/KOaQwoeIKkdQU5Ix/QshKh2c6d+NDc7bh6sJnmK5HcY5hJwU01eg14ab9X31geyWS1BLh3EafGu+z41LCJF38CpE0a5AwH+hAMJ+RDDCuZ7jqeKq7+PrFu4pO6AdLbIMk9ubHhelJ5HjdfI9wyLcm+174ff/TIxVeFAzjJPASxAevgrhdIiKh6NYHBDIIENzVjLYpbuvh/niRRGIntPwctf/+7/jnZVGwQZtZCYbDQrCNZltn7oXflDstTsTTaS2e/knzLLFj7Ww+mbELHEwg9MyyVtecknck9LpeRR/Yp/0AEwOVCrCLlq3bl9t9fY+1hssB52Zx+Ennk9eUgKMI46HmHy7c3hVP3WVtbyKXEzwdLpZP1YPYetG+t0f07DHSLA+yTeY0K+JRbZW7kbORDHgqrQJjDnzNIdeZ3IQ3MfM4LcMW5Pe8O3z4lOYV7B+8x7+sWRHviXH81U+EXAgVAdMZ2/RjAIcolAhAIYbJ+NoJHlwS6evsncp+ob1aaaaaw2ItMsxhLeQXCtWd9kSM0mi0Ni3WqkXHI4kpDaOh6+alYosE7aWs/emMFkJr3DBadA6Qo0drQ90n+2ZArCTjVtoL+sdRW2ZqJT7LJ7P2JrsSjAonTxWV1Pq3xGCIuoBdZJ/PqSjP6TjER2XLVhX7PXVVDTwIFB+sA5NU82vZIMt6taAvSxMi7vJ6iICHHeXU1byNyhI1OfSE0rzoygm1/12i6PFQNTjlBK3INUFNEhdBIboVCh8bGnuQi24M8Z9VCOoMiBR4DxcmSWX+V97l8G3kBunOdWX9jYapw0ML43KFc2o1CG8JyY+LhquF69azO2tKlffvWB4UgjEsNQbK1+srUW8nr0m1KqguJdVix3MDojDWM9SG4E7MYH41rxBw2Luy5B++dIK7Yv1C8L7GSBdx8d0AFIjUQ4KrtRn1Y56s8tFHL8hFcw4+SO4x1iq9gw6ZP6r+om2g4iuIxIKmozY4CpZKSu9JaD5wV/iwe8mML0CbIoMHnd4MUu5voD0Pk8PddOJYiNJa8oVJozCR2nBWZgVWjO5Kz/sQY5+AhMfttwwbZ4HxflbYbxXDeAKhxOxPd0NqaBBMHgI8fPSvTiIuDjyz9nK3QM57jIlcLMf1mU/00GIPJtYcuS38h4PNx9rl+zDPbk55qXCmh8Nh223KbQnrqV61kSn+DZJ1Nl757TSslAX6ecfx1mZuTSynxZDiTnEt/4K+VG8s+lJb8Zxkdo4gnIErKju7arrTyGN3Ju2yUkIb6MjEGGZ/vEayuanCRPXT1aPNOyW4cef8KvtU7T6N4zjsEvNACjiue6isNnK41us+neENGKrv57Jg0ZBkMtxd0CApq0U8s/LdFD6NnUvJSKo4Xd84/HuZt8FFvDVAZYPns8TdfaEYnF5sajQ4vTwSmNXRFRUC9zFmB2xVbBUJlh+4F9dXjIRR4u/Er//2p5XteLDCcbAv69ft4yHF1JdWwCviwMjW3DTkk30gvXB7vyc2cjd87QFQpr8kpMAMOWCRRO782MUeyQI2es8pAb8Ef/4DaZXxo0vHdP6/eWp8/pG866dFkMOoQiRITWW1f0zDYs/YDiGwUgiewpofbdqYrvRPV3fu2zqrmByM/EyLJ/e79Hm+WsIUTY4F/6te7i6fzWqG6fbbx3J2js5AbjNlri73lIBVFoiD2pyl83Vph13skcUIo4/vtKbeXTDchGJs/ZSmI4AeSXKOA/drrDZ/DIEaE+QIWxOPE96T1Fijry82Q5wQ+S/eh1Ky+3GYQlyT1T+Ay5YECsp9hZ4dKr0fy9ehT3+lX7RKJuA5QidQlcuSMDFGKp84jwcNIw9oGxMHjE9IyVs1W5ppL875XP9inf/avHkTg2BwbExXd8gNgZyeG6s9A0mhu7zg+/X9CyUDbERQfwM1HnOt1vVAHpXNqKkYPcBMobAsWTLtbRtr3XrSmCWyINvRV+AeYdtSPy0HtuLEC8fdwmk6ym2hNffInCK+Jm0mpodTm2tPFkapyiBQnK4z7/oiy6+58yy+Rz5IpejRNi5sMVgDoyr7S8DfKX+xJobEzvgBVhPI6Kj0cGLfrRJm/T2OX5ioARvAzTjFCAArZvjRtseJsHN3+7x2NHK1ATsMaHg8rTby60cyN4SBMZzCDnMKaTALKYHX1Y1xsBhHmAL3XDG/xGo9NoPzdnPZtkseJDR6SyNiWRODgz7E1zWr+uhexKjpJV1HwMswPl/VAV59/52KkmzwKvEdUnx1rOBTKcDxLRhyW22of9Bfow/0ypOqoSa09L4Je26dsZ6JcaByiShzfbLFwXk9XoKPhb7hor/dgoXsLUvbDUV3ierk8RC8dwxX2fteJLDJr2kVd6QavfBvXypGwX7+F2T7dp2FNpu1K4HWPn4yfMVHNaJrE+pvYJQu5tMpcUgjjgkMqAbbG+26tAIlPTRltmza45ULkVgPC1tj2S14yDVfT5pbGLmptlAo4wdQXfwD/TxpEkSWeM/5s1ROrIhNPQi2rbG8kkba293Gl/5wpn9cPPk+amBP734uW+K9WQ9GFIJka5zfONFsTcXBxf6NU8BwZVjt5bZMPaqbrrXjjtCMiyIHfxLjeSQLAeqpUi09FjCUJd20/wcOEbCftKrzEcjSB59VnhT/0DlaOYRGYUrvhgisdWiT06p7WU0NNh1Vw43/BitZ/ZV62mS89/uHa+buj2r2z+PYBU3WCTSC1nvyUUelH3fBfEIxd7k4AL/6tOA0e5UojQNRZWJWWiR5huTFVO1UJhcVbv5cH2pIaoijotW+MqfRP0pfnZWMc+W4cA1WScdZBcwoS4oUJqnFdB6qHPWUtcuWNB3Gw3D5cNMM1XkZb1/mDZjVivN98Wi5qdegxJdtDKGPsZ9shtAgPrFxNetAbDlT80TEX8vPQvqPS+8eG6Q//z7h7w4rkQTo+SZ1FbMQMTvDnX/t+t7hWFuAMw6wSKszHwxA9EE+gckev0D1PxjFWy2JF7TMmJD2b4XVerBXKvcmABM9FDC7P4rsEl4ApxcsCmK6dZjdl6c6dFdNogG4NxSq+vuEX5nYgUUCaVDWSE1CRvI+UJpv94yDI+DaROVNa2eLO265WBcU92wBrtbOae3WVzEhdlxlYX4yduUixCa01lG/eEkCaeLt1wpzu/QwdEnJi2tf9eW7v+whuMhoiNgtoTi9rEzBnHJ69vu9kwaEgNC6G2McPv87eMBSlmYlzL/3QsX/BMwG9oiogjNs/7YeW2jrJVKPGq5RdrTFCTGzN/weeyUbgidSrLa+9O5chbQApuQTFtuDQKNJNrnHLs0CVZB3lBwoZ/YWM+0sRSWbSyYNqJMOBMLfgLpZAHxo43vMSpytm3MQoKPhZevfsfj1g+dxz1oDnM1RUQ0h4C3YbgiqJALE62o+H3GNuwU3s8WCxrBgL96utY0m/JDSywLp4v3HP/zHm6/W69e/2CDfgYJQsBIkwzUk+G/PQkkl1/R8BE8qiPd+Z9MsppjD5NVyrIvhmAhFggH4TBk6ueiJI7FupJdFHz+RL4hBNnUIGps0X7GuwSrqB/OLiyizs0yg9su3kThUy+ezfp3Twy6nduxo5RJ42ZSkXDQyjvn/qvJ2SEoDgruCoEbc5juAbr6jQXT+SgTjHVzHZLtDykLde8xnkAcLSYQj7FgmJtOvev50LmVj8CGehtIOjzKCQpHiPlhTKnPJlvCSnYtFzQiApxjc+v056NWzyfVPdxKheLAYyYY4Fjy55+/dola4Y+C1+HyD1XOK0CvIVXrH5dLNn0ICmT5OKb9Rg0ALWdZiRAForbtin2xXW3mjBO2d1EOb7GFU/EolPW8vc3TxRw9XNYoa4V2E/AElDAfXrTGmJtsl8WBPTJNpMZpcU44qL3l/roxP6KTHWWwxy0zFbuLBxyY6o1iuY1Qbotb08/uvllOps5OuTzmBIU8rTXEcAeiG2Xl0gY9VjqmDwjFI1AwWFyecuOuEnb4ybVgXHPrsiIL3O7CSMWIXFbEpdiJuRlcDuYpnXKJidDBB+upwDbOAEVGlz8r3mcuW17CM0jQJEbh3uP3m/hJX06Jo2+uCPhw82W/xI7pavntA1gP9tV40n2qrjz41uE1Dz3gdFS13qti+XbgpePMvSAYtjyOYAQTm1THujlJ4xvzvAPr8jP4n+SizyPkPMQEOD4sAk4Qbn1qqSld+MkFtSHs18jeIY2Pd+aOP05Wae3BqOxw05Ry5pJraJ759UpeyP3hNdtA++7fj+wf/PiljWZMwSsp7Mt1zPmR6NAQJ6gBfHYmjVmOPPNjYnG8/1PEHIB2EBvsCxVABA1GStTQDn7lR//gqZeVULescGd6so1MWhUYEBSieUKt/UAKNltamPpnbBDTCm0w2tHgVHSo+kIaN43iPPGJiD/2oLrTytL20ZHBI4frtx9cd0je3fh5tg749eRoCqWWXKb7VUKKgAxWIcZKyX8biAvOsnI4mxnz1tbvWbVhhTJfkPBzlP7s11/FiwosZDt/RVILoNgvhOqf2O4tRktEY/Kcxc1EHX1e2bpEZUdnd1zRK2CFVcaqm82HOtb0jFmQ0sGHYDbUVyVA+FQ9uPJ1QL0NPWF/WLJ+YYjxSaWOdBws/V6DD3lXXXmw/jrmOOun54Ty/hd3QvAkP+fu8Y+pMCSM+LYNXmjKz+v38C8NrW38CM3KgJtdZCkknSl68G6L48nCfKGx5lfIg4zLv1UZLXo/VfYYT7lEzLc/HkE4ffAjwQXzH3Q7nCHSj9rA9lh76g5M44HtIoib/3QkmhEI79voSfcpfHDlW4fXov8O2ArLyfmGvUwQI4yDicRwTwpV2P1xqe2d+IgNEcgK5N6HL1rAiQ+bjkGe+erjGnOrWKdAdupRbsjnrWNfs2eDGvnbdi6jD2fZHzi1AV3X7lZj0WKvRIzVGWtqO2q7p0EZpOLbvnAgho6mo+zSlE6xwHmXC4BH3DzR+wKcErenmiB8y88lpV+qo0CxyKNGM8Cx+Pqpt93CEvhD+9WYla165uo3pohHf4iqHrfWQ07yENiQ45DFCNuqoyfbtzR6LLXHf2D2jK3yy56AU9ljN/TBMu/zXhVrTW1L4pBInVdsetSMEhljUCKK+aoWRxjMM9kzJlrZq4pbjc2QYEwjpkyLbrZV066c4NKoQdMu59HZIYny+V7/U3Fjf8kSpfa3vU1bTKtXx0mlUk2MIXpahfvMypQwID9ZImXIKcWdBarCPZVIiqFXqW3DZkowpl2AMHD6cgQZ++pqXKdV6F8/HvvYF1j4GmKTfIwSEecPw8U8TXitKZ3/ya15/NyobfeIHtEFBgQlajDUVsBtPmVNoenGeUyCD1TZJoX3F8N2kLBmYHn/6KVSKGpBcH+P7gDU3gvAH2ne4GtgURg9JfxPW7UjCpovMkewnotdnveuP7k3uEs4stwJQoRZMOFYkIzQL94rcjA3lK1E0ZIFqvY13J49u22q7zUXnKDOcZEVhmT5+ydm1cblPN8wkwFow+iIUAsWHHO3PGpRbMkKFBRW1mgxHacFuZZnBqxO/JcN0xl6F4tFZspqIAoTRQk/WK9YrpgFqjyXL7P2ad91gb1E8tdADvp3m9ipi7tt938y9xiz6p+gyGvZK52md7ZYTHvfPau5YcxPS+W40mJtlRea89ved82PY/dUdPAlpweLn0G+W4sr2C2fljV0WKgKPE6kRIRceDXwwIZ7ggl/WWjlHvNT5vFvCvDLceZSEAz76mps52jo458rbBlLmk+O7efsAq9IwsuLPHqQykkuJgbUWUeTNLAyWDdsgi+tyi/D0V+JJQCAaTFc/XlU1+XGUdoh0VEMmDcMNEJ+fIAXvCjA9UE1oypVYL6H2h1Aki6UFJQkAGjHmUsRFG9MU9aK2eNs+scWiDnzETPPbGMJ04rpG+VgR4PD0f7qO2mUAorzGIJAOPagaLsl3f+RTlqmnBcr4NQLhSu03PIKV/kJpl6+hr5hYOG5kMfPLF4+AUuh3UKKEJv5x4ZrLcFF7AhuTeT/bOBAMXr+8qf9J1M6ny0G/iJnymjOSQNotXmhMDXQcD6qJDdX73PiynGfivvHL1cS/VinG/s7yifuX/i8j7D//gk2aCtk+fpomaF53ZgOFE7Q4DB/p3XemtVWFIddNofJluml9YfPPz0MODPGiBdpVaUxmrfE9xee3eNgjYi+zwFjFD82UWUd7wm1xSqqdp8oiRZTgcHJXU5ENTYl3g2vo4YxQ3c/fp5wY/vPGI4QLtTAzqRp8QRXZryVwTKapEfpfUlwkpV9uMYRFV+Wg2L0/Q9c7F+GWBT5knmWYSRdcs7AhcMlMpV/WZFEll+mcQsuyrov/75K8V+H+ugfFBvf5ZfWvDWRC2F57B2h73O6vtp5aLXhwjtmEkuxzRGby9h7dK4qU3pJReI+mF959tKUkyNg2zs/j7HAzIR8tnouwCAyw8Dw9Td0zAWNRKb+6AHrFKeMnG63RBw4q7dMNsuGeYjjyn2v++7Mrf3fLt9CZh8OV+HORd+JZIUwW6rUkuTLb+W8WG2aspPNTrRI2suw4vdVAHYfdUexXoGZj1PXrcdfsAw/ADXbhuc/+tvBhwKT5Xg7gsrrzDb3xPLANjvWoYLTs6dNqKc6CLmaR9TgFUlxO/zvdV5vv94pBma6mTuyGjsm+eNyvVk+WRqOD29SpjqUDjJj2uAaBKgCSnbGHQ6mKK5nO3jquY1KPgjjcjleJcVlwVBRdTF0KOL2YXdUDJMxJ+FGwIXcY7iiUVmu1zVpd2C9OO3ufX2aQbkI9YbZc2tEgDIYVCgid8vhWOfKPPBLL9HM0jJItKdcpzDfE198EOgcwJFnZiz7K9JNMKMEGHXfOJBNS/We8x9XGiDDlGX2LK0rn5yaTP0dTjs0NdCElFZSsTgcN6E6XOrj7Chm/w5b1uPNx7y8yzIUfnx07wmThYb+U5BHNrkdV/WKxskPLyPzFly2TTqCnjEOZ5p3Nnb9GDiBSze5l9wHyovB1hp1dKqXDBaCcnz4+ruGP1v9ma7q3bMQdxj96tsW0IAc2bedJTxDpZAJGFlV2E2cZQxZHMWVUgmSWDaxCN9gnn4eUe5940vrzZO0kU9Umhzb5sLdfotS05BBhykEGM0ab7caO6MEiZLgZrqlsM4zcCGPyhNyG4zKp6hRfDqDe6bvque9G9tBMbJIhNLBQDk8AaYNpbbwiMZxkguAf5iy72OtQ9NveDj7b+nbBKJtQswhC/LJU5e5adzzuyZbZcTN77vu/54AcffD/yVKVTL7TMbs1TmeB8zORZ9AodPQZ5Lm95E/yPEL2y4Yrb0YsSs9dmVQmBFRPuaOSL2ExwSQHkdVCR3Vsq5ZP3QsdCRt59177N27m7ywDi9+/Hi81w4L3H6/7VA41ID+OxX4qWcJg4QY3xsHUglrmh5bZJW8LTFfurnNG8sKSaWcpZaeKoZhdKRwWlTXuLK2ntrOFKHiPiV+7E2QKt7kjLQ9C3aMZn5a7hmZmwyf93H1E4BXUeDNaFTRXdvnY35m1q5Ertj9iWxx9Z2m0f8OG4JNWjsawFUmkRYz6fOX5sYr695zmhA9il4kZAPYtxiuvr2k67IWKu1AtJwBs4dDRsgPIvN8F4VZZdpwAisd87Pd+9PalcAVz3kiW1X0onL8xWFDQ6EXgsxVhjIjGd6oxH9xErmpoWDyt3vwo96e9MziEALbGZtmcIiwMrCLF2ohLfvwzvFw2kbSmQ779Tc8PF54V12uoJY3VzGRA+8JvNC9esPQaLeFXZE9hVUbbhXMU/J+TZaN8kT55QC3baKNpHO4kUhIAeOBzpj7Z8nO5Xz/bP8s02mIJhchbsHy4DOzoy3/+NyipTQp6ir8ige7K5BozkUZQoMPJkh7e/zwJKcfReWFCoXu9MeONIQBc2GqBxD6E3ihyaH0G7zhsb+vsP3ZldfTm16c6dudymiHyCO1QEtXqhlvskBSf3ZDszYASwxNSZzGRYsDzRYVhiDhXwKqi4WFZyyw55mMs4E605dF/6+znbwjC+uEXcyQjZ8eMzwDwXSPZWhGs3kLMmPOc4i24JNxd0wmmGGWYRESsSK24X5Turj6TiVRRmtXtQLjTImOYMAd4AlLE+OUte0IeGv1D2ZZA1NnYsDQNaviR7Y0UGmz3Axe48ddfC3wqeh2O2o1sZGkvf1xi3/8GVdLl7NLfuYpWmSpZXQPKUeZDR1zaTCjJKDRIJ0AojBwEHH+qiuKu/IYLr+6SNiekiCho11r2/4L08rkcl3UibJY1vfQEloot3A4ukviDc8utqeEwnW87GYG6FFjb86s8TK3K/xbA4SDcg8TfHqqgmqqdVEf3cA7RVYr6UEOOnu2jeJiSq1S3Yja+c7c1LR6i7U3bYCWXbxVlxatEN7UeA3C5GKEGO2ZZHzOTRNdcEMgEQgWshqrZnruAflUSAWYz7sErvNYfLlSUIXA0ifN8qs0H3PbRZVoKslhU/83ecyQcvkeLZvL8ojHKOolYcObcOTh96P+1Bjx+9dKioHMaOq+cIKBZ0pC7Nr6pFPlNy8oimXnguzzdotjJV6YOz421V8+ZR5hU3jtTnAlRTUZNB/vHcEIGKPYw/w2U6Mp7HTfyPVmAZoXac0Sl5nTHejR429b4rwtGZYe7tTJc0aikTtiV0QN6wle8+gNEPWkYSF2y3DuX+f0oMIvGZKnCxnCtNiCi8IyGdGf9Aa7pjL9hRmyEQJr5vYyTr3873KDoNG5r5USk04GE/9dUvogskB8V+1Q3NUhw8jwnKMTvdqnhRNjMYVlZa1NUEuFhhWJIrkkpBLyag2qolqqBPly0Fh8ArZ1T7IE9pRc17/vrOFF/ZzmMQv9eY+hsvjLzoEBf2nUE6Xm9cLduz5q/IC5sef4MigYFYFYs+0rH46S+/225ONrMn1jalbv37t+WZyhUlecJbPLz4M1Xp5QeqL8gj7uaX0Ridjz4fCVVA8KZSCHenlhJHMQFweszRDsswVWBpVXWHQOz1SxC/aVAKm489NvVS4BY2YHLdzjo8rwpTdxfjQWGUM9HWvSr/h270jroQOJASFaUfIcOpOJwwYtjKmQrfOyZmIlJ/CRQCQ2unzUOzh72vuicjV9K61vZUZ11qIPy+euBbZvAUylmeets3IcOKw/NkQydU6mzH9p/BKz2WKv6AHGhq+7/g8la3DhGAc4ErTDIEA4PFUmBocTczFoBpb5ff1f9tqUnQWjk4iBElVnCNK+ORMDAyXImg8A2x/sGRqQWPOrH4lWtMC7pwRT5l//rNH/K5CulWKONI2PPuhQujrH5tu96tHiLnTMYobDsOEwDQVwvjz+y8LeqeHI6Vllr6I50t6pOBETCBmkeoRO+HqDRrNMeTiJgvZyoVtsg7Vl/p+d/bu4hJePHrBFfrqTSj8r1fWjPMxa/s9SlnBLe7OSJlPPjxIx1hEoPSGcern4LCcabc0AcUgtLFgSwfQXZUQN19rY17enpKVxc+XLcY5v4po4oAnCFn7+EF3LaBfCcZ6VBj86Y4EaVgGDYcLpNDqiUS2e++LDswJZk/SoYKmnertP2oYSZiDwN15vZS2LyJ9fe2D//Y51KvdQ5zDX1z1nUyuvv+tORWP9cVg0CY1SM1ftk9rI+Wi03DdQ6qnkQNmQXgaixOYyBarY+gZjMuaix9dwZiY5Q0ZD2IpwK8yjvC7FbDzkxGwtK0XbFFpx58m5oYxISMdYRDFFR49KBVwxB0+6M5qAyCwFc8AoYIZDRypEN3KbeGxHpYQdGGrh7XgCU38txcYHYZRmg6mkRK4yOCeza2gElbd/twIc9D3/9mrHthRK8mLDClMs9c244bR/QLYVD6FFrWMYIss21x+uC9SWWzsQ2tUbCYNayVUCzCdUCxscqse9RGx9jC6HPBjgwWNAHvrYhY0A/i7+YNoc0onM/BhPD/q7zUfjnRi36YNO2pj7LcKFk20LfcSbTCUCMEoOHRblIz7S3Z8pcmbeCEHcD9LmJ+NSVry5gSrHtt7Yuydfyb7z70Ucv1n9IqfiZ/aZYpOUxX0lRchJKjKgoszsmtQPpNIQxKdDw50zEygyvqTIsNzO5FvGYDK2a6oKRWgsslzan45DPzUVDMg2N+9evjBOtVaJ+8wMpYQSNGEIHdxa/8muG+7gRrOOW+ioRQeicIBZjArh2CA/nJGOvPmejhlFe5jgxlQyvZKJZzTYWUixSBw+P98IHyJxnNcJ2gzHjG5rRZmSzaNkPFUmbCfgRnE4bL7NgSXUVK/9XNWHFj+AdgiBEDOaZaHWafxk/rzDVxFgql/57K1PWI+5SuplYUEDC0nnIyV97JMLCdfCJecXu/hkBTZ3yVEFaHD/sy0+wFwCvh/m3RlYDLhGdsdbuRCDQZ3Q+5U9Y5OGEg1zlWJ0s4E2QJ+1U2NjDLaBE0wpEqVVrcVLjU/5eLnATeosx0Xiv9y/V0Hq61Ys6duYhU9y0QiRQHVi5UMvb9nq1xZChWCDDOl+MeVjkmkyONYRos81BH0pEHP+bb1AAhEnf7+GIAfku2GuVmpBrCCapzy9/tX8DrecQa9hdrYroxpx2q7dM88jYOMNnJrARsOdsv8zgz7c7XWsULi5Byjkoh4S6dhtroyLr1eIyEW9dmsi2AZfGgPSCzi786xsA9csQoQ6rai1S6J3Mot64gkf4XsF1RlYfAPSxPwSIox0iGLbZ4gzK3by3z7rtT6WJ4NYECpGrNziRbcE8bYtrx/NAsPJm3zipjkeMubE4Yqs2TxiOWhEBGuzr8lq5Wvk66wVR0OG3oXTo2kqEMKopR6y8DnLIwJAHo0ndIQY5ov6PCKtU8mLV++5UVG5glJuMFEni7wS4rKHelyHGovN1s0NdksaUUD5mOpQdNuzWjwiPHlxU3OxCcM6sEMGvEeMaGirV49iFBaLPJOV+n/TanJX632uvL6ibXx15V4TMcH7Zjtxovz3qxfUR/gT9x+wkbZSpq8mmBG6dBjTj8J4nnLNum41f3ebJdlrKOjCp6/CO18QF4KSYmcCFFhOcWv3RieCMKuljYnFNGvs0kM/ABPOhGaBoQY6muV4yOyZwVkpGZRTABdzhJFT6lcGORoFxTBje4WX8vsx8uq0B2SfB104YYyMBdIjLI64cpXUEFjkf87pHgW8pfRtOMt9wSzhbrDoZbszFqO9V2ImQVHGyuPfffSTJi/0oY/Qbx8aGnn+HPPt4Z6HhVJQSgRIsWStijnHQedgaaN9GFWnVFcgG9+Z5zet20rxgQYYOcXbOpZVTGp8z1LlYoSY7WnM1CJ06/LDli7dgUYXFMgEgkaRcwf7Qfw0zTf9Fz9Wy9nlMBe00rs/dx1Sp8RXN3b+UWZZnFd1VBC56gGBAZME3n0a/X5lCjPzGmjSNsXmhQAWMdJ8DT4zo8mYKg/hwJHXSTK89O2xideaF+4KoXRiKv+QS9HrIrOHvOd3yukYBzbGI0Aa65BqmQ9i6RPI647PnzsMf+rc8yjZKRtRLs3Yvv1KQ+Bi81jOwYQyy2gOkqOR+X7cW9TYUryx3UE36mDp56wbP/3/dElISxK/XLkNIJx2oy6dI7NZrTjyXgVioIQFApNVKUpG9b81O4Q79lLZu+r85QSkZO845uvEbi8RGE3PKanxcyY3MJfifKtig0YLrNxb8XNUOo8EuxPCDru69PaOsdIbflIcEqTBxHC5Aq51MI+9U6U1k1q0n3S89vCUE4ImloAcGXxbo9/hUkRjCN6NHt+ROw3QJegw+9BlNPN4nsgsn4Kxi0Q235KHCGi7jJaqxtgzRXqsPWVi4ojX8eI3Z8TBkuhteFxTmqhJ307AWKvQYMEwpe2/qqqvOQPvldMXwoOy7D1cQiE/ONsTZYFksCHbODpFTykxbo1GMJzGs2BVw2qKjtIUvQsLLl3t6iRTw1RW8yw3UXL3ZJKJm+d6L0ai23WnCVhh4TiaQCCkkTBIAgEj3pWdKO0ENO8sealpNlYaPwSoIe9dGMJiOBWGVP9EHLriEpeWovdptbm7dplAzQolhpIdaC58DK1ki8Wba+xDqcaDjO3VAWxrnrQ35g9v6kJe2bxPJ7MFryL4fPHoOKkR5nMH5SvZFdq71HM7L9OWhtADayAgojTU39JigYY0d2X+nrGQ6VTWhicElAKUhWT+GZAWmBiWfGzs1q2PE6EhvikptgRzZJSQDe+ShcqiAuJlqBiNBmXTF83EmePQdTdsxN/Tt+/bYzIX6JeBPpcvlaLxnUC4OqRZc5hexiFF0uYxUgcPsFW4hOi4u3r0+5RkhpYVzFTmRCeo9isn7d9aA1n/9o2KLO1ky6J+7bkAzh+NWzoWgg6et9ht23ZfGJlgwVbnfg5S89TcKPyfGzZv+LM99SIoSRDEuSwRFwRmh8Va3cThnxkqRSEr7BZ4kZoeyo+//aJyibAYLTwXNX8SEC3gG+5Z96U/kviLjOkLAi2Slu0Az/BswIehNZnY1FVB9jO1WkEVnS+XgYILO62Xj8lFaonWzdUn7931vc2J8tWCm0myZ9OuiQv8em+d/3ROdGr/AtLST2md6iyFu4Vi4X+f4xLErHz6n0ALJw5P1eH8I6T9Dx1Aj5/c+Ebyr6wYdI5LAsnLyUITEugSZnHpa+vGHt+WkeV3WnFwOqWTSMAybMOoSYHhc8lRMRQFVzXPom4TOTH+ipqIiAw/i+1JIiDC9m2+30cJWbIuJ9AMVpa/NosC2dPj6lYG+zTVs0tKhhOT7uxO7br253lcdzxNC3NKvBbDVVEAdJyr+177Q1O6TZtdyjd6tc7ssFY0ZKjRXCW35HrYZqHFOT1FZnTe9cYm03Q2qj0VedTOydwpFnnh29dsGjRb+dTHZuX8wLr0LK08IUTiennvIwivqqqcRXa8sGsyCarZ/+dM7Z5UX4yqLkEK1X9bemUVOH+cbJ0CGxSxts/raB4COnrUqDfdc+27d1SCxQ9SmPRVQLsN1Oj5PL7xTdxQTBqI4dyb+qUgky9+P2AMwq9T3nMoujPKMtAj6OFtFcS/SfIcSwKKU2rK5H+Wiz8fouSBE+D4iDh75rKUiiO4HpYhRmWUicqObcwMVgYzhRZxBPcOkuOw5+FPGg0IufndZ4cBq5owRnEhTpOiK68Vd5AdPdY4k+sa0baJydyVGBlGvW8L3UyFDwaknNDkLquo5Wj5mg0h4NkjcbFQFcAaWjB2TEjFbWbOtyyxKWNnU0KJcEjlRpP/sniZ240/sCEdjzUqIT49WvlJzzpqoevtZ0exIqDwxGb2d5JiebQCEP8X0AK4DNXNdeCU6rP4sx8/nu0ZmIdsnM0v/gBkb/Dd6PQIf35womupaLnlGEuOCUeELKG4hrqr/LRvG7pbBtp9vO3DQqkYNELkcosY6uTmqkSBSk9PkIUnOYfip3Iaes8P2uww2m7dlgTDrgS2q1KDV1KwWyLwychMwBjVHgUmYcFxZ/2XvXELnw8MKasq8iFBeC+ghbWoYUpUBSBavAwZcyi50AMnd6Lv4lGsO5Zm5ASGm3meTbBZ/ygr3x9sfXtJA5CjdWmv9dLTtXKunDwcwIyv48VQ4T21SHPJrklIzcCM5zeyxRRlu4sWk+Ti20hmwKUUMYWltw/LwfupDkVR0shOAx0VqIa+Y0VrLUA6mnKlDxC7JOev+mcVHAO131+Ybzb6hVOAnDmxQ7f9ghxqon1rS7FhcmSg1MjRbCvEkGUdxnZfsHr0iFIierayUTofiaNzJFRe3wR4a6GZ9I8ED8X5+AGtDg/wO6OsEIyJ+Myjl+c5ei+9aCtCibDvczbUaA4WdHQoo7Kzaky0fJPXbADbvAPlC2XqRPri9dtCF9eRSmrjheP9VqXGStfJm7VBUwHFWeGU01EAFYhS8XqPYB9cQudEcs4QQROVFPZM9mRbc1fxSkoU17ElzXpYy82g04iCpsX9Ao7jj+8n8O/Vz/dH7WMqDk6Sn54FdsLeP/WRLaT/tUWMKLhthZQS33pJb5y7+vp1nPLJ1AdlWeL80AQNVCDNjJFCSF9Yfl+/hwfq7pd7EtVPg/X+EjXh+v/EAxrr1kQZrQUbAuRyPrZyHrOAt0SQQceipxI1C7yKXZYUrz0bxnQ6QFrywdy+IBKTdgzrQEETLVPt83Vp7t+t7aFj+KsFJbMj3Bn4OQWPJzrWocUbsXJAjlblNOikfo4v6AVcxSgUEs2Q5XyX4xFng0UxUKUPXMAzoMtBMSLj8aOXDd483+9fuPPzkUhx0Zmi7umhzzu3QGNFLe/9srILTu07Wi5xMlfrptMol9QVw5iM/2SwU7wSeTchJYrr6mbvKmUZ9X/9/S7t4fV5QumO0xalhuV/X5ShN9VjfHowDc+BtVz9idEzaVXGXijBY8nKuSVR9AD69mYm70t4dufZ+uq0MKZDqpYQkpEPNx1Z5zm3rjWYgvJk08yXwuo9FngJFnhkfDTqGqhDn2v1ZD4gbUC6Hqt+EGObScZGr5vY1Y5HmcuQStzvPmu+JRKBBkGrPD+mPQ2ejmRzSsOjZFytKBe7ehI4m3oTI+maoDCe4UAMmKrwgQJzzJY4QVQIsRI4O7Q03C3ZOov5kSTjUduFEAVugSXUNoQgDGlgHCij4MLZrbJ5k5lb1x6p0Gz6PNva3axftHadfh4K44NBg+1IpIoRgA7Z0NWV73n3B6SEPmSMcJmimlSWa8FZvbJHcgdNM5CihRQEVYTJYypdez/y5F9vRXsoblumAL/fmX84HIgset10oQgNs9XwYak2z2ouIEqOTKLhntDk3DJLR9TmniK41CZ9v/IPiiNTwmP5+5p7/tsEZu1OxNiDjTowCh9y5KXBfcHCJri+6g8hWGFf7OtPClGbhccrklLl5ufW0A5+BjlvXFzNiqlq7+zCoqYsfyUwqQqHTZuo27893CsMdTMDrHPZoWUslda2nVyDNe/INb8JVPP3exgWI63AxjqZNg9MAZ7eMC/NJOtcGi9tw9+dyeiUdsiedOLPNHVVdvQ/I1K3j1MXeK8g05xRBdEiJAZpFDZEYXCzaRXS0sq63CS1R64H7mrQ770uzvx907noJy8emLFpLnwV05+GIRGVHog+mFpi21XRTmXaGuFIPXn4Iw1HyecypHhy+cBEGsHMcQlUp2xzdJwvy6prf48xmwGwOCwOg8EAibYftGg3sjclCtAXMu5Z/fjTtkE0Vuxteou9deRwKqGqQhgXcygG6+vsiUyNg/PoBSKhebRNuHXk9j3X/nbBjM99zw/2eNKHS176AgRpoG2QJ3j8/LMzR4lnGaZKGSoV9TTxbP3HiZD79/aTvP7wE61tO5qqfv39gTcHxbG7wPjnwykVYCdESUu3WdEbATTO5PfEmLN+qU+x9ha/zdT30W/RSU8PewgKUTjeWHxCVfhHRiuIwBClBY1fAP/DZpEcuxpMpTfdlfOUdK7B0bByue2RP8vx9d4RTC9Whkc9H8KCaDrcg4KhXpP2Yqph/6610dooL+1YdjbBGvMjfivbF9M5W5GduOx5LToMq3VHmbGsSOQDh4u/5pMv/bxTit2Ixy/p5srIuBIxhfzCO8vCXOoDp9O4PKuKBCzBJ3PuHH5OIBQMVd4Gro5U5KcuQqPXLg/yLfZUnHxvK0J29OQL1vOfLXTyUAuzC99ICnLOh7d60+VUDwQCLRDayvxcEwMcETwqjyOwIJATPJxkbD0xOb++bfnypJkIctBM/xyuRhHdUOO4ZvVcXAlN+ZPWKKHpEDQeEroVUyE4uj4oHFA742Oqi9lWwh1fd00UEnt23dz18Pvn/vu1cR43nnD2lDHnukT4yg/qM+KzpYsOrKg4vPuICc8ET5XjO1ZcuzByZg92y5HdLKGt0LUsIFjZgmoAMZISQWxGjd81ooaFm2ejDqJtimG29p9VnN+6QESWFSxK+YQm3kK8hNr6gbK8Fhkz/euld4Bs4kyUS4pFFg2LglfaPKX43EzvaTCfuqU4koXP250jYsJQnGJBHMTUcRc/9F9vFCgubSRl+BVe+XJUuLkdkqEF79as4x4bj14g0hctgqqhvCdAt/Dyam44uFVht5joIUO4MJOZ9G36ywqllwm54cQL4x8M++N8ykEbPpTYmGjU3VgJdcSccdG5yBDy4odbMNPIxcYgPt/E8Wtk9fB3mGHcr854BvpH2hTKKn5lMKftLLv5gXOP4p5VwPH5o+RNS8JmgsqmjF6mGwlBQHt2LwY51hZdUWioxjLDO5hsBxYDmezFTVmbNE/sY20Gtp3fNbSxo8+uuWyjY3oQ6WthXxHh2Nv+/pUQ2p6JchZoeHomEUSDKwfWXty48XxRZWr9RR9GLNwojF62bHP5m2RIYxF4Fuxdln1w9xqhp22otVWQADAby/hbuQLKT7Sex0xHLXYcGGvAbB4WbnLp1oYiJ+rNe3sHNp2FgVFQrED11dEseTILa29SuixdzGIUzgbLXUJt/IQmeomtLrUxa58jEgsmwGViuDdEV4zQrsbhlzrsPbqVhapEdTr9j9kleEJ5dRWKM8Wd0lqQswPmAD7T5q1DYsV05sSq/NPROy8LT/U7+8cwxLhEiAXHyUE26IyyVYHRHHHh6rDxJ3yCEl7Q7HmusBoPy8lksyI9zc0jpwq/xqxeXB1iFwahGqS6BiSa003EIaRwXBQBj4Pr4OiP1X8K1yL9GL5ZZHQc1W3UkiMDeaIqvY93C/m1Un82HVKiOaTGjlbBbsOxFS7LRGsbUE0yUYEU2w6E+9B3zgtfQ12S5/3xVpVygRc1ieLlM7mVs00ut2qElbfTBu1HkGiSKaQpAYyjGqhmcCVQ8BYvmGspiLo5rh5vC9E+e8Y0+uafBZo6eBEpc2F34G1RavXryAMWSCrb0zsq4VsdEHaQ2PeFX+cSRnhxubP35WnOgJH/Z8MiBPYPthePyZAH2YckRdTrd7qG1T+J9xLplaIoSeiccE7DueabA74+DuFzeeYYUOb63GzhYi+FKISFVHmpADHBfb2nIIl/b9Uxm7ZNEd1Shi7RcSegXezd9Ve6K15OjqTqtq/Obf9IVY/IJvdaaV3CfA06j+pVg0OX37zj7Uwtw79Awb9dWVIxFX9AFX9Qg/IMTnQuLhaQiFhzTLRmJeHtZQvVpNIp3S+ZYHrjSuUEz85xSpHEztFu7sSQgUTzGZ+khg3akPtQ4swCBtpK3YlZjIsFHEmu7olZKzFQF9Xy7z1OK6Mw8+YGCMY8mU8LQJpIjPissz+cu7Ls+PkraLuLW1bn2wVpx3aGeIad/KYN8akd6BzvTp6HydqfUklXAXOQmQ3akKG6iIY9myIw5RqqF8xcc1xJVT7TYs0UWMiJHrh3D+Mx6c4Pzc6HF11lBJG5kydBjTK383I21zC7LwDVmKJu396Fl/EINFHsT4p3coqzipJQRBS/SHNF6d+a3g97JwL8Ku7UBOMQvqWZfXVvfbNDo50JsKyFuTEUhB10da6396JSIM9Oph/5kV6i7H2PxjaGz03X0+SeQ64lJd+N1Yj/d4buMcuP9sBQ5JSMFX6GcaMtZeY95yk7YsTYIivXI4flZMrHWVsNMq5PIwGmh5ZfmVjjH4/LxhqCrn5+fXHz6uNkLFhgGkYSi/41mSaLGHnew9kDHj3yCyhn3lGW5HeKra4zswtIFquorfQniCkKkgD8tIE6VLdzKn7EdWWCtvZLU1Ki3AnuteCGW2e4JyhCR4QEhg/4o6P7ibOBqw6fq24sfpQAIRQyBfLp5TsrXty9boC5sfwVpmIPPLrBzOfxc0T4zFfGkVKQic0TTR1zoSQogaywtd1b4PvnZqXHAIQkywJh0DRgTmIC2A/wlbTg1pfo91AOpGJ80Q1gL6nWL/7r63cddaG53C9wgKZiqr8W72PLFoRb567QPgTONJNmXfIP1fFTGcxnEcyf6u50sdABd/Avl1S8ye4gotLZ+W5RiJ5OZMTy2ciZyrQ90OLbv1npMYaEYkpS4RX+bmRVXrocn9KA4/oIS1PfYDJhcWN7hHDcmj6S1ExVEdQWmDzgj5YDnPvTlnhc3bzTudv9TxpEvfOm6t8DpcqK5851u66qbSlEArKuiF3YIeXoyO1EkHh9fXxtyljsmod+U2TzdLXG2/61PSduVdzezq+Ldn6oAD9t8lxHsvVbIT1eNWAStcgs5N+VeidNt76Scup1llF9iGwzL9NWU70iUxelTcQgVdExiNlfT3SShQJdfkMWw2xKzft5m2VGc4RnsqdSSlH2KeO2YDPEmIIRoLHl78/aqquRTOYFfTsXXZMJA3oCnM0H2vMzy2MAHFjd3ExDiOUSRHtfMXCz69bnmMOtORgckeTuVHpmzuyFqX0lHuneT8r4f7kCGD1qtCj2JUIM/APg7CedmZtq0CQbSfNC6F8XRdSB96n4xLKJZo/d6G1/rVOrafs4DFqoqSxwEXW6slcZr659wQCL6h+MeZlWB355MSKrED1Xec6M1+Adsdt3yIQKYRjsIqKosgp/PpLxwPKyoumx5uFJVc/GeDSAVMTmPvp0eArjP4eE9099xsdm/uZ/hLgH5R7nEWIgxFY9YOpxHpsd9tAQz/9LltAje65erUGipOrYaEwD95mV6UGH/OTxtCHHMxa72Nwm0ifNq8JVEv3vTak0bTiD4rEH5Y4PTJjD+mq81LfNHaLUmRU4nbyO8yTl+mcN5pb9luHLl+6qW7ydal+r+pRLNmeABoUQQvoA+ZvaJRLk4YkhosflcPO2GNs7e97gt6mtGoPHV6OVQA5xusrqwezrmTPAm1xEqW1XQTkVhdfRUuENvOEnVFsdBi6VTkQRph2XQKXKzWxWriyrtH8aQzCOBhcbGj7LAP/+mkTvgFJjOv/pxw/Du3BDbNnDdd8uPokelJXDxxfI6ebmyvb+WQJWICRk0+bbv/qEpVqgCqJEKDRolE5hkWdS9aEW1CX8GiNHmUPUzZZnvDeMHg0CsPjkf2Ww0aQqPne6aST65n9XSOY0czsVyhmOIfYrPRCALdh8o2QB74JLNlgX9iRkevo0MQO5i0bjURHMi56HeJvGxkiS7LtA9/y5Rv6tB6zZeXUl320Zw6yD/mHjp0PN1Zv43TdK8ngXnbMRdeEzIdPTQ1YiKk8ipyF4PATzksch8abB0ySPrLuUrvnWhz59nP+ANZtSW/KDx9iFPhgQNnomxFy96SJn7apl5ji1vZacA3LFwjWrlrGx3vYaThwoFAP21jgk3NYe8DmVRS2FmT2nRMt7TFPo7IGNWes9V8oTdup2Hkg2xCpoevqALPt5ScUGIgtYvfg266Fz7tk4p7NGZZY2M6Z6/L/7L8bRA/J9sxQFZWNDO7quOMojtRTouP9JGQ0uBnXe4/H3LqwiBbTE1Ms+GeaiHPnxW+ZAzZIw0fb9Dg66zpx9GzmLf5kZUx2bSLWjgTX8ZZ8uVmIfTIfIjDQrwVcmJ2u3l8WenD5J7vFaD+LNXTfp5qDNPbMHwExG3IvhhUR6wO21lrhq0uFE7w3qFPPo1IuxwN9jNDtaIySL0kewRAhnUiSUYzGvXayxAcywc09PjCMp+WkWpnwqYT+cCjWXKgryiUVwq9Lkt+FGz5tcRXM9win9UeZeR8KhCc87Ur0RcZcuK5WvIPIUds7slLV4Chpuv//EH9iIpzc/lu4pz840Ni8Ichmd1hlPHbVoC4Zr2fhGeVTcO4/Pr3pr++4M3kNp1zn/3VZ7ZL9JLZOKxTIkyDL6xNsjHGhOMqPUgeLJwiLekRT3jbPQj452TGrv4EpRjDzMpJD7MLyYfmZniRrS9/PIJ08RN2dGl1y6RaCo/JHqUn5U7Zr4EO2LO9XzuP+eyNMjTev8U32Z6zRIvkqAiJRvtJN8TqSP4pGyJ1qYXVeuze9J4NJZo+56M5dqkMvj9KG5PS29A/mIi3R99v7gYCSOdp3QL62rw3oeUSU3jTyRpAdNy2dvi4uKN3p9XxUi6C8C7/XWrN4rxFO8nnsfThsc/kXeZZzDzPbABDJIEfhCwdIkV8dNAT2Ylu4zpjzPdQV7GwSeontizmaf0nTz9N3n1kCNUgSPBqd6eeqA8MUmzaW3raB/ftaj9TYJZz3NwgNzMpY2ulF4u+hOcpxHYfKhGCSwrQOX9wdrz7CsS7Jj8999m2uef5kKgLAYM4vEkKEGSrlRCBPqB9LWKL1F/f7BDg6cvdEWc0LtLuMNIgAuaC0YNyLK4aXD3ZWKmiCpN8UfSgRF0/Rx0uAz1K25NC6gmffKg6BcHDJYM8QKRkS2D/VSV8cqz51b33/jr+SqLo+5WyQwLOjI8mRbesShzMiyxmY7U9V6O75unAQFMjA4uF7PQw6H5LJYibHHBSI3pg1kxUQoyCjsvZMi8Fc2/q1iJN0qf8pRSX3WeevXi02jo28sbFExhf1yu5JMadYpbHQe7WavgqvgnlvknbSaF2uLYr3Icc9gIDIvsqnUdhyMT1E1R0AWKM0ir7Axijec3cdTcEOqgledtF4Q918Bt4oyd+JmB3p079XqajMzXix1Cbg0n2AUjXhBmDB1wuVkfyDLfPbETZPCh3573qAzPHrXvuXLHj3AGxSey+/HYqzX2pR2DEyPmL4q3n7wsr+qzO5MmG8595/BdVNmhZTITsVwreIMEXxp/Ket/vMmBR/zv2TYFuotr2VukIex/tB3bwMOEU0uKSQzRqYNVlc+yh53yWfSmqGAiDzvg/WrCm6cq4Aqp5RWz1yKIGNxrodk8FEpRVWGQSc2CthkKlSAvOjn8bPPaXt5NaZwl29PDY4G247H0CmhJK2fk4YYLaZE+0Zi4d9aNwMjdTHR4Gz/SiIs9hpoDGh13PTpek749OUgoFgoYYSi76cactTsVVIklFsHp9F7D23+0qBIeC22bAaE5K3OeJG5kwqvQmO9vJwdvYHpzw99OTRlCt5Wa8Hm2o+NCoj1wd5nppiL7BcPEMu3uQWHh37oaY9z40PDDn2YWzbzvCN972W0IbaFh5WSS7L57xpN9cmUYApSPbiGGPf72NsZHa5BOObbIdxYsu0cQL5PFmWYgNVJbnQJK4WBKKAhsRg0RFsAVH5WnZe/qYCbcMq+jN0+5og4pPXE32bBFcFowYY/tCEXtiaZMO3HctpzdtWQO6STmzYvd2OxBUQnFZutcJwObe6VBCbcHbf0s5oMFzWmbuSO9NgpqCfWNMoJyH7dyjq9fQByzuLba/6d3y7sMFcAeKHycbcFQpJta6ih1JeKuBLKUaEhqzC+MEuDF6Ky2oo4eqH+U2lYUZ3n5mA7OsEeSSXO701aeHm5CxhqT49g2n1yzX5d1B3z4lMq+gb0dCPF7KMUjXSSiwhd8ZrlzCgcZiKfKkZ3aA9xoh1AhKbcm6ahFSKReoL7krZcYG17B6+OIuc65Hsv3GwRorodxS0g+w0MVKAa6vcUJeFRIIay94iw0zd5+qB7O0Mzzl7Rrvsnu4FrQk08NGs/eVgMNoHfyjgkDGBLI1MAhosCOQoXmla9T394LWWOdKeUU/PXRSm6tRf1Im6/7Y1CIVEMUdlrBf5TWsfgzcYYfmUwjG5rQDcgxGDR9UevGnYacP9y84xIlJSk2gz9WzWR2TUdss7+/ZfIe3IxOoQuJMBbkiFCpZXZTg/Wirly8sZQ7+BSSgz15uGNnuaSkZt8NRNNMjXgbCkeq8K88V55dF3x9CiqHTXGv2WNkkbmGs6gAMLCMuZc10hfBYFLDwaPKhXt23l08dDpPbgtF6fm5Eylfoap162hex2tuI2PqSGF5+782jNe9DY0cnOBktG42eGzZYlV5oYdp1pkPYhLV+eI3BvS/zyu2amxOxdyIkGbNgb4XidqMDBu4aKUz2hD2l/QzMkljo7b+x+Tjp7ft0BEAax16CRhNwbCCTiXT7nuZz0vs1t9hwq6shyVXoHQVbJDIg9P5D4Z4ypCmSlv1HjtOosT12GDffJaozKCOojZVy28GuQSlOj9cRvT1iFmSzJMBwvurhlGRvmDEqDaDzdtNlH8utu/c90FUXcTYqoeeH2LooZJgXLuMxVuyrgXGFmmCe8tb1FKBjsMz/pXIUx8ncfBJoqUAjvJ8oSKgSurvaCNvnfYL3z9M84DzPZrYvmeAnMiFo/rrF+4dfgk3++OFHWSpt4QJUOHR7R0x2+Sh8oqhXJJHWrcRGiyCLPhRxuV62qH0RiWV7KY+iv6MJpGAaU2y9D7nx16ZZSecmahRzeca+OhmMPEYMrTezm8BjflaU4wx2OvoHu/h98FwHo6jPw3MwN5Ih7oNVdM+xl9BI2AgTK4Os62wQ7uK+mREwLMjUSdoqlickxYpBq3SRGbo/CoLeQTm5C4XwvoKGL7SK8FYsTP9COocWI1EoGnOYGNxxxsY9c+T78LkegDgZVqSkvLvpJEQ5yrsigLzSQyHdNGULAcK6A4j8UIe94UHRqvvKZUgKcy0UwrZm/Af4DVgKvlrSX8ZrvFcd7W/I+FFvGPASWlmeeRGLD6e6aOsVn4HubQJioRdyNQYMYFQ88uj3KBy60pJqrYKi5btvBgjHawvJ1dV7de7ItyXOtnGNOCbEdibaN5EYoVV3UPr6W4S3cOOkvr6JEzaIdDcOwT+30d3kRgGx371lAeLSl5p5nqoWpEnh0sL24+zMn9R290V9g1v0ckb3NsuI0mglaXEdnce37bAhEllbXYbfA/4eob5apNOJc4pc8i1Xnkyi+SuaaGrCSrWei89VOiO/RzoQkL/b+xFXfah7dbbqIJInphWuDljTQBtBnQGW+Pwtrd9caRn9YvqvLxZmGwS6Pn+SJhUDDkRaWkwzzpKo9xzN0qg3z7z/t3uW8ervuJp5zLSr68DY2TOTbPM9JJQfrNpVEMMLsZ8M+g76k95dveHM0H8QRvwH5eMezNQGRb34VhMaMday8Ju8ZkSWVWLtVw7edR3aC10MAo03qlrN1j2P9wt67JmmxQg8woO5g9DMqHQviAbcKK5eHF7rrwyirpl5fHxeA+unS7pKBkCTCnGxFvZA17nNnTspUWRh2Xpkf4gjAQN2tHhaVTBEhSeI/d//Z+vW4E8Ml/5lIQgC2PI6WACUCT+ni46IQNoEDEk1PmI56AbiPCQ5fR1gynVAdmg859R9HcAorT2Gfi9q14D48OHDlSv/1V1whObvZleud5YSEcGoTRBATmXiUlFoYfuT/UeYveeCmP7+nJZS4nLl8TIhMF3ZR2N8CeDQPM6IFDmHfgB92jYrN2KqKeyG5CtNJNrq78PKH+l2pNLAjsC7WZY/sirbZ7fnyAl7Z/bq8mp49fCgQw4VqiDtQBo5AWeroOo4Ll2szUuT96+dMopMuquFn0P1fzPqWdW9l4RkQOHa+e7+1XkprG92gXvbTc/nv6oO2ToQmPnJBg/wQNWCDMVEnpUl8gf3OHxAN15MtFqicA7ff657p0+/HVs614KQJHdu+Ndo4IE5TcLzYIAbhgU6qZkYOB1+36vLHWVaolh0KhCO44fZqIHC/+YlZp97C8XPCh/cpnYNbsMex7u1tXRSIb1BBTbgdjwiAjFMIn8xJWLg8sdtclV1aJkK+OyT/vY0i321aW5CpK3t7YdOyH6NDmKEqi6Vzm7seBcVAj6BUX+Hh35jlTIiWqOTT6A1b8Cqqe/ueNyesAn3/Ay/Tmn+lq6BXQ/B0wSBaaxe3x67H7M0V1Ad2MJ1RSe6rpBb645qTacw9SulpJ8aBEWVQ3ihobG2ZxQg6xOvaqjvjl9am8ccf+cmSZihpD93aFvRpwQ0Qg88wIp+pTduq9LI9GMoJJ9nvvk9h+08LS+biBOtrZQa5MFamBYWzZxmzAylY9LMRBPstfkb5XCVNk6G8/EZMBhjWPPvk2n0hBsW7rG0UgsbGRQCfs0yeVKcoNMJxDlQY9gcb1lgBPuqZmYy605qKxJOvy0xyVff3tZ+zHDZJwzw+CqNGM2BegHEANvfJ0/a4u/OiKPG7UNmrZSH9Gkhv/A4GioBg+waPiSGZftuve0qlnNpqRnoBGJGFQtU5FTbjftWYdbPSgv/RwyosZ70oq+1KdQ2IEOjTUcfiVz86dLdd2Z6m/N6jri8izT7NDikoFxSnH4259aqm+fgILqld6Q160QhDUE4hL6uP56mXMKBxqIr8RJUE3+OxqBTDxCGubIFtZHH14qKm4brRi3OsTu3ztXj+V+KwfV2AxjXLrvLfnteSR2n598fivlvmEaazkVHx/Rw5N0rGVg8TBUz/5dpW27R9y7yrg3VATQgAAWlu1mabo0Hz1vi9MXLUFzgzzqmoDwA7ZnOw4bW5IyiSOmvJqWdTWbXXbNaoPnTkT5ca96XZfW17V8de5idgCQvYkYmFQMLbpYVkwSFx3qeruhK4LoAZ2/cwbBarRdAtdJlJeZo2PJ4xFhOZLGFGNHQkZ1Xh/CCMVW+AzzQplqe22hLIEVXsiC6ayLOOFiav0ANgaEyfGe8uk0Hf6NjFfxKGIIy6ZAiwJ8zrzRhnhXqra4CIq4eVU491JeInQTOaXbSNZEfP8Gm3KUcSWORB0CjmXSSEIrcZwEskBgJZYFFPDHFQSVtcBYunl3sIRgPeWnb/+Srvlgf2eJjWd9jP/5q/qy73/lvOtqU7BXq1629Us/+UAxC/IKtwx2iTQ+QQtU0/Mj+9VCZ1ma+csaEZVbRNgD+ve02pIN6IU8VnJorepUVWvcq260Z1423zYRcu/d3VHkJVK7VV2eM7K7p6zoxkaZ00nAcAv2kbodGi3k9Fg6gbgvenjxnQRXx1YR9HKiktO8BNBfX0vTzTOsvdXWm8+TLFgR18ZRscarkZCbCeggw1XTIg9MywAAwAw8nNLDjrlKeAXgweB9/yluRCi7dbsVf9/6rZqP7f5AMBB4HiXBsCLdAube98mDFK932/onVgGgM/MUb893qS+cTpbHqrlKHb01QoA1rn5TJk0p2raKKWKdTThuZx4TV9qKJKE9dH5P32Os6azTZo5JCtJhnNRwEZeeUMM0qYezkSR8kFel97Wvf0JFyGgbBGQOasZiBLFPbDfpQgbazr+sWbvv/p+vChfL8Fw14wXrB9x3q1xY44/pyvYmiRmWQmb4YvOAQB/WYO8t/0J20LGrodtnkHmyeW+T6J/4HepUSvcjHyRawqSxJI330FZOa8zb6DpW9366eUKPNv/DQ0Afxt3SJhjoucInY70ez2/mCUDNm4usg0AP16Tlk9sF9kImzzYRg6Z8uWqw9jmzFO+kRNcPPiy34SeZyTnA0UTHrLo38GizES0oivMwgCA/fyXiQY0Dl8ANm02BQ1gVf19QZVQYS8BTKhrHa+6voDKevEiP7YM8RkuE1aphQsJbt4I6DG4XMUyxahFwuyLBGbb7buG9sDpZBlja1Y3ARYXoZsrJq3/1PlNCf+7cQUA310hbdHRpresWSiSbO9/EXy1TIJrqkeJbnNjmNz4RHE1n4GArkFXp0zFokJWNG/RXnJegW5Hv6AYds2cQMCVUgpWjBhdrQW61VIk8A/kYgSGp/adCfDFoOBobl++Bafh/A3WpXwGANzYJ7Ftm9TG6Qmd7AzWwVNBVbarS40sTS10a2xs7eyFohO/F9AMsqGpMDV4JncKVYO6ppY2Or5cQiSSWjvaYGvX3ufC5nCFIvE3MeYifWVuLlAN1BBCQ5jAy0mV3O4EUTVLvSZatdHpAxN/+ot//SfenRCJJGsbW7sOOHWmC2wOVygSfxO6rpfLfDo3Az3z5Q1NyYapcF/5MIVULuGnOw8e1TU0tbyh+5Dtiqur6+v6cSeExEhqbbfB1q59UQcn5y6+bOFwCylC/E2MuUlfwG5hKkiUpg7OxMzcwtLK2sbWjs5g8vgCoejEzx0w4FZSiEhiUrHEoaffAEMj42a5zbGwtEqGkgotHQaT5ZiXypcTPA+p+ZzdRebhi8elbFi5VDAqx35JD3aPVHdoaKHjSYhEUnvbhc3hfhPeL/AicWbmFpZWdAaTxz/B85Y5tWQGQgghhBBCCCG/VQppIGQ7etbvZbAMPnskWC8qCNXqdg2fphZax6Q1bYKtXfvcQhGd+N8HtIInEEkubA73JKmbUkoppZT+TIqBEqJCmeyEMXjlK+RO8ZR7SFWlOjXcmlre0N7jVQKJkPZIY4yxl30im8NdGDv2X19XuB5gQVNsJRVJ7ykMNg49fQNDI2M8gUgyM7ewtCJTqDQ6g8lydGFzuDy+4CRvl7qgMNmGiUJlahia6PhIIJJ2n+ac5/vHyz/C5nB3h+Y8r64YL26QDUvBKygNTS00PoFESLt2hBAX+x0FhBCFCFHwb/P94sAbomS8IFXV4jAzt7C0ojOYPP4J3jtgBix4MqlkqCAiqWZjYqkDrl6qPgYNMTJuktssmltYWiWTApWWDoPJcsxL5csJngMwUCqBiUVP38DQyHh3DofDcUm2U6DSWI67fzgcjstJntOV6wEKnO87Py44FaLK5HZLJSJiLw6vSFU1FAbbb8FtD5xOp9N5aRrMzC0srciUVGh0BpPlyOOfoOxHOU5NguSNGKyevoGhkfHuKFLKS7KdApXGctx9RUp5OcnzAw50wSoCJC7eToBIakZzLCyt6AxmF182HG4efME3MQaurrgGDFiwTCUQSDVMLHHsUQQAAGFdAAC88MlKiVTaCsALH3FcAPqfBvr3/kaZKimEms53QmPIuEB3sDhjNP7gM3IZF/UaWZpa6NbY2NrZC0Unbg7QMyHmJUytXCZ3ClWN6lmaWtroHZ1N07y0drSJtnbtfS5sDlcoEu+QPZSOp88bAtVADSHUCBN4OamS250g9hSOiIiIiIiIiIiIiIiIiIiIHAAAADl/AwAAAAAAAACSJEmSJEmSJEmSJNu+goqJjXr6BoZGxmQKlcY6x6yXnJgBAAAAAAAkSZIkSTJzd3d3d3d3BwcAAAAAAABIkiRJtm3bNmYAAAAAAAAAAACSJNVZWbpBT9/A0MgYTyCSyBQqjeXowuZwT9JnXNu2bdu2bdu2bYMCAAAAAABAVVVVVdW4pZRSl4hUJNUMTCxx7LlWKaXUpVlu82hhaZUMJRVaOgwmy3FHYaV+DZCBUknFgNXTNzA0Mt6NrbWuz3D6CpXGctztrbW+nOR5LTFgOorsiRYAAAAAAAAAAAAAVVVVVVVVFTYAAAAAAABUVVVVVVVVVVWJOuecc84BAAAAQCkkIiIiIiJT6Stzc4EqyAiRUMICfE+Nqjr1UM+Oqqq/Jx3BbmEqSNRp9rfZ5Tw8Sg2UHZ5IkiRJkiTZZm6zWetH67SZmZmFSyEAAAAAJEmSJClJkiRJZmZmZmZm7u7u7u7uw4Z0rGgAAAAAAAARERGR6lBVVVVjjDHGGGuttdbaziExB9lVrs/neb8fFM/Do9RuSJIkSZIkSRILMTMAAAAAAABAkiRJkiRJkpIkSZIkSZJkZmZmZmZmZmZm1sfNzo0NdRhKBhE555z33ufGcjN8/Kd8dhpmZmYuhURERERERFVVVVVV1czMzMzMDNG5WHgAAAAAAACEzcwAAAAAAAAASJIkSZIkSXIC1BAsSVJX2tW5F9i2bTsYhwQAAMiZSZIkSYqIiIhUh6qqqjYHlWmVdc77KGksFh4AAAAAAADImUmSJEmSJElKkiRJkiRJUrMTG2Naw1rrnHP94vk6RbCL4alF3aGDAICXyRNcFzjYNXiiJ0YWBFiLVeuWALaE4SjZEo6kdUsEpe4tQUIvt0RiH9aWKG5H/IySGMJIYbF8SxTIlS1HEQ4H6RwnncWERIR3dlrOzXKoLbYoo5SLnemzXbQdfKt5qFtGZsHHipxyolDbmROaaZfc2hm5QheyC6WWMYpmwqUGkXdLouA3KCkLkrbII4TVdPanFCwiYwT/Ir1vh3FlcHMOx7kTselsodymV+BUMYQzYxe0u/Z8ftw/WCl3++2xfmun23amzixW4KHuXq70otgvu1C8MMGXB7WIEB2zrsR1pODeb+3v2SSUO57715546o23/vbOZ//64ItPPnrpH+8hfkLVmxwMLBw8AiISM2QUVDQQOgYmFnNsFixZsWaDg4vHFp+AHXsOHDlx5sKVG/cuwf+TcI8LiOES1Bxffs9FAgQKMuciuxg5RY6KGpf29lUoRKgw4SJE0tGLEs0gRqw48RIkSjJXsnlSGKVKky5Dpqx1NlGu+fIssNCi9SxMS7emRYqVKFVmiaWWWW6FlVb9NCG8VWvVqaut+Q603gYNGjVrtcl2O7Tr0KlLt9322BtwYL8DDuo3YNCQYSMOOeyIY04EAjjlT2ecdc4FF11y2RVXXXPdDeMmTJpyy2133HXPfY88DhA46VVX8XuuUChLQdVHwWJs4VtRzpL8nMxFP35IgusBAAA=";
 
 // src/fix.ts
 var ENTRY_TYPES = ["Side character", "Lore", ...LORE_TYPES];
@@ -411,6 +1574,7 @@ How they fit
 - Each person: their one main want, because ...
 - Collisions: who wants the same thing, who stands in whose way, who needs me for what
 - Where I sit: the two or more wants that pull on me
+- Connections: Name -> You : what they want [want], Name <-> Other : where they collide [clash]
 
 Threads in motion (two or three)
 - The pressure, and the visible steps it takes if nobody steps in. No endings.
@@ -558,10 +1722,25 @@ function prose(target, text) {
     target.append(p);
   }
 }
-function sheetBody(target, body, skipName = true) {
-  const sheet = el("div", undefined, "pg-form");
+var TYPE_BADGE = {
+  Narrator: { code: "NARRATOR", color: "#f0b45a" },
+  "Main character": { code: "LEAD", color: "#b993ff" },
+  "Side character": { code: "CAST", color: "#6cc5d8" },
+  Persona: { code: "YOU", color: "#f0b45a" },
+  Scenario: { code: "SCENARIO", color: "#e59866" },
+  Location: { code: "PLACE", color: "#5ec9a5" },
+  Faction: { code: "FACTION", color: "#e58a65" },
+  Item: { code: "ITEM", color: "#d4b46a" },
+  History: { code: "HISTORY", color: "#a594e0" },
+  Concept: { code: "CONCEPT", color: "#7aa8e8" },
+  Lore: { code: "LORE", color: "#8295b8" },
+  "Card field": { code: "FIELD", color: "#96a0b8" },
+  "First message": { code: "OPENING", color: "#c792ea" },
+  Notes: { code: "NOTES", color: "#8b95ab" }
+};
+function renderSectionLines(container, text, skipName = true) {
   let list = null;
-  for (const raw of body.replace(/\r/g, "").split(`
+  for (const raw of text.replace(/\r/g, "").split(`
 `)) {
     const line = raw.trim();
     if (!line) {
@@ -570,7 +1749,7 @@ function sheetBody(target, body, skipName = true) {
     }
     const heading = /^#{1,4}\s+(.+)$/.exec(line);
     if (heading) {
-      sheet.append(el("h4", heading[1].replace(/[*_]+/g, "")));
+      container.append(el("h4", heading[1].replace(/[*_]+/g, "")));
       list = null;
       continue;
     }
@@ -578,7 +1757,7 @@ function sheetBody(target, body, skipName = true) {
     if (bullet) {
       if (!list) {
         list = el("ul");
-        sheet.append(list);
+        container.append(list);
       }
       const li = el("li");
       inline(li, bullet[1]);
@@ -586,21 +1765,109 @@ function sheetBody(target, body, skipName = true) {
       continue;
     }
     list = null;
-    const field = /^([^:]{1,40}):\s*(.*)$/.exec(line);
+    const field = /^([^:]{1,42}):\s*(.*)$/.exec(line);
     if (field && !/[.!?"“]/.test(field[1])) {
       if (skipName && /^name$/i.test(field[1].trim()))
         continue;
-      const row = el("div", undefined, "pg-field-row");
+      const isSecret = /^secret\b/i.test(field[1].trim());
+      const row = el("div", undefined, `pg-field-row${isSecret ? " pg-secret-row" : ""}`);
       row.append(el("span", field[1].replace(/[*_]+/g, ""), "pg-label"));
       const value = el("span");
       inline(value, field[2]);
       row.append(value);
-      sheet.append(row);
+      container.append(row);
       continue;
     }
     const p = el("p");
     inline(p, line);
-    sheet.append(p);
+    container.append(p);
+  }
+}
+function dossierBody(target, type, body) {
+  const sheet = el("div", undefined, "pg-form");
+  const all = sections(body);
+  const hasShortLook = all.has("look");
+  const drive = type === "Main character" || type === "Side character" || type === "Persona" ? parseDrive(body) : null;
+  const chunks = body.replace(/\r/g, "").split(/^[ \t]*#{2,3}[ \t]+(.+?)[ \t]*#*[ \t]*$/m);
+  if (chunks[0]?.trim())
+    renderSectionLines(sheet, chunks[0], true);
+  for (let i = 1;i < chunks.length; i += 2) {
+    const rawHeading = chunks[i].replace(/[*_]+/g, "").trim();
+    const key = rawHeading.toLowerCase();
+    const content = chunks[i + 1]?.trim() ?? "";
+    if (!content)
+      continue;
+    if (key === "look") {
+      const lookBox = el("div", undefined, "pg-look-card");
+      lookBox.append(el("span", "STORY LOOK", "pg-mini-tag"));
+      const p = el("p");
+      inline(p, content);
+      lookBox.append(p);
+      const sig = extractSignature(body);
+      if (sig)
+        lookBox.append(el("span", `Signature: ${sig}`, "pg-sig-chip"));
+      sheet.append(lookBox);
+      continue;
+    }
+    if ((key === "appearance" || key === "appearance & vibe") && hasShortLook) {
+      const spec = el("details", undefined, "pg-app-spec");
+      const sum = el("summary");
+      sum.append(el("span", "Full picture spec (LumiCast)", "pg-spec-title"), el("span", "kept off the story path", "pg-card-tag"));
+      const specInner = el("div", undefined, "pg-spec-body");
+      renderSectionLines(specInner, content, false);
+      spec.append(sum, specInner);
+      sheet.append(spec);
+      continue;
+    }
+    if (key === "drive" && drive) {
+      const dCard = el("div", undefined, "pg-drive-card");
+      dCard.append(el("div", "ENGINE & DRIVE", "pg-drive-head"));
+      const grid = el("div", undefined, "pg-drive-rows");
+      const addRow = (tag, val, cls) => {
+        if (!val)
+          return;
+        const r = el("div", undefined, `pg-drive-row ${cls}`);
+        r.append(el("span", tag, "pg-drive-tag"));
+        const txt = el("span", undefined, "pg-drive-val");
+        inline(txt, val);
+        r.append(txt);
+        grid.append(r);
+      };
+      addRow("WANTS", drive.wants, "pg-dr-want");
+      addRow("BECAUSE", drive.because, "pg-dr-why");
+      addRow("IN THE WAY", drive.but, "pg-dr-but");
+      addRow("MOVES", drive.moves, "pg-dr-moves");
+      addRow("WON'T GIVE UP", drive.wontGiveUp, "pg-dr-line");
+      dCard.append(grid);
+      sheet.append(dCard);
+      continue;
+    }
+    if (type === "Scenario" && key === "threads in motion") {
+      const parsed = parseThreads([{ id: "s", type: "Scenario", name: "Scenario", body, updatedAt: 0 }]);
+      if (parsed.length) {
+        sheet.append(el("h4", rawHeading));
+        const wrap = el("div", undefined, "pg-tracks pg-tracks-compact");
+        parsed.forEach((th, idx) => {
+          const tCard = el("div", undefined, "pg-track-card");
+          const hd = el("div", undefined, "pg-track-head");
+          hd.append(el("span", `0${idx + 1}`, "pg-track-num"), el("strong", th.title, "pg-track-title"));
+          tCard.append(hd);
+          const steps = el("div", undefined, "pg-track-steps");
+          th.steps.forEach((st, sIdx) => {
+            const stop = el("div", undefined, `pg-track-step${sIdx === 0 ? " pg-step-now" : ""}`);
+            const stepLabel = sIdx === 0 ? "01 · NOW" : `0${sIdx + 1} · ${sIdx === 1 ? "NEXT" : "THEN"}`;
+            stop.append(el("span", stepLabel, "pg-step-tag"), el("span", st, "pg-step-text"));
+            steps.append(stop);
+          });
+          tCard.append(steps);
+          wrap.append(tCard);
+        });
+        sheet.append(wrap);
+        continue;
+      }
+    }
+    sheet.append(el("h4", rawHeading));
+    renderSectionLines(sheet, content, false);
   }
   target.append(sheet);
 }
@@ -625,6 +1892,7 @@ function dryRunAsk(info, body) {
 `).trim() : null;
 }
 var askForDryRun = null;
+var openBoardFromChat = null;
 function dryRunBox(what, live) {
   const box = el("div", undefined, "pg-ooc");
   const head = el("div", undefined, "pg-ooc-head");
@@ -639,7 +1907,7 @@ function dryRunBox(what, live) {
 function oocBox(note) {
   const box = el("div", undefined, "pg-ooc");
   const head = el("div", undefined, "pg-ooc-head");
-  const copy = el("button", "Copy", "pg-btn");
+  const copy = el("button", "Copy", "pg-btn pg-btn-sm");
   copy.type = "button";
   head.append(el("span", "For your roleplay chat"), copy);
   const text = el("pre", note, "pg-pre");
@@ -667,14 +1935,69 @@ function oocBox(note) {
   box.append(head, text);
   return box;
 }
-function ticket(type, body, tag = "in your notebook") {
+function boardNoticePill(name, open, live) {
+  const pill = el("div", undefined, "pg-board-pill");
+  const dot = el("span", "✦", "pg-board-pill-icon");
+  const label = el("span", open ? live ? `Sketching “${name}” onto the Story Board…` : `“${name}” didn’t finish saving` : `Pinned “${name}” to the Story Board`, "pg-board-pill-text");
+  pill.append(dot, label);
+  if (!open) {
+    const go = el("button", "View Board →", "pg-btn pg-btn-sm");
+    go.type = "button";
+    go.addEventListener("click", () => openBoardFromChat?.());
+    pill.append(go);
+  }
+  return pill;
+}
+function makeSwatchesDots(body) {
+  const swatches = extractSwatches(body);
+  if (!swatches.length)
+    return null;
+  const wrap = el("span", undefined, "pg-dot-strip");
+  for (const sw of swatches) {
+    const dot = el("i", undefined, "pg-color-dot");
+    dot.style.background = sw.hex;
+    dot.title = `${sw.part}: ${sw.name}`;
+    wrap.append(dot);
+  }
+  return wrap;
+}
+function roleSub(type, body) {
+  if (type === "Main character")
+    return fieldOf(body, "Occupation") || fieldOf(body, "Role") || "";
+  if (type === "Side character" || type === "Persona")
+    return fieldOf(body, "Role") || "";
+  if (type === "Location" || type === "Faction")
+    return fieldOf(body, "Type") || "";
+  if (type === "Scenario")
+    return fieldOf(body, "Location") || fieldOf(body, "Genre") || "";
+  return "";
+}
+function ticket(type, body, tag = "in your notebook", rawInfo = "") {
+  const name = type === "Scenario" || type === "First message" ? "" : (/^\s*[*_]*Name[*_]*\s*:\s*(.+)$/im.exec(body)?.[1] ?? "").replace(/[*_]+/g, "").trim() || (type === "Notes" && /cast\s+map/i.test(rawInfo) ? "Cast map" : "");
+  if (type === "Notes" && /^(?:how they fit|cast map|the plan)$/i.test(name)) {
+    const isOpen = tag === "writing…" || tag.includes("not finished");
+    return boardNoticePill(name, isOpen, tag === "writing…");
+  }
+  const meta = TYPE_BADGE[type];
   const box = el("details", undefined, "pg-card");
-  const name = type === "Scenario" || type === "First message" ? "" : (/^\s*[*_]*Name[*_]*\s*:\s*(.+)$/im.exec(body)?.[1] ?? "").replace(/[*_]+/g, "").trim();
+  box.style.setProperty("--pg-accent", meta.color);
   const head = el("summary");
-  head.append(el("span", type, "pg-card-type"), el("span", name || (type === "First message" ? body.trim().split(`
-`)[0].slice(0, 70) : ""), "pg-card-name"), el("span", tag, "pg-card-tag"));
+  const badge = el("span", meta.code, "pg-badge");
+  badge.style.color = meta.color;
+  badge.style.borderColor = `${meta.color}4d`;
+  const titleText = name || (type === "First message" ? body.trim().split(`
+`)[0].slice(0, 68) : type);
+  const nameSpan = el("span", titleText, "pg-card-name");
+  head.append(badge, nameSpan);
+  const sub = roleSub(type, body);
+  if (sub)
+    head.append(el("span", trimWords(sub, 44), "pg-card-role"));
+  const dots = makeSwatchesDots(body);
+  if (dots)
+    head.append(dots);
+  head.append(el("span", tag, "pg-card-tag"));
   const inner = el("div", undefined, "pg-inner");
-  sheetBody(inner, body.trim());
+  dossierBody(inner, type, body.trim());
   box.append(head, inner);
   return box;
 }
@@ -685,6 +2008,7 @@ function message(target, text, live = false) {
     prose(target, text.slice(at, m.index + m[1].length));
     at = m.index + m[0].length;
     const info = m[3].trim();
+    let rawLabel = info;
     let body = m[4];
     if (isRemember(m[3], m[4]))
       continue;
@@ -703,198 +2027,438 @@ function message(target, text, live = false) {
       const lines = body.split(`
 `);
       const first = lines.findIndex((l) => l.trim());
+      rawLabel = first >= 0 ? lines[first] : "";
       type = first >= 0 ? labelOf(lines[first]) : null;
       if (type)
         body = lines.slice(first + 1).join(`
 `);
     }
     const open = !/\n[ \t]*(```+|~~~+)[ \t]*$/.test(m[0]);
-    target.append(type ? ticket(type, body, open ? live ? "writing…" : "not finished, not saved" : "in your notebook") : el("pre", body, "pg-pre"));
+    target.append(type ? ticket(type, body, open ? live ? "writing…" : "not finished" : "saved", rawLabel) : el("pre", body, "pg-pre"));
   }
   prose(target, text.slice(at));
 }
 var STYLES = `
-@font-face{font-family:'Paige Marker';src:url(data:font/woff2;base64,${MARKER_WOFF2}) format('woff2');font-display:swap}
-.pg-app{--pg-paper:#1d1a25;--pg-desk:#14121a;--pg-rule:#a99ccc1c;--pg-margin:#ff7a9a55;--pg-ink:#ebe5f4;--pg-pencil:#a39bb5;--pg-violet:#b583ff;--pg-violet-ink:#1c1029;--pg-note:#dccbff;--pg-note-ink:#24192f;--pg-card:#272331;--pg-edge:#ffffff14;--pg-hand:'Paige Marker','Marker Felt','Bradley Hand',cursive;--pg-row:26px;--pg-m:46px;
-  box-sizing:border-box;font-size:15px;line-height:var(--pg-row);color:var(--pg-ink);display:flex;flex-direction:column;height:100%;min-height:520px;max-width:820px;margin:0 auto;background:var(--pg-desk)}
+.pg-app{
+  --pg-desk:#0d0f16;
+  --pg-paper:#131621;
+  --pg-board:#0f121b;
+  --pg-card:#191d2b;
+  --pg-card-hi:#202536;
+  --pg-ink:#eceef6;
+  --pg-pencil:#949cb3;
+  --pg-violet:#b993ff;
+  --pg-violet-ink:#160f26;
+  --pg-amber:#f0b45a;
+  --pg-ally:#5ec9a5;
+  --pg-clash:#f26d6d;
+  --pg-edge:#ffffff14;
+  --pg-edge-hi:#ffffff26;
+  --pg-serif:'Iowan Old Style','Palatino Linotype','Book Antiqua',Georgia,serif;
+  --pg-sans:ui-sans-serif,-apple-system,BlinkMacSystemFont,'Inter','Segoe UI',system-ui,sans-serif;
+  --pg-mono:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;
+  box-sizing:border-box;font:400 14.5px/1.6 var(--pg-sans);color:var(--pg-ink);
+  display:flex;flex-direction:column;height:100%;min-height:520px;max-width:860px;margin:0 auto;background:var(--pg-desk);
+}
 .pg-app *{box-sizing:border-box}
-.pg-top{display:flex;align-items:center;gap:12px;padding:14px 18px 4px}
-.pg-title{font:400 34px/1 var(--pg-hand);color:var(--pg-violet);margin:0;position:relative;padding-top:8px;transform:rotate(-2deg);transform-origin:left center}
-.pg-crown{position:absolute;left:-4px;top:-6px;width:22px;height:16px;transform:rotate(-14deg)}
-.pg-sub{color:var(--pg-pencil);font-size:13px;line-height:1.4;margin:0}
-/* The tagline only has room in full screen. */
+
+/* ── Studio Header ── */
+.pg-top{display:flex;align-items:center;gap:8px;padding:12px 16px 6px;flex-wrap:wrap;row-gap:8px;background:var(--pg-desk)}
+.pg-brand{display:flex;align-items:center;gap:9px;flex-shrink:0}
+.pg-mark{width:26px;height:26px;border-radius:7px;background:linear-gradient(135deg,#251f38,#191d2b);border:1px solid #b993ff44;display:inline-flex;align-items:center;justify-content:center;color:var(--pg-amber);flex-shrink:0}
+.pg-mark svg{width:16px;height:16px}
+.pg-title{font:650 22px/1.1 var(--pg-serif);letter-spacing:-.01em;color:var(--pg-ink);margin:0}
+.pg-sub{color:var(--pg-pencil);font-size:12.5px;line-height:1.35;margin:0 8px 0 4px;flex:1;min-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media (max-width:1040px){.pg-sub{display:none}}
 .pg-app:not(.pg-full) .pg-sub{display:none}
 .pg-top .pg-full-btn{white-space:nowrap}
 .pg-app:not(.pg-full) .pg-full-btn:not(.pg-bring):not(.pg-new) span{display:none}
-.pg-top{flex-wrap:wrap;row-gap:8px}
-.pg-app:not(.pg-full) .pg-top{gap:8px;padding-right:12px}.pg-app:not(.pg-full) .pg-top .pg-full-btn{padding:5px 8px;gap:5px}.pg-app:not(.pg-full) .pg-new~.pg-full-btn{margin-left:6px}
-/* Divider tabs that stick up from the top of the page. */
-.pg-tabs{display:flex;gap:4px;padding:8px 14px 0;align-items:flex-end}
-.pg-tabs button{background:#ffffff0a;border:1px solid var(--pg-edge);border-bottom:0;border-radius:9px 9px 0 0;color:var(--pg-pencil);padding:6px 14px 5px;font:inherit;font-size:14px;line-height:1.3;cursor:pointer}
-.pg-tabs button[aria-selected=true]{background:var(--pg-paper);color:var(--pg-ink);font-weight:600;padding-bottom:8px;margin-bottom:-1px;position:relative;z-index:1}
-.pg-view{flex:1;min-height:0;display:flex;flex-direction:column;background:var(--pg-paper);border-top:1px solid var(--pg-edge)}
+.pg-app:not(.pg-full) .pg-top{gap:6px;padding-right:12px}
+.pg-app:not(.pg-full) .pg-top .pg-full-btn{padding:5px 8px;gap:5px}
+
+/* ── Navigation Tabs ── */
+.pg-tabs{display:flex;gap:4px;padding:4px 14px 0;align-items:flex-end;background:var(--pg-desk);border-bottom:1px solid var(--pg-edge)}
+.pg-tabs button{background:transparent;border:1px solid transparent;border-bottom:0;border-radius:8px 8px 0 0;color:var(--pg-pencil);padding:7px 13px 7px;font:500 13px/1.25 var(--pg-sans);cursor:pointer;display:inline-flex;align-items:center;gap:6px;transition:color .14s,background .14s}
+.pg-tabs button:hover{color:var(--pg-ink);background:#ffffff07}
+.pg-tabs button[aria-selected=true]{background:var(--pg-paper);border-color:var(--pg-edge);color:var(--pg-ink);font-weight:600;margin-bottom:-1px;padding-bottom:8px;position:relative;z-index:1}
+.pg-tabs button[data-split-right=true]{border-color:#b993ff40;color:var(--pg-violet);background:#b993ff10}
+.pg-tab-dot{width:6px;height:6px;border-radius:50%;background:var(--pg-amber);display:inline-block}
+
+.pg-view{flex:1;min-height:0;display:flex;flex-direction:column;background:var(--pg-paper)}
 .pg-view[hidden]{display:none!important}
-/* The page: faint rules every line, and the margin line. The rules scroll with the writing. */
-.pg-page{background:linear-gradient(90deg,transparent calc(var(--pg-m) - 1px),var(--pg-margin) calc(var(--pg-m) - 1px) var(--pg-m),transparent var(--pg-m)),repeating-linear-gradient(transparent 0 calc(var(--pg-row) - 1px),var(--pg-rule) calc(var(--pg-row) - 1px) var(--pg-row)),var(--pg-paper);background-attachment:local}
-.pg-log{flex:1;min-height:0;overflow-y:auto;padding:var(--pg-row) 18px var(--pg-row) calc(var(--pg-m) + 14px);position:relative}
-.pg-msg{margin:0 0 var(--pg-row);position:relative}
-.pg-paige{padding-right:26px}
+
+/* ── Clean Studio Surfaces (No Ruled Notebook Lines) ── */
+.pg-page{background:var(--pg-paper)}
+.pg-board-surface{
+  background-color:var(--pg-board);
+  background-image:radial-gradient(#ffffff12 1px,transparent 1px);
+  background-size:20px 20px;
+}
+
+/* ── Chat Stream ── */
+.pg-log{flex:1;min-height:0;overflow-y:auto;padding:20px 18px 24px;position:relative}
+.pg-msg{margin:0 0 20px;position:relative}
+.pg-paige{padding-right:28px;color:var(--pg-ink)}
 .pg-del{position:absolute;top:0;right:0;display:inline-flex;align-items:center;gap:4px;min-width:24px;height:24px;padding:0 4px;border:0;border-radius:6px;background:transparent;color:var(--pg-pencil);font:inherit;font-size:12px;cursor:pointer;opacity:.45}
-.pg-user .pg-del{top:-10px;right:-10px;background:var(--pg-paper);border:1px solid var(--pg-edge);border-radius:12px;opacity:.7}
+.pg-user .pg-del{top:-9px;right:-9px;background:var(--pg-card);border:1px solid var(--pg-edge-hi);border-radius:12px;opacity:.7}
 .pg-del svg{width:14px;height:14px}
 .pg-del[data-armed]{opacity:1;color:#ffc9b8;background:#5a2a2a;border-color:#ffc9b8}
-@media (hover:hover){.pg-del{opacity:0}.pg-msg:hover .pg-del,.pg-del:focus-visible{opacity:.8}.pg-del[data-armed]{opacity:1}}
-.pg-msg p{margin:0 0 var(--pg-row)}.pg-msg>p:last-child,.pg-msg>ul:last-child{margin-bottom:0}.pg-msg ul{margin:0 0 var(--pg-row);padding-left:20px}
-.pg-paige em{color:var(--pg-pencil)}
-.pg-paige strong{color:#fff;background:linear-gradient(transparent 58%,#b583ff40 58%)}
-.pg-msg code{background:#ffffff10;border-radius:4px;padding:0 5px;font-size:.92em}
-.pg-msg a{color:var(--pg-violet)}
-/* Your answers: a note stuck onto the page. */
-.pg-user{width:fit-content;max-width:84%;margin-left:auto;background:var(--pg-note);color:var(--pg-note-ink);padding:9px 14px 11px;line-height:1.5;border-radius:2px 2px 2px 12px;white-space:pre-wrap;overflow-wrap:anywhere;box-shadow:0 2px 0 #00000055;transform:rotate(var(--pg-tilt,.5deg))}
-.pg-pre{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;margin:0}
-.pg-pre{background:#ffffff08;border-radius:6px;padding:0 12px;margin:0 0 var(--pg-row);line-height:var(--pg-row)}
-/* A finished piece: an index card taped in. */
-.pg-card{position:relative;background:var(--pg-card);border-radius:4px;border-top:3px solid var(--pg-margin);margin:6px 0 var(--pg-row);box-shadow:0 1px 0 #00000066}
-.pg-card::before{content:'';position:absolute;top:-10px;left:50%;width:58px;height:16px;margin-left:-29px;background:#ffffff1c;transform:rotate(-3deg);border-radius:1px}
-.pg-card summary{display:flex;gap:10px;align-items:baseline;padding:10px 14px;cursor:pointer;list-style:none;flex-wrap:wrap;line-height:1.4}
+@media (hover:hover){.pg-del{opacity:0}.pg-msg:hover .pg-del,.pg-del:focus-visible{opacity:.85}.pg-del[data-armed]{opacity:1}}
+
+.pg-msg p{margin:0 0 13px}.pg-msg>p:last-child,.pg-msg>ul:last-child{margin-bottom:0}
+.pg-msg ul{margin:0 0 13px;padding-left:20px}
+.pg-msg li{margin-bottom:4px}
+.pg-paige em{color:#a8b0c7;font-style:italic}
+.pg-paige strong{color:#fff;font-weight:650}
+.pg-msg code{font-family:var(--pg-mono);background:#ffffff10;border:1px solid #ffffff12;border-radius:4px;padding:1px 5px;font-size:.88em}
+.pg-msg a{color:var(--pg-violet);text-decoration-thickness:1px;text-underline-offset:2px}
+
+/* User Replies: Clean Studio Message Bubble */
+.pg-user{
+  width:fit-content;max-width:85%;margin-left:auto;
+  background:linear-gradient(180deg,#23201c,#1d1b19);
+  border:1px solid #f0b45a3d;
+  color:#f6efe4;padding:10px 14px;line-height:1.5;
+  border-radius:14px 14px 3px 14px;
+  white-space:pre-wrap;overflow-wrap:anywhere;
+  box-shadow:0 4px 14px #00000038;
+}
+
+.pg-pre{white-space:pre-wrap;overflow-wrap:anywhere;font:12.5px/1.6 var(--pg-mono);background:#0c0e15;border:1px solid var(--pg-edge);border-radius:8px;padding:10px 12px;margin:0 0 14px}
+
+/* Board Update Pill in Chat (keeps diagrams off the chat stream) */
+.pg-board-pill{
+  display:flex;align-items:center;gap:9px;flex-wrap:wrap;
+  margin:10px 0 14px;padding:8px 12px;
+  background:linear-gradient(90deg,#f0b45a14,#b993ff10);
+  border:1px solid #f0b45a44;border-radius:9px;font-size:13px;
+}
+.pg-board-pill-icon{color:var(--pg-amber);font-size:14px}
+.pg-board-pill-text{flex:1;min-width:140px;color:var(--pg-ink);font-weight:500}
+
+/* ── Case Dossier Cards (Chat & Notebook) ── */
+.pg-card{
+  --pg-accent:var(--pg-violet);
+  position:relative;background:var(--pg-card);
+  border:1px solid var(--pg-edge);border-left:3px solid var(--pg-accent);
+  border-radius:9px;margin:8px 0 12px;
+  box-shadow:0 3px 12px #0000002e;
+  transition:border-color .16s,box-shadow .16s;
+}
+.pg-card:hover{border-color:var(--pg-edge-hi);border-left-color:var(--pg-accent)}
+.pg-card.pg-flash{box-shadow:0 0 0 2px var(--pg-amber),0 8px 24px #00000066}
+.pg-card summary{
+  display:flex;gap:8px;align-items:center;padding:10px 13px;
+  cursor:pointer;list-style:none;flex-wrap:nowrap;line-height:1.35;min-width:0;
+}
 .pg-card summary::-webkit-details-marker{display:none}
-.pg-card-type{font:400 15px/1.3 var(--pg-hand);color:var(--pg-violet)}
-.pg-card-name{flex:1;min-width:0;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.pg-card-tag{font-size:12px;color:var(--pg-pencil)}
-.pg-card summary::after{content:'›';color:var(--pg-pencil);transition:transform .15s}
+.pg-badge{
+  font:700 10px/1 var(--pg-mono);letter-spacing:.08em;text-transform:uppercase;
+  padding:4px 6px;border-radius:4px;border:1px solid var(--pg-edge-hi);background:#0d0f1788;flex-shrink:0;
+}
+.pg-card-name{font:650 15px/1.25 var(--pg-serif);color:#f5f6fb;min-width:0;max-width:46%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex-shrink:0}
+.pg-card-role{flex:1;min-width:0;font-size:12.5px;color:var(--pg-pencil);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pg-card-role::before{content:'· ';opacity:.55}
+.pg-dot-strip{display:inline-flex;gap:4px;align-items:center;flex-shrink:0}
+.pg-color-dot{width:8.5px;height:8.5px;border-radius:50%;border:1px solid #ffffff4d;display:inline-block}
+.pg-card-tag{margin-left:auto;font:500 10.5px/1.2 var(--pg-mono);color:var(--pg-pencil);white-space:nowrap;flex-shrink:0}
+.pg-card summary::after{content:'›';color:var(--pg-pencil);font-size:16px;margin-left:2px;flex-shrink:0;transition:transform .15s}
 .pg-card[open] summary::after{transform:rotate(90deg)}
-.pg-saved{font-size:12px;line-height:1.5;color:var(--pg-pencil);margin-top:6px}
-.pg-usage{font-size:11px;line-height:1.4;color:var(--pg-pencil);opacity:.7;margin-top:4px;font-variant-numeric:tabular-nums}
-.pg-cut{font-size:13px;line-height:1.5;margin-top:8px;padding:8px 10px;border-radius:6px;border:1px solid #ff9a7a66;background:#ff9a7a14;color:#ffc9b8;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.pg-card .pg-inner{padding:0 15px 15px;border-top:1px solid var(--pg-edge)}
+
+/* Dossier Inner Typography & Enriched Sections */
+.pg-form{padding:12px 0 4px;line-height:1.55;font-size:13.8px}
+.pg-form h4{
+  font:650 11.5px/1.3 var(--pg-mono);letter-spacing:.07em;text-transform:uppercase;
+  color:var(--pg-violet);margin:16px 0 7px;padding-bottom:3px;border-bottom:1px solid #ffffff0d;
+}
+.pg-form h4:first-child{margin-top:2px}
+.pg-field-row{display:grid;grid-template-columns:minmax(95px,155px) 1fr;gap:12px;padding:4px 0;border-bottom:1px solid #ffffff09}
+.pg-secret-row{background:#eab96512;border-left:2px solid var(--pg-amber);padding-left:8px;border-radius:3px}
+.pg-label{color:var(--pg-pencil);font-size:12.5px;font-weight:500}
+.pg-form ul{margin:5px 0;padding-left:18px}.pg-form p{margin:6px 0}
+@media (max-width:480px){.pg-field-row{grid-template-columns:1fr;gap:1px}.pg-label{font-size:11.5px}}
+
+/* Story Look Quote Card */
+.pg-look-card{
+  margin:8px 0 12px;padding:10px 12px;border-radius:8px;
+  background:#121520;border:1px solid var(--pg-edge);
+  display:flex;flex-direction:column;gap:5px;
+}
+.pg-look-card p{margin:0;color:#e6e9f5;font-size:13.6px;line-height:1.5}
+.pg-sig-chip{align-self:flex-start;font:500 11px/1.2 var(--pg-mono);color:var(--pg-amber);background:#f0b45a17;border:1px solid #f0b45a40;padding:3px 7px;border-radius:5px}
+.pg-mini-tag{font:700 9.5px/1 var(--pg-mono);letter-spacing:.08em;text-transform:uppercase;color:var(--pg-pencil);border:1px solid var(--pg-edge);padding:2px 5px;border-radius:4px;align-self:flex-start}
+
+/* Collapsible Picture Spec */
+.pg-app-spec{margin:8px 0;border:1px dashed var(--pg-edge-hi);border-radius:7px;background:#12152088}
+.pg-app-spec summary{padding:7px 11px;font-size:12.5px}
+.pg-spec-title{font:600 12px/1.3 var(--pg-mono);color:var(--pg-pencil)}
+.pg-spec-body{padding:4px 11px 10px;border-top:1px dashed var(--pg-edge)}
+
+/* Drive & Stakes Card */
+.pg-drive-card{
+  margin:12px 0;border-radius:9px;overflow:hidden;
+  border:1px solid #b993ff3d;background:linear-gradient(180deg,#1f1b2e,#161926);
+}
+.pg-drive-head{padding:7px 12px;font:700 10.5px/1 var(--pg-mono);letter-spacing:.09em;color:var(--pg-violet);background:#b993ff14;border-bottom:1px solid #b993ff26}
+.pg-drive-rows{padding:6px 12px 8px;display:flex;flex-direction:column;gap:5px}
+.pg-drive-row{display:grid;grid-template-columns:108px 1fr;gap:10px;align-items:baseline;padding:3px 0;border-bottom:1px solid #ffffff08}
+.pg-drive-row:last-child{border-bottom:0}
+.pg-drive-tag{font:700 9.5px/1.2 var(--pg-mono);letter-spacing:.06em;color:var(--pg-pencil)}
+.pg-dr-want .pg-drive-tag{color:var(--pg-violet)}
+.pg-dr-but .pg-drive-tag{color:var(--pg-amber)}
+.pg-dr-moves .pg-drive-tag{color:var(--pg-ally)}
+.pg-dr-line{background:#f26d6d12;margin:2px -6px 0;padding:5px 6px;border-radius:5px;border:1px solid #f26d6d38}
+.pg-dr-line .pg-drive-tag{color:var(--pg-clash)}
+@media (max-width:480px){.pg-drive-row{grid-template-columns:1fr;gap:2px}}
+
+/* ── Live Story Board View ── */
+.pg-board-scroll{flex:1;min-height:0;overflow-y:auto;padding:16px 16px 32px}
+.pg-board-wrap{display:flex;flex-direction:column;gap:14px}
+.pg-board-body{display:flex;flex-direction:column;gap:14px}
+.pg-board-main,.pg-board-side{display:flex;flex-direction:column;gap:14px;min-width:0}
+.pg-board-expand{display:inline-flex;align-items:center;gap:5px;border-color:#b993ff55!important;color:var(--pg-violet)!important}
+.pg-board-expand svg{flex-shrink:0}
+.pg-board-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.pg-board-title{font:650 21px/1.15 var(--pg-serif);margin:0;color:#f5f6fb}
+.pg-board-sub{margin:3px 0 0;font-size:13px;color:var(--pg-pencil);line-height:1.45;max-width:580px}
+.pg-board-tools{display:flex;gap:8px;align-items:center}
+.pg-seg{display:inline-flex;border:1px solid var(--pg-edge);border-radius:7px;overflow:hidden;background:#151824}
+.pg-seg button{border:0;background:none;color:var(--pg-pencil);padding:4px 10px;font:500 12px/1.3 var(--pg-sans);cursor:pointer}
+.pg-seg button[aria-pressed=true]{background:var(--pg-violet);color:var(--pg-violet-ink);font-weight:650}
+
+.pg-legend{display:flex;flex-wrap:wrap;gap:12px;align-items:center;font-size:12px;color:var(--pg-pencil);padding:6px 10px;border-radius:8px;background:#151824cc;border:1px solid var(--pg-edge)}
+.pg-legend-item{display:inline-flex;align-items:center;gap:5px}
+.pg-legend-mark{font:700 13px/1 var(--pg-mono);font-style:normal}
+.pg-legend-hint{margin-left:auto;font:500 11px/1.2 var(--pg-mono);opacity:.75}
+
+.pg-board-stage{
+  position:relative;border-radius:12px;border:1px solid var(--pg-edge-hi);
+  background:radial-gradient(circle at 50% 50%,#1b2032 0%,#0f121b 78%);
+  box-shadow:inset 0 1px 0 #ffffff0a,0 8px 24px #00000045;
+  overflow:hidden;
+}
+.pg-board-svg{display:block;width:100%;height:auto;max-height:470px;user-select:none;touch-action:none}
+.pg-node-pin{cursor:grab;transition:opacity .16s}
+.pg-node-pin:active{cursor:grabbing}
+.pg-node-pin[data-active=false],.pg-edge-group[data-active=false]{opacity:.22}
+.pg-edge-group{transition:opacity .16s}
+.pg-board-empty-hint{margin:0;padding:0 18px 16px;text-align:center;font-size:13px;color:var(--pg-pencil)}
+
+/* Node Inspector Strip */
+.pg-inspector{
+  padding:12px 14px;border-radius:10px;background:var(--pg-card);
+  border:1px solid var(--pg-edge-hi);display:flex;flex-direction:column;gap:8px;
+}
+.pg-insp-head{display:flex;align-items:center;gap:8px;flex-wrap:nowrap;min-width:0}
+.pg-insp-name{font:650 15.5px/1.2 var(--pg-serif);color:#fff;white-space:nowrap;flex-shrink:0}
+.pg-insp-role{flex:1;min-width:0;font-size:12.5px;color:var(--pg-pencil);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pg-insp-close{border:0;background:none;color:var(--pg-pencil);font-size:18px;line-height:1;cursor:pointer;padding:2px 6px;border-radius:5px;flex-shrink:0}
+.pg-insp-close:hover{color:#fff;background:#ffffff12}
+.pg-swatches{display:flex;flex-wrap:wrap;gap:6px}
+.pg-swatch-pill{display:inline-flex;align-items:center;gap:5px;font:500 11px/1.2 var(--pg-mono);color:var(--pg-pencil);background:#11141f;border:1px solid var(--pg-edge);padding:3px 7px;border-radius:99px}
+.pg-swatch-pill i{width:8px;height:8px;border-radius:50%;border:1px solid #ffffff44;display:inline-block}
+.pg-insp-want,.pg-insp-look{margin:0;font-size:13px;line-height:1.5;color:#dfe3f0}
+.pg-insp-look{color:var(--pg-pencil)}
+.pg-insp-edges{display:flex;flex-direction:column;gap:5px;padding-top:6px;border-top:1px solid var(--pg-edge)}
+.pg-insp-edge{display:flex;align-items:baseline;gap:7px;flex-wrap:wrap;font-size:12.8px}
+
+/* Ticking Threads in Motion */
+.pg-board-sec{margin-top:6px;display:flex;flex-direction:column;gap:9px}
+.pg-sec-label{font:700 11px/1.2 var(--pg-mono);letter-spacing:.09em;text-transform:uppercase;color:var(--pg-pencil);margin:0}
+.pg-board-muted{margin:0;font-size:13px;color:var(--pg-pencil);padding:10px 12px;border:1px dashed var(--pg-edge);border-radius:8px}
+.pg-tracks{display:flex;flex-direction:column;gap:9px}
+.pg-track-card{padding:11px 13px;border-radius:9px;background:var(--pg-card);border:1px solid var(--pg-edge);display:flex;flex-direction:column;gap:8px}
+.pg-track-head{display:flex;align-items:center;gap:8px}
+.pg-track-num{font:700 10.5px/1 var(--pg-mono);color:var(--pg-amber);background:#f0b45a1a;border:1px solid #f0b45a44;padding:3px 6px;border-radius:4px}
+.pg-track-title{font:650 14.5px/1.25 var(--pg-serif);color:#f4f5fa}
+.pg-track-steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px}
+.pg-track-step{padding:8px 10px;border-radius:7px;background:#121520;border:1px solid var(--pg-edge);border-left:2px solid #ffffff26;display:flex;flex-direction:column;gap:4px}
+.pg-track-step.pg-step-now{border-color:#f0b45a44;border-left:2px solid var(--pg-amber);background:#f0b45a0d}
+.pg-step-tag{font:700 9.5px/1 var(--pg-mono);letter-spacing:.07em;color:var(--pg-pencil)}
+.pg-step-now .pg-step-tag{color:var(--pg-amber)}
+.pg-step-text{font-size:12.6px;line-height:1.42;color:#e3e6f2}
+
+/* Visual Card Weight & Cast Meter */
+.pg-meter-card{padding:12px 14px;border-radius:10px;background:var(--pg-card);border:1px solid var(--pg-edge);display:flex;flex-direction:column;gap:10px}
+.pg-meter-bar-wrap{position:relative;padding-top:16px}
+.pg-meter-bar{height:10px;border-radius:99px;background:#0e1018;border:1px solid var(--pg-edge);overflow:hidden;display:flex;gap:1px}
+.pg-seg-always{background:linear-gradient(90deg,#f0b45a,#d99343);height:100%}
+.pg-seg-people{background:linear-gradient(90deg,#6cc5d8,#4b9eb5);height:100%}
+.pg-seg-lore{background:linear-gradient(90deg,#8b95cc,#6670a8);height:100%}
+.pg-meter-mark{position:absolute;top:0;transform:translateX(-50%);font:600 9.5px/1 var(--pg-mono);color:var(--pg-pencil);white-space:nowrap}
+.pg-meter-mark::after{content:'';display:block;width:1px;height:14px;background:#ffffff45;margin:2px auto 0}
+.pg-meter-stats{display:flex;flex-wrap:wrap;gap:12px;font-size:12px;color:var(--pg-pencil)}
+.pg-meter-stat{display:inline-flex;align-items:center;gap:5px}
+.pg-meter-stat i{width:8px;height:8px;border-radius:2px;display:inline-block}
+.pg-st-always i{background:#f0b45a}.pg-st-people i{background:#6cc5d8}.pg-st-lore i{background:#8b95cc}
+.pg-meter-stat strong{color:var(--pg-ink);font-family:var(--pg-mono);font-size:11.5px}
+.pg-roster-pills{display:flex;flex-wrap:wrap;gap:6px}
+.pg-roster-pill{font:500 11px/1.2 var(--pg-mono);color:var(--pg-pencil);background:#121520;border:1px solid var(--pg-edge);padding:4px 8px;border-radius:6px}
+.pg-meter-warn{font-size:12.5px;line-height:1.45;padding:8px 10px;border-radius:7px;border:1px solid #f26d6d55;background:#f26d6d14;color:#ffc9c9}
+
+/* ── Chat Notices, Status & Compose ── */
+.pg-saved{font:500 11.5px/1.45 var(--pg-mono);color:var(--pg-pencil);margin-top:6px}
+.pg-usage{font:400 11px/1.4 var(--pg-mono);color:var(--pg-pencil);opacity:.72;margin-top:3px;font-variant-numeric:tabular-nums}
+.pg-cut{font-size:13px;line-height:1.5;margin-top:8px;padding:8px 10px;border-radius:7px;border:1px solid #ff9a7a66;background:#ff9a7a14;color:#ffc9b8;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .pg-cut span{flex:1;min-width:180px}
-.pg-ooc{margin:10px 0;border:1px solid var(--pg-edge);border-left:3px solid var(--pg-violet);border-radius:8px;padding:8px 10px;background:#ffffff08}
+.pg-ooc{margin:10px 0;border:1px solid var(--pg-edge);border-left:3px solid var(--pg-violet);border-radius:8px;padding:8px 10px;background:#ffffff06}
 .pg-ooc-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:var(--pg-pencil);margin-bottom:6px}
 .pg-ooc .pg-pre{margin:0;white-space:pre-wrap}
-.pg-dry-chip{font-size:12px;color:var(--pg-pencil);border:1px dashed var(--pg-edge);border-radius:6px;padding:4px 8px;margin-bottom:6px;display:inline-block}
-.pg-remember{font-size:13px;line-height:1.5;margin-top:8px;padding:8px 10px;border-radius:6px;border:1px dashed #b583ff66;background:#b583ff10;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.pg-dry-chip{font:500 11.5px/1.3 var(--pg-mono);color:var(--pg-pencil);border:1px dashed var(--pg-edge-hi);border-radius:6px;padding:4px 8px;margin-bottom:6px;display:inline-block}
+.pg-remember{font-size:13px;line-height:1.5;margin-top:8px;padding:8px 10px;border-radius:7px;border:1px dashed #b993ff66;background:#b993ff10;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .pg-remember span{flex:1;min-width:180px}.pg-remember[data-done=true]{color:var(--pg-pencil);border-style:solid;border-color:var(--pg-edge);background:none}
-.pg-about{width:100%;font:inherit;font-size:14px;line-height:1.5;resize:vertical}.pg-count{display:block;text-align:right}
-.pg-unsaved{font-size:13px;line-height:1.5;white-space:pre-wrap;margin:4px 0 8px;color:var(--pg-pencil)}
+.pg-about{width:100%;font:inherit;font-size:13.5px;line-height:1.5;resize:vertical}.pg-count{display:block;text-align:right}
+.pg-unsaved{font-size:12.8px;line-height:1.5;white-space:pre-wrap;margin:8px 0;color:var(--pg-pencil)}
 .pg-unsaved[data-warn=true]{color:#ffc9b8}
-.pg-working{display:flex;align-items:center;gap:8px;color:var(--pg-pencil);font:400 16px/var(--pg-row) var(--pg-hand)}
-.pg-working svg{width:20px;height:20px;color:var(--pg-violet)}
-/* The bottom of the page, where you write. */
-.pg-compose{border-top:1px solid var(--pg-edge);padding:10px 18px max(14px,env(safe-area-inset-bottom));background:var(--pg-desk);line-height:1.4}.pg-app.pg-typing .pg-compose{padding-bottom:10px}
-.pg-chips{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;align-items:center}
-.pg-chips button{border:1px dashed #a99ccc55;background:none;color:var(--pg-ink);border-radius:6px;padding:2px 10px;font:inherit;font-size:13px;cursor:pointer}
-.pg-chips button:hover:not(:disabled){border-style:solid;border-color:var(--pg-violet)}
+.pg-working{display:flex;align-items:center;gap:8px;color:var(--pg-pencil);font:500 13.5px/1.5 var(--pg-sans)}
+.pg-working svg{width:18px;height:18px;color:var(--pg-amber)}
+
+.pg-compose{border-top:1px solid var(--pg-edge);padding:10px 16px max(14px,env(safe-area-inset-bottom));background:var(--pg-desk);line-height:1.4}
+.pg-app.pg-typing .pg-compose{padding-bottom:10px}
+.pg-chips{display:flex;gap:5px;flex-wrap:wrap;margin-bottom:8px;align-items:center}
+.pg-chips button{border:1px solid var(--pg-edge);background:#161925;color:var(--pg-ink);border-radius:6px;padding:3px 9px;font:500 12px/1.3 var(--pg-sans);cursor:pointer;transition:border-color .14s}
+.pg-chips button:hover:not(:disabled){border-color:var(--pg-violet)}
 .pg-mode{margin-left:auto;display:flex;border:1px solid var(--pg-edge);border-radius:7px;overflow:hidden;font-size:12px}
-.pg-app .pg-mode button{border:0;border-radius:0;padding:3px 10px;color:var(--pg-pencil)}
-.pg-app .pg-mode button[aria-pressed=true]{background:var(--pg-violet);color:var(--pg-violet-ink);font-weight:600}
+.pg-app .pg-mode button{border:0;border-radius:0;padding:3px 9px;color:var(--pg-pencil);background:transparent}
+.pg-app .pg-mode button[aria-pressed=true]{background:var(--pg-violet);color:var(--pg-violet-ink);font-weight:650}
 .pg-row{display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap}
-.pg-app textarea,.pg-app input[type=text],.pg-app select{width:100%;border:1px solid var(--pg-edge);border-radius:8px;background:var(--pg-paper);color:inherit;padding:10px 12px;font:inherit;line-height:1.45}
+.pg-app textarea,.pg-app input[type=text],.pg-app select{width:100%;border:1px solid var(--pg-edge);border-radius:8px;background:var(--pg-card);color:inherit;padding:9px 11px;font:inherit;line-height:1.45}
 .pg-app textarea:focus,.pg-app input[type=text]:focus,.pg-app select:focus{border-color:var(--pg-violet);outline:none}
-.pg-inputbar{display:flex;align-items:flex-end;gap:2px;border:1px solid var(--pg-edge);border-radius:14px;background:var(--pg-paper);padding:3px}
+.pg-inputbar{display:flex;align-items:flex-end;gap:3px;border:1px solid var(--pg-edge-hi);border-radius:13px;background:var(--pg-paper);padding:3px}
 .pg-inputbar:focus-within{border-color:var(--pg-violet)}
 .pg-app .pg-inputbar textarea{flex:1;min-width:0;resize:none;min-height:40px;max-height:180px;border:0;background:none;padding:9px 6px}
 .pg-app .pg-inputbar textarea:focus{border:0}
-.pg-app .pg-icon-btn{flex:none;width:40px;height:40px;padding:0;border:0;border-radius:11px;background:none;color:var(--pg-pencil);display:inline-flex;align-items:center;justify-content:center;cursor:pointer}
-.pg-app .pg-icon-btn svg{width:21px;height:21px}
+.pg-app .pg-icon-btn{flex:none;width:38px;height:38px;padding:0;border:0;border-radius:10px;background:none;color:var(--pg-pencil);display:inline-flex;align-items:center;justify-content:center;cursor:pointer}
+.pg-app .pg-icon-btn svg{width:20px;height:20px}
 .pg-app .pg-icon-btn:hover:not(:disabled){color:var(--pg-ink);background:#ffffff0d}
 .pg-app .pg-icon-btn.pg-send{background:var(--pg-violet);color:var(--pg-violet-ink)}
-.pg-app .pg-icon-btn.pg-send:disabled{opacity:.45;cursor:default}
+.pg-app .pg-icon-btn.pg-send:disabled{opacity:.42;cursor:default}
 .pg-app .pg-icon-btn.pg-stop{background:#ffffff14;color:var(--pg-ink)}
 .pg-app .pg-icon-btn[hidden]{display:none}
-.pg-chips button.pg-retry{border-style:solid;border-color:var(--pg-edge);color:var(--pg-pencil)}
-/* While a phone keyboard is up, the shortcuts and the fixing bar step aside so the chat and the box have room. */
+.pg-chips button.pg-retry{color:var(--pg-pencil);background:transparent}
 .pg-app.pg-typing .pg-chips,.pg-app.pg-typing .pg-fixbar{display:none}
+
 .pg-pending{display:flex;align-items:center;gap:10px;margin-bottom:8px;font-size:13px;color:var(--pg-pencil)}
-.pg-pending img{width:56px;height:56px;object-fit:cover;border-radius:6px;border:1px solid var(--pg-edge)}
-.pg-msg .pg-pic{display:block;max-width:min(240px,100%);max-height:240px;border-radius:6px;margin-bottom:6px;object-fit:contain}
+.pg-pending img{width:54px;height:54px;object-fit:cover;border-radius:6px;border:1px solid var(--pg-edge)}
+.pg-msg .pg-pic{display:block;max-width:min(240px,100%);max-height:240px;border-radius:7px;margin-bottom:6px;object-fit:contain}
 .pg-msg .pg-pic:only-child{margin-bottom:0}
 .pg-dropping .pg-compose{outline:2px dashed var(--pg-violet);outline-offset:-4px}
 .pg-card-pics{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .pg-card-pics button{padding:3px;border:2px solid transparent;border-radius:8px;background:none;color:inherit;font:inherit;cursor:pointer}
 .pg-card-pics button[aria-pressed=true]{border-color:var(--pg-violet)}
 .pg-card-pics button.pg-none{padding:6px 12px;border:1px solid var(--pg-edge)}.pg-card-pics button.pg-none[aria-pressed=true]{border:2px solid var(--pg-violet)}
-.pg-card-pics img{display:block;width:56px;height:56px;object-fit:cover;border-radius:5px}
-.pg-app button.pg-btn{border:1px solid var(--pg-edge);border-radius:8px;background:#ffffff0a;color:inherit;padding:9px 15px;font:inherit;line-height:1.4;cursor:pointer;white-space:nowrap}
+.pg-card-pics img{display:block;width:54px;height:54px;object-fit:cover;border-radius:5px}
+
+.pg-app button.pg-btn{border:1px solid var(--pg-edge-hi);border-radius:8px;background:#ffffff08;color:inherit;padding:8px 14px;font:500 13px/1.35 var(--pg-sans);cursor:pointer;white-space:nowrap;transition:border-color .14s,background .14s}
+.pg-app button.pg-btn:hover:not(:disabled){border-color:var(--pg-violet);background:#ffffff10}
+.pg-app button.pg-btn-sm{padding:4px 10px;font-size:12px;border-radius:6px}
 .pg-app button.pg-primary{background:var(--pg-violet);border-color:var(--pg-violet);color:var(--pg-violet-ink);font-weight:650}
+.pg-app button.pg-primary:hover:not(:disabled){background:#c5a6ff;border-color:#c5a6ff}
 .pg-app button:disabled{opacity:.45;cursor:default}
 .pg-app :focus-visible{outline:2px solid var(--pg-violet);outline-offset:2px}
 .pg-status{font-size:13px;line-height:1.5;color:var(--pg-pencil);min-height:20px;margin-top:6px;white-space:pre-wrap}
 .pg-status:empty{min-height:0;margin:0}
 .pg-status[data-error=true]{color:#ff9db1}
-.pg-scroll{flex:1;min-height:0;overflow-y:auto;padding:var(--pg-row) 18px calc(var(--pg-row) * 2) calc(var(--pg-m) + 14px);line-height:1.5}
-.pg-group{margin-bottom:28px}
-.pg-group h3{font:400 20px/1.2 var(--pg-hand);color:var(--pg-violet);margin:0 0 14px;transform:rotate(-1deg);transform-origin:left}
-.pg-card .pg-inner{padding:0 14px 14px;border-top:1px dashed var(--pg-edge)}
-.pg-form{padding:12px 0 2px;line-height:1.5}
-.pg-form h4{font:400 16px/1.3 var(--pg-hand);color:var(--pg-violet);margin:16px 0 6px}.pg-form h4:first-child{margin-top:2px}
-.pg-field-row{display:grid;grid-template-columns:minmax(90px,150px) 1fr;gap:12px;padding:3px 0;border-bottom:1px solid var(--pg-rule)}
-.pg-label{color:var(--pg-pencil);font-size:13px;padding-top:1px}
-.pg-form ul{margin:4px 0;padding-left:20px}.pg-form p{margin:6px 0}
-@media (max-width:480px){.pg-field-row{grid-template-columns:1fr;gap:0}.pg-label{font-size:12px}}
-.pg-card .pg-inner textarea{min-height:300px;margin-top:12px;font-size:14px;line-height:1.55}
+
+/* ── Notebook & Settings Scroll Views ── */
+.pg-scroll{flex:1;min-height:0;overflow-y:auto;padding:18px 18px 40px;line-height:1.5}
+.pg-group{margin-bottom:24px}
+.pg-group h3{font:700 11px/1.3 var(--pg-mono);letter-spacing:.09em;text-transform:uppercase;color:var(--pg-pencil);margin:0 0 10px;display:flex;align-items:center;gap:8px}
+.pg-group h3::after{content:'';flex:1;height:1px;background:var(--pg-edge)}
+.pg-card .pg-inner textarea{min-height:280px;margin-top:12px;font:13px/1.55 var(--pg-mono)}
 .pg-inner>.pg-row{margin-top:12px}.pg-card label{display:flex;gap:8px;align-items:center;font-size:13px;margin-right:auto}
-.pg-note{font-size:12px;line-height:1.5;color:var(--pg-pencil)}
-/* Make my card: the page you tear out at the end. */
-.pg-make{margin-top:34px;padding-top:22px;border-top:2px dashed #a99ccc55;position:relative}
-.pg-new{margin-left:auto}.pg-new~.pg-bring{margin-left:8px}.pg-new[data-armed=true]{color:#ffc9b8;border-color:#ff9a7a99}
-.pg-bring~.pg-full-btn,.pg-bring~.pg-layout{margin-left:8px}
-.pg-fixbar{padding:8px 18px;border-bottom:1px solid var(--pg-edge);background:var(--pg-desk);line-height:1.4}
-.pg-fix-line{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
-.pg-fix-title{font:400 17px/1.2 var(--pg-hand);color:var(--pg-violet);margin-right:auto}
-.pg-fix-read{display:flex;gap:7px;align-items:center;font-size:13px;cursor:pointer}
+.pg-note{font-size:12.5px;line-height:1.5;color:var(--pg-pencil)}
+
+.pg-make{margin-top:28px;padding-top:22px;border-top:1px solid var(--pg-edge-hi);position:relative}
+.pg-make h3{font:650 20px/1.2 var(--pg-serif);color:#f5f6fb;margin:0 0 6px}
+.pg-make-meter{margin:14px 0}
+.pg-new{margin-left:auto}.pg-new~.pg-bring{margin-left:6px}.pg-new[data-armed=true]{color:#ffc9b8;border-color:#ff9a7a99}
+.pg-bring~.pg-full-btn,.pg-bring~.pg-layout{margin-left:6px}
+
+.pg-fixbar{padding:8px 16px;border-bottom:1px solid var(--pg-edge);background:var(--pg-desk);line-height:1.4}
+.pg-fix-line{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.pg-fix-title{font:650 15px/1.2 var(--pg-serif);color:var(--pg-amber);margin-right:auto}
+.pg-fix-read{display:flex;gap:7px;align-items:center;font-size:12.5px;cursor:pointer}
 .pg-fix-read input{accent-color:var(--pg-violet)}
-.pg-app .pg-fixbar select{width:auto;max-width:240px;padding:4px 8px;font-size:13px}
+.pg-app .pg-fixbar select{width:auto;max-width:220px;padding:4px 8px;font-size:12.5px}
 .pg-fix-note{margin-top:4px}
-.pg-cards-title{font:400 24px/1.2 var(--pg-hand);color:var(--pg-violet);margin:0 0 6px;transform:rotate(-1deg);transform-origin:left}
+
+.pg-cards-title{font:650 22px/1.2 var(--pg-serif);color:#f5f6fb;margin:0 0 6px}
 .pg-card-list{display:flex;flex-direction:column;gap:6px;margin:14px 0 18px}
-.pg-card-pick{display:flex;flex-direction:column;align-items:flex-start;gap:2px;text-align:left;background:var(--pg-card);border:1px solid var(--pg-edge);border-left:3px solid var(--pg-margin);border-radius:4px;color:var(--pg-ink);padding:9px 12px;font:inherit;cursor:pointer;line-height:1.35}
+.pg-card-pick{display:flex;flex-direction:column;align-items:flex-start;gap:3px;text-align:left;background:var(--pg-card);border:1px solid var(--pg-edge);border-left:3px solid var(--pg-violet);border-radius:8px;color:var(--pg-ink);padding:10px 13px;font:inherit;cursor:pointer;line-height:1.35}
 .pg-card-pick:hover{border-color:var(--pg-violet)}
 .pg-confirm{display:flex;gap:8px;flex-wrap:wrap;padding:4px 0 8px 12px}
 .pg-pov-found{flex:1;min-width:200px;align-self:center}
-.pg-pick{border:1px dashed var(--pg-edge);border-radius:8px;padding:4px 14px 12px;margin:12px 0}
+.pg-pick{border:1px dashed var(--pg-edge-hi);border-radius:8px;padding:6px 14px 12px;margin:12px 0}
+
 .pg-cast{margin-top:14px;border-left:3px solid var(--pg-violet);padding:4px 0 4px 14px;line-height:1.45}
 .pg-cast-head{display:flex;align-items:center;gap:8px;margin-bottom:8px}
-.pg-cast-clock{margin-left:auto;color:var(--pg-pencil);font-variant-numeric:tabular-nums;font-size:13px}
+.pg-cast-clock{margin-left:auto;color:var(--pg-pencil);font-variant-numeric:tabular-nums;font-size:12.5px;font-family:var(--pg-mono)}
 .pg-pulse{width:9px;height:9px;border-radius:50%;background:var(--pg-violet);flex-shrink:0}
 .pg-cast-row{display:flex;gap:10px;padding:4px 0}
 .pg-cast-mark{width:16px;text-align:center;flex-shrink:0}
 .pg-cast-row>div{display:flex;flex-direction:column;min-width:0}
 .pg-cast-name{font-weight:600}
-.pg-cast-detail{font-size:13px;color:var(--pg-pencil);overflow-wrap:anywhere}
+.pg-cast-detail{font-size:12.5px;color:var(--pg-pencil);overflow-wrap:anywhere}
 .pg-ok .pg-cast-mark{color:#8fdca2}.pg-bad .pg-cast-mark,.pg-bad .pg-cast-detail{color:#ff9db1}.pg-now .pg-cast-mark{color:var(--pg-violet)}.pg-wait{opacity:.6}
-.pg-cast-warn{font-size:13px;color:#f0b866;margin:8px 0 0}
-.pg-make::before{content:'✂';position:absolute;top:-15px;left:-4px;font-size:18px;color:var(--pg-pencil);background:var(--pg-paper);padding:0 6px}
-.pg-make h3{font:400 24px/1.2 var(--pg-hand);color:var(--pg-violet);margin:0 0 6px;transform:rotate(-1deg);transform-origin:left}
+.pg-cast-warn{font-size:12.5px;color:#f0b866;margin:8px 0 0}
+
 .pg-field{display:flex;flex-direction:column;gap:6px;margin:14px 0}
-.pg-field>span{font-size:13px;font-weight:600}
-.pg-check{display:flex;gap:9px;align-items:flex-start;margin:14px 0;font-size:14px}
+.pg-field>span{font-size:12.5px;font-weight:600;color:#d9deec}
+.pg-check{display:flex;gap:9px;align-items:flex-start;margin:12px 0;font-size:13.5px}
 .pg-check input{margin-top:3px;accent-color:var(--pg-violet)}
-.pg-empty{color:var(--pg-pencil);padding:10px 0 20px;font:400 18px/1.4 var(--pg-hand)}
-.pg-app hr{border:0;border-top:1px dashed var(--pg-edge);margin:22px 0}
+.pg-empty{color:var(--pg-pencil);padding:18px;border:1px dashed var(--pg-edge);border-radius:9px;font-size:13.5px;text-align:center}
+.pg-app hr{border:0;border-top:1px solid var(--pg-edge);margin:22px 0}
 .pg-credit{margin-top:22px}
 .pg-app [hidden]{display:none!important}
-.pg-full-btn{margin-left:auto;display:flex;align-items:center;gap:6px;background:none;border:1px solid var(--pg-edge);border-radius:8px;color:var(--pg-pencil);padding:5px 10px;font:inherit;font-size:13px;line-height:1.3;cursor:pointer;flex-shrink:0}
+
+.pg-full-btn{display:flex;align-items:center;gap:6px;background:#161925;border:1px solid var(--pg-edge);border-radius:8px;color:var(--pg-pencil);padding:5px 10px;font:500 12.5px/1.3 var(--pg-sans);cursor:pointer;flex-shrink:0}
 .pg-full-btn:hover{color:var(--pg-ink);border-color:var(--pg-violet)}
-.pg-full-btn svg{width:16px;height:16px}
-/* Full screen: Paige over the whole window, with a comfortable reading width and a little bigger type. */
+.pg-full-btn svg{width:15px;height:15px}
+
+/* ── Full Screen & Split Studio Layout ── */
 .pg-panes{flex:1;min-height:0;display:flex;flex-direction:column}
-.pg-layout{display:flex;border:1px solid var(--pg-edge);border-radius:8px;overflow:hidden;font-size:13px;margin-left:auto;flex-shrink:0}
-.pg-layout button{background:none;border:0;color:var(--pg-pencil);padding:5px 10px;font:inherit;cursor:pointer;line-height:1.3}
-.pg-layout button[aria-pressed=true]{background:var(--pg-violet);color:var(--pg-violet-ink);font-weight:600}
-.pg-layout+.pg-full-btn{margin-left:8px}
-/* Side by side: chat (or settings) on the left, the notebook on the right. */
-.pg-app.pg-full.pg-split,.pg-app.pg-full.pg-wide{max-width:none;border:0}
-.pg-app.pg-split .pg-panes{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(320px,1fr)}
+.pg-layout{display:flex;border:1px solid var(--pg-edge);border-radius:8px;overflow:hidden;font-size:12.5px;flex-shrink:0;background:#161925}
+.pg-layout button{background:none;border:0;color:var(--pg-pencil);padding:5px 10px;font:500 12.5px/1.3 var(--pg-sans);cursor:pointer}
+.pg-layout button[aria-pressed=true]{background:var(--pg-violet);color:var(--pg-violet-ink);font-weight:650}
+.pg-layout+.pg-full-btn{margin-left:6px}
+
+.pg-app.pg-full.pg-split,.pg-app.pg-full.pg-board-max{max-width:none;border:0}
+.pg-app.pg-full.pg-wide{max-width:1120px}
+.pg-app.pg-split .pg-panes{display:grid;grid-template-columns:minmax(340px,.88fr) minmax(430px,1.18fr)}
 .pg-app.pg-split .pg-panes>.pg-view{min-height:0}
-.pg-app.pg-split #pg-sheet-view{border-left:1px solid var(--pg-edge)}
+.pg-app.pg-split #pg-sheet-view,.pg-app.pg-split #pg-board-view{border-left:1px solid var(--pg-edge)}
 .pg-app.pg-split .pg-panes>.pg-view:not([hidden]){grid-row:1}
-.pg-app.pg-full{width:100%;max-width:900px;font-size:16px;--pg-row:28px;--pg-m:56px;border-left:1px solid var(--pg-edge);border-right:1px solid var(--pg-edge)}
-.pg-app.pg-full .pg-top{padding-top:18px}
-.pg-app.pg-full .pg-title{font-size:40px}
-.pg-app.pg-typing .pg-top{display:none}.pg-app.pg-typing .pg-tabs{padding-top:6px}
+.pg-app.pg-board-max .pg-board-scroll{padding:20px 28px 38px}
+.pg-app.pg-board-max .pg-board-svg{max-height:600px}
+@media (min-width:960px){
+  .pg-app.pg-board-max .pg-board-body{display:grid;grid-template-columns:minmax(0,1.58fr) minmax(320px,1fr);gap:22px;align-items:start}
+  .pg-app.pg-board-max .pg-board-side>.pg-board-sec:first-child{margin-top:0}
+}
+.pg-app.pg-full{width:100%;max-width:980px;font-size:15px;border-left:1px solid var(--pg-edge);border-right:1px solid var(--pg-edge)}
+.pg-app.pg-full .pg-top{padding-top:15px}
+.pg-app.pg-full .pg-title{font-size:25px}
+.pg-app.pg-typing .pg-top{display:none}.pg-app.pg-typing .pg-tabs{padding-top:4px}
+
 @media (max-width:759px){.pg-full-btn:not(.pg-bring):not(.pg-new){display:none}}
-@media (max-width:480px){.pg-bring,.pg-new{padding:5px 8px}.pg-fixbar{padding:8px 12px}}
-@media (max-width:480px){.pg-app{--pg-m:26px}.pg-top{padding:12px 14px 2px}.pg-sub{display:none}.pg-log{padding-right:14px;padding-left:calc(var(--pg-m) + 10px)}.pg-scroll{padding-right:14px;padding-left:calc(var(--pg-m) + 10px)}.pg-compose{padding:8px 12px max(12px,env(safe-area-inset-bottom))}.pg-tabs{padding:6px 10px 0}.pg-mode{margin-left:0}}
-@media (prefers-reduced-motion:no-preference){.pg-pulse{animation:pg-pulse 1.2s ease-in-out infinite}@keyframes pg-pulse{50%{opacity:.25;transform:scale(.7)}}.pg-now .pg-cast-mark{display:inline-block;animation:pg-scribble 1.1s ease-in-out infinite}.pg-card.pg-new{animation:pg-pin .6s ease-out}@keyframes pg-pin{from{transform:translateY(-8px) rotate(-1deg);opacity:.3}to{transform:none;opacity:1}}.pg-working svg{animation:pg-scribble 1.1s ease-in-out infinite}@keyframes pg-scribble{0%,100%{transform:translate(0,0) rotate(0)}25%{transform:translate(3px,-1px) rotate(6deg)}50%{transform:translate(6px,1px) rotate(-3deg)}75%{transform:translate(3px,0) rotate(4deg)}}}
+@media (max-width:480px){
+  .pg-bring,.pg-new{padding:5px 8px}.pg-fixbar{padding:8px 12px}
+  .pg-top{padding:10px 12px 4px}.pg-sub{display:none}
+  .pg-log{padding:14px 12px 18px}.pg-scroll,.pg-board-scroll{padding:14px 12px 28px}
+  .pg-compose{padding:8px 12px max(12px,env(safe-area-inset-bottom))}
+  .pg-tabs{padding:4px 8px 0}.pg-tabs button{padding:6px 10px;font-size:12.5px}
+  .pg-mode{margin-left:0}
+}
+@media (prefers-reduced-motion:no-preference){
+  .pg-pulse{animation:pg-pulse 1.2s ease-in-out infinite}
+  @keyframes pg-pulse{50%{opacity:.25;transform:scale(.7)}}
+  .pg-now .pg-cast-mark{display:inline-block;animation:pg-scribble 1.1s ease-in-out infinite}
+  .pg-card.pg-new{animation:pg-pin .45s ease-out}
+  @keyframes pg-pin{from{transform:translateY(-6px);opacity:.35}to{transform:none;opacity:1}}
+  .pg-working svg{animation:pg-scribble 1.1s ease-in-out infinite}
+  @keyframes pg-scribble{0%,100%{transform:translate(0,0) rotate(0)}25%{transform:translate(2px,-1px) rotate(5deg)}50%{transform:translate(5px,1px) rotate(-3deg)}75%{transform:translate(2px,0) rotate(3deg)}}
+}
 `;
 var TYPE_ORDER = [...BLOCK_TYPES];
 var COMMANDS = [["Skip", "skip", "Leave this part empty and move on"], ["You decide", "you decide", "Paige fills it in from what you have so far"], ["Back", "back", "Reopen the last part"], ["What’s done", "sheet", "Paige lists everything finished so far"], ["Next", "next", "Finish this piece and pick the next one"], ["Done", "done", "Wrap up with what you have"]];
@@ -916,15 +2480,32 @@ function setup(ctx, options = {}) {
     id: "paige",
     title: "Paige",
     shortName: "Paige",
-    description: "Build characters, a scenario and lore with Paige, then make the card",
-    keywords: ["character", "card", "lorebook", "scenario", "creator", "persona", "writing"],
-    iconSvg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 3h10a1.5 1.5 0 0 1 1.5 1.5v15a1.5 1.5 0 0 1-1.5 1.5h-10z"/><path d="M4 6.5h4M4 10.5h4M4 14.5h4M4 18.5h4"/><path d="M10.5 8l1.2-1.6 1.3 1.2 1.3-1.2 1.2 1.6v1.6h-5z"/><path d="M10.5 13.5h5M10.5 16.5h3.5"/></svg>'
+    description: "Build characters, a scenario and lore with Paige, map how they fit on the Board, then make the card",
+    keywords: ["character", "card", "lorebook", "scenario", "creator", "persona", "writing", "board"],
+    iconSvg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><circle cx="5" cy="6" r="2"/><circle cx="19" cy="6" r="2"/><circle cx="5" cy="18" r="2"/><circle cx="19" cy="18" r="2"/><path d="M6.7 7.3 9.7 10M17.3 7.3 14.3 10M6.7 16.7 9.7 14M17.3 16.7 14.3 14"/></svg>'
   });
   const removeStyle = ctx.dom.addStyle(STYLES);
   const app = el("div", undefined, "pg-app");
   tab.root.append(app);
   let modal = null;
   let full = false;
+  let boardCtrl = null;
+  let layout = (() => {
+    try {
+      const v = localStorage.getItem("paige.layout");
+      return v === "wide" || v === "board" ? v : "split";
+    } catch {
+      return "split";
+    }
+  })();
+  let current = "chat";
+  let rightPane = (() => {
+    try {
+      return localStorage.getItem("paige.right") === "sheet" ? "sheet" : "board";
+    } catch {
+      return "board";
+    }
+  })();
   const canFull = typeof ctx.ui.showModal === "function";
   const fullPref = () => {
     try {
@@ -936,7 +2517,7 @@ function setup(ctx, options = {}) {
   function setFull(on, remember = true) {
     if (closed || on === full || on && !canFull)
       return;
-    const places = [...app.querySelectorAll(".pg-log, .pg-scroll")].map((node) => [node, node.scrollTop]);
+    const places = [...app.querySelectorAll(".pg-log, .pg-scroll, .pg-board-scroll")].map((node) => [node, node.scrollTop]);
     if (on) {
       try {
         modal = ctx.ui.showModal({ title: "Paige", width: 4000, maxHeight: 4000, persistent: true });
@@ -947,7 +2528,7 @@ function setup(ctx, options = {}) {
       const body = modal.root.parentElement, box = body?.parentElement;
       if (box && body) {
         box.style.height = box.style.maxHeight;
-        box.style.background = "#100e15";
+        box.style.background = "#0a0c12";
         box.firstElementChild?.style.setProperty("display", "none");
         Object.assign(body.style, { padding: "0", overflow: "hidden", display: "flex", flexDirection: "column", minHeight: "0" });
       }
@@ -984,10 +2565,19 @@ function setup(ctx, options = {}) {
     fitSoon();
   }
   const onKey = (e) => {
-    if (full && e.key === "Escape" && !e.defaultPrevented) {
-      e.preventDefault();
+    if (!full || e.key !== "Escape" || e.defaultPrevented)
+      return;
+    e.preventDefault();
+    if (layout === "board") {
+      layout = "split";
+      current = "chat";
+      rightPane = "board";
+      try {
+        localStorage.setItem("paige.layout", "split");
+      } catch {}
+      applyLayout();
+    } else
       setFull(false);
-    }
   };
   document.addEventListener("keydown", onKey);
   const offActivate = typeof tab.onActivate === "function" ? tab.onActivate(() => {
@@ -995,39 +2585,43 @@ function setup(ctx, options = {}) {
       setFull(true, false);
   }) : () => {};
   const top = el("div", undefined, "pg-top");
+  const brand = el("div", undefined, "pg-brand");
+  const mark = el("span", undefined, "pg-mark");
+  mark.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><circle cx="5" cy="6" r="1.8"/><circle cx="19" cy="6" r="1.8"/><circle cx="19" cy="18" r="1.8"/><path d="M6.6 7.2 9.6 10M17.4 7.2 14.4 10M17.4 16.8 14.4 14"/></svg>';
   const title = el("h1", "Paige", "pg-title");
-  title.insertAdjacentHTML("afterbegin", '<svg class="pg-crown" viewBox="0 0 22 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 13 3.5 3l5 5 3-6 3 6 5-5L21 13z"/></svg>');
-  const heading = el("div");
-  heading.append(title);
-  const sub = el("p", "Your notebook for characters, scenarios and lore. When it’s full, it becomes a card.", "pg-sub");
+  brand.append(mark, title);
+  const sub = el("p", "Cast board, character dossiers, and lore — built live into a card.", "pg-sub");
   const fullButton = el("button", undefined, "pg-full-btn");
   fullButton.type = "button";
   const fullLabel = el("span");
   const setFullLook = (on) => {
     fullButton.innerHTML = on ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></svg>' : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>';
-    fullLabel.textContent = on ? "Back to the side panel" : "Full screen";
+    fullLabel.textContent = on ? "Back to side panel" : "Full screen";
     fullButton.append(fullLabel);
     fullButton.title = on ? "Put Paige back in the side panel (Esc)" : "Open Paige over the whole window";
   };
   setFullLook(false);
   fullButton.addEventListener("click", () => setFull(!full));
-  let layout = (() => {
-    try {
-      return localStorage.getItem("paige.layout") === "wide" ? "wide" : "split";
-    } catch {
-      return "split";
-    }
-  })();
-  let current = "chat";
+  const LAYOUT_OPTIONS = [
+    ["split", "Side by side", "Chat on the left, Story Board or Notebook on the right"],
+    ["board", "Full board", "Expand the Story Board across the whole window"],
+    ["wide", "Wide chat", "One wide column across the window"]
+  ];
   const layoutSwitch = el("div", undefined, "pg-layout");
   layoutSwitch.setAttribute("role", "group");
   layoutSwitch.setAttribute("aria-label", "Full screen layout");
-  const layoutButtons = ["split", "wide"].map((kind) => {
-    const b = el("button", kind === "split" ? "Side by side" : "One wide chat");
+  const layoutButtons = LAYOUT_OPTIONS.map(([kind, label, hint]) => {
+    const b = el("button", label);
     b.type = "button";
-    b.title = kind === "split" ? "Chat on the left, notebook on the right" : "The chat fills the whole window";
+    b.title = hint;
     b.addEventListener("click", () => {
       layout = kind;
+      if (kind === "board")
+        current = "board";
+      else if (kind === "split" && current === "board") {
+        current = "chat";
+        rightPane = "board";
+      }
       try {
         localStorage.setItem("paige.layout", kind);
       } catch {}
@@ -1038,10 +2632,15 @@ function setup(ctx, options = {}) {
   });
   function applyLayout() {
     const split = full && layout === "split";
+    const boardMax = full && layout === "board";
     app.classList.toggle("pg-split", split);
+    app.classList.toggle("pg-board-max", boardMax);
     app.classList.toggle("pg-wide", full && layout === "wide");
-    layoutButtons.forEach((b, i) => b.setAttribute("aria-pressed", String(["split", "wide"][i] === layout)));
+    if (boardMax)
+      current = "board";
+    layoutButtons.forEach((b, i) => b.setAttribute("aria-pressed", String(LAYOUT_OPTIONS[i][0] === layout)));
     layoutSwitch.hidden = !full;
+    boardCtrl?.render(session?.blocks ?? []);
     show(current);
   }
   layoutSwitch.hidden = true;
@@ -1055,43 +2654,145 @@ function setup(ctx, options = {}) {
   startOver.title = "Clear the chat and notebook for a new card. Cards you already made stay in Lumiverse.";
   startOver.insertAdjacentHTML("afterbegin", '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.4-5.7"/><path d="M4 4v4h4"/></svg>');
   startOver.append(startOverLabel);
-  top.append(heading, sub, startOver, bringButton, layoutSwitch, fullButton);
+  top.append(brand, sub, startOver, bringButton, layoutSwitch, fullButton);
   const tabs = el("div", undefined, "pg-tabs");
   tabs.setAttribute("role", "tablist");
-  const views = { chat: el("section", undefined, "pg-view"), sheet: el("section", undefined, "pg-view"), settings: el("section", undefined, "pg-view") };
+  const views = {
+    chat: el("section", undefined, "pg-view"),
+    board: el("section", undefined, "pg-view pg-board-surface"),
+    sheet: el("section", undefined, "pg-view"),
+    settings: el("section", undefined, "pg-view")
+  };
+  views.board.id = "pg-board-view";
   views.sheet.id = "pg-sheet-view";
   const tabButtons = {};
   function show(name) {
-    current = name;
     cardsView.hidden = true;
     tabs.hidden = false;
     const split = app.classList.contains("pg-split");
-    const left = split && name === "sheet" ? "chat" : name;
-    for (const [key, view] of Object.entries(views)) {
-      view.hidden = key !== left && !(split && key === "sheet");
-      tabButtons[key].setAttribute("aria-selected", String(key === left));
+    if (split && (name === "board" || name === "sheet")) {
+      rightPane = name;
+      try {
+        localStorage.setItem("paige.right", rightPane);
+      } catch {}
+      if (current !== "settings")
+        current = "chat";
+    } else {
+      current = name;
+      if (name === "board" || name === "sheet") {
+        rightPane = name;
+        try {
+          localStorage.setItem("paige.right", rightPane);
+        } catch {}
+      }
     }
-    tabButtons.sheet.hidden = split;
+    const left = split ? current === "settings" ? "settings" : "chat" : current;
+    for (const [key, view] of Object.entries(views)) {
+      const visible = split ? key === left || key === rightPane : key === current;
+      view.hidden = !visible;
+      tabButtons[key].setAttribute("aria-selected", String(split ? key === left : key === current));
+      if (split && key === rightPane)
+        tabButtons[key].dataset.splitRight = "true";
+      else
+        delete tabButtons[key].dataset.splitRight;
+    }
     try {
-      localStorage.setItem("paige.tab", name);
+      localStorage.setItem("paige.tab", current);
     } catch {}
-    if (left === "chat" && !keepReading)
+    if ((left === "chat" || current === "chat") && !keepReading)
       log.scrollTop = log.scrollHeight;
     fitSoon();
   }
-  for (const [key, label] of [["chat", "Chat"], ["sheet", "Notebook"], ["settings", "Settings"]]) {
+  for (const [key, label] of [["chat", "Chat"], ["board", "Board"], ["sheet", "Notebook"], ["settings", "Settings"]]) {
     const b = el("button", label);
     b.type = "button";
     b.setAttribute("role", "tab");
-    b.addEventListener("click", () => show(key));
+    b.addEventListener("click", () => {
+      if (full && layout === "board" && key !== "board") {
+        layout = "split";
+        try {
+          localStorage.setItem("paige.layout", "split");
+        } catch {}
+        if (key === "sheet") {
+          current = "chat";
+          rightPane = "sheet";
+        } else
+          current = key;
+        applyLayout();
+        return;
+      }
+      show(key);
+    });
     tabButtons[key] = b;
     tabs.append(b);
   }
+  openBoardFromChat = () => show("board");
   const cardsView = el("section", undefined, "pg-view pg-cards");
   cardsView.hidden = true;
   const panes = el("div", undefined, "pg-panes");
-  panes.append(views.chat, views.settings, views.sheet, cardsView);
+  panes.append(views.chat, views.settings, views.board, views.sheet, cardsView);
   app.append(top, tabs, panes);
+  const boardScroll = el("div", undefined, "pg-board-scroll");
+  function openBlockOnSheet(blockId) {
+    if (full && layout === "board") {
+      layout = "split";
+      current = "chat";
+      rightPane = "sheet";
+      try {
+        localStorage.setItem("paige.layout", "split");
+      } catch {}
+      applyLayout();
+    } else {
+      show("sheet");
+    }
+    requestAnimationFrame(() => {
+      const target = pieces.querySelector(`details[data-id="${CSS.escape(blockId)}"]`);
+      if (!target)
+        return;
+      target.open = true;
+      target.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      target.classList.add("pg-flash");
+      setTimeout(() => target.classList.remove("pg-flash"), 1500);
+    });
+  }
+  function toggleFullBoard() {
+    if (!full) {
+      if (canFull) {
+        layout = "board";
+        current = "board";
+        try {
+          localStorage.setItem("paige.layout", "board");
+        } catch {}
+        setFull(true);
+      } else {
+        show("board");
+      }
+      return;
+    }
+    if (layout !== "board") {
+      layout = "board";
+      current = "board";
+      try {
+        localStorage.setItem("paige.layout", "board");
+      } catch {}
+      applyLayout();
+    } else {
+      layout = "split";
+      current = "chat";
+      rightPane = "board";
+      try {
+        localStorage.setItem("paige.layout", "split");
+      } catch {}
+      applyLayout();
+    }
+  }
+  boardCtrl = createBoardView({
+    onOpenBlock: openBlockOnSheet,
+    isExpanded: () => full && layout === "board",
+    onToggleExpand: canFull ? toggleFullBoard : undefined
+  });
+  boardScroll.append(boardCtrl.root);
+  views.board.append(boardScroll);
   const log = el("div", undefined, "pg-log pg-page");
   log.setAttribute("aria-live", "polite");
   for (const kind of ["wheel", "touchmove"])
@@ -1171,7 +2872,7 @@ function setup(ctx, options = {}) {
     const img = el("img");
     img.src = pendingPicture.url;
     img.alt = "Picture to send";
-    const drop = el("button", "Remove", "pg-btn");
+    const drop = el("button", "Remove", "pg-btn pg-btn-sm");
     drop.type = "button";
     drop.addEventListener("click", () => {
       pendingPicture = null;
@@ -1241,7 +2942,7 @@ function setup(ctx, options = {}) {
     reachPick.append(o);
   }
   const readNote = el("div", "", "pg-note pg-fix-note");
-  const seeButton = el("button", "What the model sees", "pg-btn");
+  const seeButton = el("button", "What the model sees", "pg-btn pg-btn-sm");
   seeButton.type = "button";
   seeButton.hidden = true;
   seeButton.title = "Send Paige the full prompt your main model gets for this chat: the preset, the card, the lorebook and extensions. Sent once, with your next message.";
@@ -1300,12 +3001,12 @@ function setup(ctx, options = {}) {
     const above = visibleTop - app.getBoundingClientRect().top;
     if (outer && above > 1)
       outer.scrollTop -= above;
-    const top = Math.max(app.getBoundingClientRect().top, visibleTop);
+    const topPos = Math.max(app.getBoundingClientRect().top, visibleTop);
     app.style.minHeight = "0";
-    app.style.height = `${Math.max(260, Math.round(visibleBottom - top))}px`;
+    app.style.height = `${Math.max(260, Math.round(visibleBottom - topPos))}px`;
     const over = app.getBoundingClientRect().bottom - visibleBottom;
     if (over > 1)
-      app.style.height = `${Math.max(260, Math.round(visibleBottom - top - over))}px`;
+      app.style.height = `${Math.max(260, Math.round(visibleBottom - topPos - over))}px`;
     const spare = outer ? outer.scrollHeight - outer.clientHeight : 0;
     if (spare > 1)
       app.style.height = `${Math.max(260, app.getBoundingClientRect().height - spare)}px`;
@@ -1343,7 +3044,8 @@ function setup(ctx, options = {}) {
   const pieces = el("div");
   const make = el("section", undefined, "pg-make");
   const makeTitle = el("h3", "Make my card");
-  const makeHint = el("p", "Tears this notebook out into a card. The main character goes in the description, the scenario in the scenario field, and everyone and everything else in the card’s lorebook. Kept first messages become the greetings.", "pg-note");
+  const makeHint = el("p", "Builds your card from these dossiers: the main character goes in the description, the scenario in the scenario field, and everyone and everything else in the card’s lorebook. Kept first messages become the greetings.", "pg-note");
+  const makeMeterSlot = el("div", undefined, "pg-make-meter");
   const cardName = el("input");
   cardName.type = "text";
   cardName.maxLength = 120;
@@ -1404,7 +3106,7 @@ function setup(ctx, options = {}) {
   cardPics.setAttribute("aria-label", "Card picture");
   const cardPicField = el("div", undefined, "pg-field");
   cardPicField.append(el("span", "Card picture"), cardPics, el("small", "Use a picture you sent as the card’s picture. Left as it is unless you pick one.", "pg-note"));
-  make.append(makeTitle, makeHint, copyRow, nameField, cardPicField, looksRow, lookAgainRow, unsaved, makeRow, pick, makeStatus, cast);
+  make.append(makeTitle, makeHint, makeMeterSlot, copyRow, nameField, cardPicField, looksRow, lookAgainRow, unsaved, makeRow, pick, makeStatus, cast);
   function renderCardPics() {
     const pics = (session?.turns ?? []).flatMap((t) => t.picture && !t.picture.id.startsWith("local-") ? [t.picture.id] : []);
     if (cardPicture && !pics.includes(cardPicture))
@@ -1571,8 +3273,8 @@ function setup(ctx, options = {}) {
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 60000);
-    const pieces = backup.session.blocks.filter((b) => b.type !== "First message").length;
-    backupNotify(`Saved “${name}”: ${backup.session.turns.length} messages and ${pieces} ${pieces === 1 ? "piece" : "pieces"}. It goes wherever your downloads go.`);
+    const count = backup.session.blocks.filter((b) => b.type !== "First message").length;
+    backupNotify(`Saved “${name}”: ${backup.session.turns.length} messages and ${count} ${count === 1 ? "piece" : "pieces"}. It goes wherever your downloads go.`);
   }));
   loadBackup.addEventListener("click", () => {
     if (!busy)
@@ -1593,8 +3295,8 @@ function setup(ctx, options = {}) {
       if (backup?.kind !== "paige-backup" || !backup.session)
         throw new Error("That file isn’t a Paige backup.");
       pickedBackup = backup;
-      const pieces = (backup.session.blocks ?? []).filter((b) => b.type !== "First message").length;
-      backupNotify(`“${file.name}” has ${backup.session.turns?.length ?? 0} messages and ${pieces} ${pieces === 1 ? "piece" : "pieces"}. Loading it replaces what’s open now. What’s open now is kept in Paige’s storage.`);
+      const count = (backup.session.blocks ?? []).filter((b) => b.type !== "First message").length;
+      backupNotify(`“${file.name}” has ${backup.session.turns?.length ?? 0} messages and ${count} ${count === 1 ? "piece" : "pieces"}. Loading it replaces what’s open now. What’s open now is kept in Paige’s storage.`);
       confirmRow.hidden = false;
     } catch (e) {
       pickedBackup = null;
@@ -1906,13 +3608,13 @@ function setup(ctx, options = {}) {
       head.append(el("strong", running ? `LumiCast is working: ${s?.done ?? 0} of ${s?.total ?? names.length} done` : `LumiCast finished ${s.done} of ${s.total}`), el("span", minutes((s?.updatedAt && !running ? s.updatedAt : Date.now()) - (s?.startedAt ?? began)), "pg-cast-clock"));
       cast.append(head);
       for (const name of names) {
-        const f = done.get(name.toLowerCase()), current = running && s?.current?.toLowerCase() === name.toLowerCase();
-        const row = el("div", undefined, `pg-cast-row ${f ? f.ok ? "pg-ok" : "pg-bad" : current ? "pg-now" : "pg-wait"}`);
-        row.append(el("span", f ? f.ok ? "✓" : "✗" : current ? "✎" : "○", "pg-cast-mark"));
+        const f = done.get(name.toLowerCase()), isCurrent = running && s?.current?.toLowerCase() === name.toLowerCase();
+        const row = el("div", undefined, `pg-cast-row ${f ? f.ok ? "pg-ok" : "pg-bad" : isCurrent ? "pg-now" : "pg-wait"}`);
+        row.append(el("span", f ? f.ok ? "✓" : "✗" : isCurrent ? "✎" : "○", "pg-cast-mark"));
         const text = el("div");
         text.append(el("span", name, "pg-cast-name"));
         const clash = f?.ok && /^saved as /.test(f.message);
-        const detail = f ? f.ok ? clash ? f.message : "in Lumi Studio" : f.message : current ? s?.stage || "working…" : "waiting";
+        const detail = f ? f.ok ? clash ? f.message : "in Lumi Studio" : f.message : isCurrent ? s?.stage || "working…" : "waiting";
         text.append(el("span", detail, "pg-cast-detail"));
         row.append(text);
         cast.append(row);
@@ -1975,11 +3677,10 @@ function setup(ctx, options = {}) {
           node.append(el("div", turn.dryRun.tokens ? `What the model sees: “${turn.dryRun.chatName}”, about ${turn.dryRun.tokens.toLocaleString()} tokens` : "What the model sees: building it…", "pg-dry-chip"));
         if (turn.content)
           node.append(document.createTextNode(turn.content));
-        node.style.setProperty("--pg-tilt", [".6deg", "-.5deg", ".3deg"][index % 3]);
       } else {
         message(node, turn.content);
         if (turn.saved?.length)
-          node.append(el("div", turn.saved.join(", ") + (session.card && turn.at > session.card.savedAt ? ". It’s in your notebook, not on the card yet." : ". It’s in your notebook."), "pg-saved"));
+          node.append(el("div", turn.saved.join(", ") + (session.card && turn.at > session.card.savedAt ? ". Saved to notebook — not on the card yet." : ". Saved to notebook."), "pg-saved"));
         if (turn.usage)
           node.append(el("div", usageLine(turn.usage), "pg-usage"));
         if (turn.cut)
@@ -2007,21 +3708,21 @@ function setup(ctx, options = {}) {
     button.title = "Delete this message. Paige won’t see it anymore; your notebook keeps its pieces.";
     button.setAttribute("aria-label", "Delete this message");
     button.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
-    let armed = null;
+    let armedDel = null;
     button.addEventListener("click", () => {
-      if (!armed) {
+      if (!armedDel) {
         button.dataset.armed = "true";
         button.textContent = "Delete?";
-        armed = setTimeout(() => {
-          armed = null;
+        armedDel = setTimeout(() => {
+          armedDel = null;
           delete button.dataset.armed;
           button.replaceChildren();
           button.insertAdjacentHTML("afterbegin", '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>');
         }, 4000);
         return;
       }
-      clearTimeout(armed);
-      armed = null;
+      clearTimeout(armedDel);
+      armedDel = null;
       act(() => rpc.request("deleteTurn", { at: turn.at, role: turn.role }).then((s) => {
         session = s;
       }));
@@ -2052,7 +3753,7 @@ function setup(ctx, options = {}) {
     const lost = cut.lost ? ` “${cut.lost}” never made it into your notebook.` : "";
     note.append(el("span", cut.why === "stopped" ? `You stopped this reply, so it isn’t finished.${lost}` : `Paige got cut off here before she finished${cut.why === "length" ? " (the reply hit the length limit)" : ""}.${lost} Don’t save the card yet.`));
     if (latest) {
-      const finish = el("button", "Ask her to finish", "pg-btn");
+      const finish = el("button", "Ask her to finish", "pg-btn pg-btn-sm");
       finish.type = "button";
       finish.addEventListener("click", () => void sendText("You got cut off. Pick up where you stopped and finish the rest, writing out any piece that didn’t make it in full."));
       note.append(finish);
@@ -2067,9 +3768,9 @@ function setup(ctx, options = {}) {
       return note;
     }
     note.append(el("span", `Remember this for next time? “${line.text}”`));
-    const add = el("button", "Add", "pg-btn pg-primary");
+    const add = el("button", "Add", "pg-btn pg-btn-sm pg-primary");
     add.type = "button";
-    const no = el("button", "No thanks", "pg-btn");
+    const no = el("button", "No thanks", "pg-btn pg-btn-sm");
     no.type = "button";
     const choose = (yes) => void act(async () => {
       const r = await rpc.request("remember", { at, index, add: yes });
@@ -2084,18 +3785,30 @@ function setup(ctx, options = {}) {
     note.append(add, no);
     return note;
   }
-  function piece(block) {
+  function piece(block, narratorCard) {
+    const meta = TYPE_BADGE[block.type];
     const box = el("details", undefined, "pg-card");
+    box.style.setProperty("--pg-accent", meta.color);
     const head = el("summary");
-    head.append(el("span", block.name || block.type, "pg-card-name"));
-    if (block.edited)
-      head.append(el("span", "edited by you", "pg-card-tag"));
+    const badge = el("span", meta.code, "pg-badge");
+    badge.style.color = meta.color;
+    badge.style.borderColor = `${meta.color}4d`;
+    head.append(badge, el("span", block.name || block.type, "pg-card-name"));
+    const sub = roleSub(block.type, block.body);
+    if (sub)
+      head.append(el("span", trimWords(sub, 44), "pg-card-role"));
+    const dots = makeSwatchesDots(block.body);
+    if (dots)
+      head.append(dots);
+    const whereTag = block.edited ? "edited by you" : block.type === "Notes" ? "working note" : paired(block, narratorCard) ? "short + long pair" : block.type === "Main character" || block.type === "Narrator" ? "card description" : block.type === "Scenario" ? "scenario field" : "";
+    if (whereTag)
+      head.append(el("span", whereTag, "pg-card-tag"));
     const inner = el("div", undefined, "pg-inner");
     const pre = el("div");
-    sheetBody(pre, block.body);
-    const edit = el("button", "Edit", "pg-btn");
+    dossierBody(pre, block.type, block.body);
+    const edit = el("button", "Edit", "pg-btn pg-btn-sm");
     edit.type = "button";
-    const del = el("button", "Delete", "pg-btn");
+    const del = el("button", "Delete", "pg-btn pg-btn-sm");
     del.type = "button";
     const actions = el("div", undefined, "pg-row");
     actions.append(edit, del);
@@ -2110,7 +3823,7 @@ function setup(ctx, options = {}) {
       })));
       actions.prepend(keepRow);
     }
-    inner.append(pre, el("div"), actions);
+    inner.append(pre, actions);
     let armedDelete = null;
     del.addEventListener("click", () => {
       if (!armedDelete) {
@@ -2153,14 +3866,14 @@ function setup(ctx, options = {}) {
       return;
     if (full && layout === "split")
       app.classList.remove("pg-split");
-    for (const view of Object.values(views))
-      view.hidden = true;
+    for (const v of Object.values(views))
+      v.hidden = true;
     tabs.hidden = true;
     cardsView.hidden = false;
     cardsView.replaceChildren();
     const scroll = el("div", undefined, "pg-scroll pg-page");
     const head = el("h3", "Bring a card to Paige", "pg-cards-title");
-    const note = el("p", "Pick a card you’ve been playing. Paige reads the whole card and its lorebook into a fresh notebook, then you tell her what went wrong. What’s open now is kept in Paige’s storage.", "pg-note");
+    const note = el("p", "Pick a card you’ve been playing. Paige reads the whole card and its lorebook into fresh dossiers and pins its cast on the Board, then you tell her what went wrong. What’s open now is kept in Paige’s storage.", "pg-note");
     const search = el("input");
     search.type = "text";
     search.placeholder = "Find a card…";
@@ -2285,16 +3998,17 @@ function setup(ctx, options = {}) {
     const open = new Set([...pieces.querySelectorAll("details[open]")].map((d) => d.dataset.id));
     pieces.replaceChildren();
     const blocks = session?.blocks ?? [];
+    const narratorCard = blocks.some((b) => b.type === "Narrator");
     if (!blocks.length)
-      pieces.append(el("p", "Nothing here yet. Every piece Paige finishes gets taped in here.", "pg-empty"));
+      pieces.append(el("p", "No dossiers pinned yet. Every piece Paige finishes lands here ready to inspect or edit.", "pg-empty"));
     for (const type of TYPE_ORDER) {
       const group = blocks.filter((b) => b.type === type);
       if (!group.length)
         continue;
       const section = el("div", undefined, "pg-group");
-      section.append(el("h3", type === "First message" ? "First messages" : type === "History" ? "History" : type === "Persona" ? "Your persona" : `${type}${group.length > 1 ? "s" : ""}`));
+      section.append(el("h3", type === "First message" ? "First messages" : type === "History" ? "History" : type === "Persona" ? "Your persona" : `${type}${group.length > 1 && type !== "Notes" ? "s" : ""}`));
       for (const block of group) {
-        const node = piece(block);
+        const node = piece(block, narratorCard);
         node.dataset.id = block.id;
         if (open.has(block.id))
           node.open = true;
@@ -2302,6 +4016,8 @@ function setup(ctx, options = {}) {
       }
       pieces.append(section);
     }
+    boardCtrl?.render(blocks);
+    makeMeterSlot.replaceChildren(renderWeightMeter(blocks));
     const main = blocks.find((b) => b.type === "Narrator") ?? blocks.find((b) => b.type === "Main character");
     cardName.placeholder = main?.name || "Name the card";
     if (!cardName.value && session?.card?.name)
@@ -2318,7 +4034,7 @@ function setup(ctx, options = {}) {
       copyBox.checked = false;
     nameField.hidden = !!fixing && !copyBox.checked;
     makeTitle.textContent = fixing ? "Save my fixes" : session?.card ? "Update my card" : "Make my card";
-    makeHint.textContent = fixing ? "Puts the fixes back into the card. Only pieces that changed are saved; everything else stays as it is. A piece you delete here is switched off in the lorebook, not deleted, in case another card shares it." : "Tears this notebook out into a card. The main character goes in the description, the scenario in the scenario field, and everyone and everything else in the card’s lorebook. Kept first messages become the greetings.";
+    makeHint.textContent = fixing ? "Puts the fixes back into the card. Only pieces that changed are saved; everything else stays as it is. A piece you delete here is switched off in the lorebook, not deleted, in case another card shares it." : "Builds your card from these dossiers: the main character goes in the description, the scenario in the scenario field, and everyone and everything else in the card’s lorebook. Kept first messages become the greetings.";
     makeButton.textContent = fixing ? copyBox.checked ? "Save the copy" : `Update “${fixing.name}”` : session?.card ? `Update “${session.card.name}”` : "Make my card";
     renderFixBar();
     renderUnsaved(blocks);
@@ -2326,6 +4042,10 @@ function setup(ctx, options = {}) {
     resendButton.hidden = !session?.card;
     const count = blocks.filter((b) => b.type !== "First message").length;
     tabButtons.sheet.textContent = count ? `Notebook (${count})` : "Notebook";
+    const hasBoardContent = blocks.some((b) => b.type === "Main character" || b.type === "Side character" || b.type === "Scenario" || b.type === "Notes" && /^(?:how they fit|cast map|the plan)$/i.test(b.name));
+    tabButtons.board.replaceChildren(document.createTextNode("Board"));
+    if (hasBoardContent)
+      tabButtons.board.append(el("span", undefined, "pg-tab-dot"));
   }
   function renderUnsaved(blocks) {
     const lines = [];
@@ -2334,16 +4054,11 @@ function setup(ctx, options = {}) {
     if (warn)
       lines.push("Paige’s last reply was cut off, so the notebook may be missing pieces. Ask her to finish in the chat first.");
     const cardPieces = blocks.filter((b) => !NOTE_TYPES.includes(b.type));
-    const pending = session?.source ? cardPieces.filter(changed) : session?.card ? cardPieces.filter((b) => b.updatedAt > session.card.savedAt) : [];
-    if (pending.length)
-      lines.push(`Not on the card yet: ${pending.map((b) => b.name || b.type).join(", ")}.`);
+    const pendingBlocks = session?.source ? cardPieces.filter(changed) : session?.card ? cardPieces.filter((b) => b.updatedAt > session.card.savedAt) : [];
+    if (pendingBlocks.length)
+      lines.push(`Not on the card yet: ${pendingBlocks.map((b) => b.name || b.type).join(", ")}.`);
     else if (session?.card || session?.source)
       lines.push("Everything in the notebook is on the card.");
-    if (cardPieces.some((b) => b.type !== "First message"))
-      lines.push(`Size: ${sizeLine(cardSize(blocks))}.`);
-    const cast = castCheck(blocks);
-    if (cast)
-      lines.push(castLine(cast));
     unsaved.textContent = lines.join(`
 `);
     unsaved.hidden = !lines.length;
@@ -2416,7 +4131,7 @@ function setup(ctx, options = {}) {
   let start = "chat";
   try {
     const saved = localStorage.getItem("paige.tab");
-    if (saved === "sheet" || saved === "settings")
+    if (saved === "board" || saved === "sheet" || saved === "settings")
       start = saved;
   } catch {}
   show(start);

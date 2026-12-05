@@ -30,7 +30,7 @@ export interface BlockSource { field?: CardField; entryId?: string; bookId?: str
 const LABELS: Record<string, BlockType> = {
   'main character': 'Main character', 'main': 'Main character', 'character': 'Main character',
   'narrator': 'Narrator', 'narrator card': 'Narrator', 'game master': 'Narrator',
-  'notes': 'Notes', 'note': 'Notes', 'diagnosis notes': 'Notes', 'diagnosis': 'Notes',
+  'notes': 'Notes', 'note': 'Notes', 'diagnosis notes': 'Notes', 'diagnosis': 'Notes', 'cast map': 'Notes',
   'side character': 'Side character', 'side': 'Side character', 'npc': 'Side character',
   'scenario': 'Scenario',
   'location': 'Location', 'item': 'Item', 'faction': 'Faction', 'history': 'History', 'history event': 'History', 'event': 'History', 'concept': 'Concept',
@@ -96,10 +96,12 @@ export function parseBlocks(reply: string): ParsedBlock[] {
     const info = match[3].trim();
     let content = match[4].replace(/\r/g, '');
     let type = info ? labelOf(info) : null;
+    let rawLabel = info;
     if (!type) {
       const lines = content.split('\n');
       const first = lines.findIndex(l => l.trim());
       if (first < 0) continue;
+      rawLabel = lines[first];
       type = labelOf(lines[first]);
       if (!type) continue;
       content = lines.slice(first + 1).join('\n');
@@ -110,8 +112,9 @@ export function parseBlocks(reply: string): ParsedBlock[] {
     const firstName = type === 'First message' ? /^[ \t]*[*_]*Name[*_]*[ \t]*:[*_]*[ \t]*(First message[^\n]*?)[ \t]*\n/i.exec(body) : null;
     if (firstName) body = body.slice(firstName[0].length).trim();
     if (!body) continue;
+    const defaultNoteName = type === 'Notes' && /cast\s+map/i.test(rawLabel) ? 'Cast map' : type;
     const name = type === 'Scenario' ? (fieldOf(body, 'Name') || 'Scenario') : type === 'First message' ? (firstName?.[1].replace(/[*_]+/g, '').trim() ?? '') : (nameLine.exec(body)?.[1]?.replace(/[*_]+/g, '').trim() ?? '');
-    found.push({ type, name: name.slice(0, 120) || (type === 'First message' ? '' : type), body });
+    found.push({ type, name: name.slice(0, 120) || (type === 'First message' ? '' : defaultNoteName), body });
   }
   return found;
 }

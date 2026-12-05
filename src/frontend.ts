@@ -1,10 +1,11 @@
 import type { SpindleFrontendContext } from 'lumiverse-spindle-types';
-import { BLOCK_TYPES, cardSize, castCheck, castLine, isRemember, labelOf, lookStatus, NOTE_TYPES, looksFrom, sizeLine, type Block, type BlockType, type Mode } from './blocks';
+import { BLOCK_TYPES, fieldOf, isRemember, labelOf, lookStatus, NOTE_TYPES, looksFrom, paired, sections, type Block, type BlockType, type Mode } from './blocks';
+import { extractSignature, extractSwatches, parseDrive, parseThreads } from './board';
+import { createBoardView, renderWeightMeter, trimWords } from './board-view';
 import { ABOUT_MAX, REACH_NAMES, REACHES } from './contracts';
 import type { PictureMime } from './contracts';
 import type { CardListItem, CardResult, CastStatus, ChatListItem, LumiCastStatus, Session, Settings, Snapshot } from './contracts';
 import { FALLBACK_POV, POV_NAMES, POVS, type PovSetting } from './perspective';
-import { MARKER_WOFF2 } from './font';
 import { changed } from './fix';
 import { uuid } from './safe-id';
 import { planningBrief } from './planning';
@@ -67,47 +68,162 @@ function prose(target: HTMLElement, text: string) {
   }
 }
 
-/** A piece's sheet text laid out like a filled-in form: section names, labels, answers. Built as DOM nodes. */
-function sheetBody(target: HTMLElement, body: string, skipName = true) {
-  const sheet = el('div', undefined, 'pg-form');
+const TYPE_BADGE: Record<BlockType, { code: string; color: string }> = {
+  'Narrator': { code: 'NARRATOR', color: '#f0b45a' },
+  'Main character': { code: 'LEAD', color: '#b993ff' },
+  'Side character': { code: 'CAST', color: '#6cc5d8' },
+  'Persona': { code: 'YOU', color: '#f0b45a' },
+  'Scenario': { code: 'SCENARIO', color: '#e59866' },
+  'Location': { code: 'PLACE', color: '#5ec9a5' },
+  'Faction': { code: 'FACTION', color: '#e58a65' },
+  'Item': { code: 'ITEM', color: '#d4b46a' },
+  'History': { code: 'HISTORY', color: '#a594e0' },
+  'Concept': { code: 'CONCEPT', color: '#7aa8e8' },
+  'Lore': { code: 'LORE', color: '#8295b8' },
+  'Card field': { code: 'FIELD', color: '#96a0b8' },
+  'First message': { code: 'OPENING', color: '#c792ea' },
+  'Notes': { code: 'NOTES', color: '#8b95ab' },
+};
+
+function renderSectionLines(container: HTMLElement, text: string, skipName = true) {
   let list: HTMLUListElement | null = null;
-  for (const raw of body.replace(/\r/g, '').split('\n')) {
+  for (const raw of text.replace(/\r/g, '').split('\n')) {
     const line = raw.trim();
     if (!line) { list = null; continue; }
     const heading = /^#{1,4}\s+(.+)$/.exec(line);
-    if (heading) { sheet.append(el('h4', heading[1].replace(/[*_]+/g, ''))); list = null; continue; }
+    if (heading) { container.append(el('h4', heading[1].replace(/[*_]+/g, ''))); list = null; continue; }
     const bullet = /^[-*•]\s+(.+)$/.exec(line);
-    if (bullet) { if (!list) { list = el('ul'); sheet.append(list); } const li = el('li'); inline(li, bullet[1]); list.append(li); continue; }
-    list = null;
-    const field = /^([^:]{1,40}):\s*(.*)$/.exec(line);
-    if (field && !/[.!?"“]/.test(field[1])) {
-      if (skipName && /^name$/i.test(field[1].trim())) continue;
-      const row = el('div', undefined, 'pg-field-row'); row.append(el('span', field[1].replace(/[*_]+/g, ''), 'pg-label'));
-      const value = el('span'); inline(value, field[2]); row.append(value); sheet.append(row);
+    if (bullet) {
+      if (!list) { list = el('ul'); container.append(list); }
+      const li = el('li'); inline(li, bullet[1]); list.append(li);
       continue;
     }
-    const p = el('p'); inline(p, line); sheet.append(p);
+    list = null;
+    const field = /^([^:]{1,42}):\s*(.*)$/.exec(line);
+    if (field && !/[.!?"“]/.test(field[1])) {
+      if (skipName && /^name$/i.test(field[1].trim())) continue;
+      const isSecret = /^secret\b/i.test(field[1].trim());
+      const row = el('div', undefined, `pg-field-row${isSecret ? ' pg-secret-row' : ''}`);
+      row.append(el('span', field[1].replace(/[*_]+/g, ''), 'pg-label'));
+      const value = el('span'); inline(value, field[2]); row.append(value);
+      container.append(row);
+      continue;
+    }
+    const p = el('p'); inline(p, line); container.append(p);
+  }
+}
+
+/** Rich visual dossier layout: short Look quote, structured Drive stakes card, Threads lanes, and collapsible LumiCast spec. */
+function dossierBody(target: HTMLElement, type: BlockType, body: string) {
+  const sheet = el('div', undefined, 'pg-form');
+  const all = sections(body);
+  const hasShortLook = all.has('look');
+  const drive = (type === 'Main character' || type === 'Side character' || type === 'Persona') ? parseDrive(body) : null;
+
+  // Split into top preamble + ## sections so we can enrich specific sections cleanly
+  const chunks = body.replace(/\r/g, '').split(/^[ \t]*#{2,3}[ \t]+(.+?)[ \t]*#*[ \t]*$/m);
+  if (chunks[0]?.trim()) renderSectionLines(sheet, chunks[0], true);
+
+  for (let i = 1; i < chunks.length; i += 2) {
+    const rawHeading = chunks[i].replace(/[*_]+/g, '').trim();
+    const key = rawHeading.toLowerCase();
+    const content = chunks[i + 1]?.trim() ?? '';
+    if (!content) continue;
+
+    // 1. Short story Look -> highlighted portrait summary card
+    if (key === 'look') {
+      const lookBox = el('div', undefined, 'pg-look-card');
+      lookBox.append(el('span', 'STORY LOOK', 'pg-mini-tag'));
+      const p = el('p'); inline(p, content); lookBox.append(p);
+      const sig = extractSignature(body);
+      if (sig) lookBox.append(el('span', `Signature: ${sig}`, 'pg-sig-chip'));
+      sheet.append(lookBox);
+      continue;
+    }
+
+    // 2. Full LumiCast Appearance -> neatly collapsible when a short Look already summarizes them
+    if ((key === 'appearance' || key === 'appearance & vibe') && hasShortLook) {
+      const spec = el('details', undefined, 'pg-app-spec');
+      const sum = el('summary');
+      sum.append(el('span', 'Full picture spec (LumiCast)', 'pg-spec-title'), el('span', 'kept off the story path', 'pg-card-tag'));
+      const specInner = el('div', undefined, 'pg-spec-body');
+      renderSectionLines(specInner, content, false);
+      spec.append(sum, specInner);
+      sheet.append(spec);
+      continue;
+    }
+
+    // 3. Structured Drive stakes block
+    if (key === 'drive' && drive) {
+      const dCard = el('div', undefined, 'pg-drive-card');
+      dCard.append(el('div', 'ENGINE & DRIVE', 'pg-drive-head'));
+      const grid = el('div', undefined, 'pg-drive-rows');
+      const addRow = (tag: string, val: string, cls: string) => {
+        if (!val) return;
+        const r = el('div', undefined, `pg-drive-row ${cls}`);
+        r.append(el('span', tag, 'pg-drive-tag'));
+        const txt = el('span', undefined, 'pg-drive-val'); inline(txt, val);
+        r.append(txt);
+        grid.append(r);
+      };
+      addRow('WANTS', drive.wants, 'pg-dr-want');
+      addRow('BECAUSE', drive.because, 'pg-dr-why');
+      addRow('IN THE WAY', drive.but, 'pg-dr-but');
+      addRow('MOVES', drive.moves, 'pg-dr-moves');
+      addRow("WON'T GIVE UP", drive.wontGiveUp, 'pg-dr-line');
+      dCard.append(grid);
+      sheet.append(dCard);
+      continue;
+    }
+
+    // 4. Scenario's Threads in motion -> stepped pressure lanes
+    if (type === 'Scenario' && key === 'threads in motion') {
+      const parsed = parseThreads([{ id: 's', type: 'Scenario', name: 'Scenario', body, updatedAt: 0 }]);
+      if (parsed.length) {
+        sheet.append(el('h4', rawHeading));
+        const wrap = el('div', undefined, 'pg-tracks pg-tracks-compact');
+        parsed.forEach((th, idx) => {
+          const tCard = el('div', undefined, 'pg-track-card');
+          const hd = el('div', undefined, 'pg-track-head');
+          hd.append(el('span', `0${idx + 1}`, 'pg-track-num'), el('strong', th.title, 'pg-track-title'));
+          tCard.append(hd);
+          const steps = el('div', undefined, 'pg-track-steps');
+          th.steps.forEach((st, sIdx) => {
+            const stop = el('div', undefined, `pg-track-step${sIdx === 0 ? ' pg-step-now' : ''}`);
+            const stepLabel = sIdx === 0 ? '01 · NOW' : `0${sIdx + 1} · ${sIdx === 1 ? 'NEXT' : 'THEN'}`;
+            stop.append(el('span', stepLabel, 'pg-step-tag'), el('span', st, 'pg-step-text'));
+            steps.append(stop);
+          });
+          tCard.append(steps);
+          wrap.append(tCard);
+        });
+        sheet.append(wrap);
+        continue;
+      }
+    }
+
+    sheet.append(el('h4', rawHeading));
+    renderSectionLines(sheet, content, false);
   }
   target.append(sheet);
 }
 
-/** A finished piece in the chat: an index card taped onto the page, folded shut. The full text lives in the notebook. */
-/** An OOC note Paige wrote for the roleplay chat: not a notebook piece, just text to copy. Returns the note, or null. */
 const OOC_LABEL = /^[ \t]*[*_#]*[ \t]*ooc(?:[ \t]+note)?[ \t]*[*_:]*[ \t]*$/i;
 function oocNote(info: string, body: string): string | null {
   if (OOC_LABEL.test(info)) return body.trim();
   const lines = body.split('\n'); const first = lines.findIndex(l => l.trim());
   return !info.trim() && first >= 0 && OOC_LABEL.test(lines[first]) ? lines.slice(first + 1).join('\n').trim() : null;
 }
-/** Paige asking for another look at what the model sees. Returns what she wants to check, or null. */
 const DRY_LABEL = /^[ \t]*[*_#]*[ \t]*dry[ -]?run[ \t]*[*_:]*[ \t]*$/i;
 function dryRunAsk(info: string, body: string): string | null {
   if (DRY_LABEL.test(info)) return body.trim();
   const lines = body.split('\n'); const first = lines.findIndex(l => l.trim());
   return !info.trim() && first >= 0 && DRY_LABEL.test(lines[first]) ? lines.slice(first + 1).join('\n').trim() : null;
 }
-/** Set by the panel: sends what the model sees with a message about what Paige wanted to check. */
+
 let askForDryRun: ((what: string) => void) | null = null;
+let openBoardFromChat: (() => void) | null = null;
+
 function dryRunBox(what: string, live: boolean): HTMLElement {
   const box = el('div', undefined, 'pg-ooc');
   const head = el('div', undefined, 'pg-ooc-head');
@@ -121,7 +237,7 @@ function dryRunBox(what: string, live: boolean): HTMLElement {
 function oocBox(note: string): HTMLElement {
   const box = el('div', undefined, 'pg-ooc');
   const head = el('div', undefined, 'pg-ooc-head');
-  const copy = el('button', 'Copy', 'pg-btn'); copy.type = 'button';
+  const copy = el('button', 'Copy', 'pg-btn pg-btn-sm'); copy.type = 'button';
   head.append(el('span', 'For your roleplay chat'), copy);
   const text = el('pre', note, 'pg-pre');
   copy.addEventListener('click', () => {
@@ -133,12 +249,73 @@ function oocBox(note: string): HTMLElement {
   return box;
 }
 
-function ticket(type: BlockType, body: string, tag = 'in your notebook'): HTMLElement {
+/** Keeps diagrams out of the chat stream: board notes show as a compact studio link pill instead of inline diagrams. */
+function boardNoticePill(name: string, open: boolean, live: boolean): HTMLElement {
+  const pill = el('div', undefined, 'pg-board-pill');
+  const dot = el('span', '✦', 'pg-board-pill-icon');
+  const label = el('span', open ? (live ? `Sketching “${name}” onto the Story Board…` : `“${name}” didn’t finish saving`) : `Pinned “${name}” to the Story Board`, 'pg-board-pill-text');
+  pill.append(dot, label);
+  if (!open) {
+    const go = el('button', 'View Board →', 'pg-btn pg-btn-sm'); go.type = 'button';
+    go.addEventListener('click', () => openBoardFromChat?.());
+    pill.append(go);
+  }
+  return pill;
+}
+
+function makeSwatchesDots(body: string): HTMLElement | null {
+  const swatches = extractSwatches(body);
+  if (!swatches.length) return null;
+  const wrap = el('span', undefined, 'pg-dot-strip');
+  for (const sw of swatches) {
+    const dot = el('i', undefined, 'pg-color-dot');
+    dot.style.background = sw.hex;
+    dot.title = `${sw.part}: ${sw.name}`;
+    wrap.append(dot);
+  }
+  return wrap;
+}
+
+function roleSub(type: BlockType, body: string): string {
+  if (type === 'Main character') return fieldOf(body, 'Occupation') || fieldOf(body, 'Role') || '';
+  if (type === 'Side character' || type === 'Persona') return fieldOf(body, 'Role') || '';
+  if (type === 'Location' || type === 'Faction') return fieldOf(body, 'Type') || '';
+  if (type === 'Scenario') return fieldOf(body, 'Location') || fieldOf(body, 'Genre') || '';
+  return '';
+}
+
+function ticket(type: BlockType, body: string, tag = 'in your notebook', rawInfo = ''): HTMLElement {
+  const name = type === 'Scenario' || type === 'First message'
+    ? ''
+    : (/^\s*[*_]*Name[*_]*\s*:\s*(.+)$/im.exec(body)?.[1] ?? '').replace(/[*_]+/g, '').trim()
+      || (type === 'Notes' && /cast\s+map/i.test(rawInfo) ? 'Cast map' : '');
+
+  if (type === 'Notes' && /^(?:how they fit|cast map|the plan)$/i.test(name)) {
+    const isOpen = tag === 'writing…' || tag.includes('not finished');
+    return boardNoticePill(name, isOpen, tag === 'writing…');
+  }
+
+  const meta = TYPE_BADGE[type];
   const box = el('details', undefined, 'pg-card');
-  const name = type === 'Scenario' || type === 'First message' ? '' : (/^\s*[*_]*Name[*_]*\s*:\s*(.+)$/im.exec(body)?.[1] ?? '').replace(/[*_]+/g, '').trim();
+  box.style.setProperty('--pg-accent', meta.color);
   const head = el('summary');
-  head.append(el('span', type, 'pg-card-type'), el('span', name || (type === 'First message' ? body.trim().split('\n')[0].slice(0, 70) : ''), 'pg-card-name'), el('span', tag, 'pg-card-tag'));
-  const inner = el('div', undefined, 'pg-inner'); sheetBody(inner, body.trim());
+  const badge = el('span', meta.code, 'pg-badge');
+  badge.style.color = meta.color;
+  badge.style.borderColor = `${meta.color}4d`;
+
+  const titleText = name || (type === 'First message' ? body.trim().split('\n')[0].slice(0, 68) : type);
+  const nameSpan = el('span', titleText, 'pg-card-name');
+  head.append(badge, nameSpan);
+
+  const sub = roleSub(type, body);
+  if (sub) head.append(el('span', trimWords(sub, 44), 'pg-card-role'));
+
+  const dots = makeSwatchesDots(body);
+  if (dots) head.append(dots);
+
+  head.append(el('span', tag, 'pg-card-tag'));
+  const inner = el('div', undefined, 'pg-inner');
+  dossierBody(inner, type, body.trim());
   box.append(head, inner);
   return box;
 }
@@ -150,8 +327,9 @@ function message(target: HTMLElement, text: string, live = false) {
     prose(target, text.slice(at, m.index! + m[1].length));
     at = m.index! + m[0].length;
     const info = m[3].trim();
+    let rawLabel = info;
     let body = m[4];
-    if (isRemember(m[3], m[4])) continue; // shown under the reply, with Add / No thanks
+    if (isRemember(m[3], m[4])) continue;
     const ooc = oocNote(m[3], m[4]);
     if (ooc !== null) { target.append(oocBox(ooc)); continue; }
     const again = dryRunAsk(m[3], m[4]);
@@ -159,231 +337,477 @@ function message(target: HTMLElement, text: string, live = false) {
     let type = info ? labelOf(info) : null;
     if (!type) {
       const lines = body.split('\n'); const first = lines.findIndex(l => l.trim());
+      rawLabel = first >= 0 ? lines[first] : '';
       type = first >= 0 ? labelOf(lines[first]) : null;
       if (type) body = lines.slice(first + 1).join('\n');
     }
-    // A piece with no closing line wasn't finished: still being written, or the reply broke off.
     const open = !/\n[ \t]*(```+|~~~+)[ \t]*$/.test(m[0]);
-    target.append(type ? ticket(type, body, open ? (live ? 'writing…' : 'not finished, not saved') : 'in your notebook') : el('pre', body, 'pg-pre'));
+    target.append(type ? ticket(type, body, open ? (live ? 'writing…' : 'not finished') : 'saved', rawLabel) : el('pre', body, 'pg-pre'));
   }
   prose(target, text.slice(at));
 }
 
 const STYLES = `
-@font-face{font-family:'Paige Marker';src:url(data:font/woff2;base64,${MARKER_WOFF2}) format('woff2');font-display:swap}
-.pg-app{--pg-paper:#1d1a25;--pg-desk:#14121a;--pg-rule:#a99ccc1c;--pg-margin:#ff7a9a55;--pg-ink:#ebe5f4;--pg-pencil:#a39bb5;--pg-violet:#b583ff;--pg-violet-ink:#1c1029;--pg-note:#dccbff;--pg-note-ink:#24192f;--pg-card:#272331;--pg-edge:#ffffff14;--pg-hand:'Paige Marker','Marker Felt','Bradley Hand',cursive;--pg-row:26px;--pg-m:46px;
-  box-sizing:border-box;font-size:15px;line-height:var(--pg-row);color:var(--pg-ink);display:flex;flex-direction:column;height:100%;min-height:520px;max-width:820px;margin:0 auto;background:var(--pg-desk)}
+.pg-app{
+  --pg-desk:#0d0f16;
+  --pg-paper:#131621;
+  --pg-board:#0f121b;
+  --pg-card:#191d2b;
+  --pg-card-hi:#202536;
+  --pg-ink:#eceef6;
+  --pg-pencil:#949cb3;
+  --pg-violet:#b993ff;
+  --pg-violet-ink:#160f26;
+  --pg-amber:#f0b45a;
+  --pg-ally:#5ec9a5;
+  --pg-clash:#f26d6d;
+  --pg-edge:#ffffff14;
+  --pg-edge-hi:#ffffff26;
+  --pg-serif:'Iowan Old Style','Palatino Linotype','Book Antiqua',Georgia,serif;
+  --pg-sans:ui-sans-serif,-apple-system,BlinkMacSystemFont,'Inter','Segoe UI',system-ui,sans-serif;
+  --pg-mono:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;
+  box-sizing:border-box;font:400 14.5px/1.6 var(--pg-sans);color:var(--pg-ink);
+  display:flex;flex-direction:column;height:100%;min-height:520px;max-width:860px;margin:0 auto;background:var(--pg-desk);
+}
 .pg-app *{box-sizing:border-box}
-.pg-top{display:flex;align-items:center;gap:12px;padding:14px 18px 4px}
-.pg-title{font:400 34px/1 var(--pg-hand);color:var(--pg-violet);margin:0;position:relative;padding-top:8px;transform:rotate(-2deg);transform-origin:left center}
-.pg-crown{position:absolute;left:-4px;top:-6px;width:22px;height:16px;transform:rotate(-14deg)}
-.pg-sub{color:var(--pg-pencil);font-size:13px;line-height:1.4;margin:0}
-/* The tagline only has room in full screen. */
+
+/* ── Studio Header ── */
+.pg-top{display:flex;align-items:center;gap:8px;padding:12px 16px 6px;flex-wrap:wrap;row-gap:8px;background:var(--pg-desk)}
+.pg-brand{display:flex;align-items:center;gap:9px;flex-shrink:0}
+.pg-mark{width:26px;height:26px;border-radius:7px;background:linear-gradient(135deg,#251f38,#191d2b);border:1px solid #b993ff44;display:inline-flex;align-items:center;justify-content:center;color:var(--pg-amber);flex-shrink:0}
+.pg-mark svg{width:16px;height:16px}
+.pg-title{font:650 22px/1.1 var(--pg-serif);letter-spacing:-.01em;color:var(--pg-ink);margin:0}
+.pg-sub{color:var(--pg-pencil);font-size:12.5px;line-height:1.35;margin:0 8px 0 4px;flex:1;min-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media (max-width:1040px){.pg-sub{display:none}}
 .pg-app:not(.pg-full) .pg-sub{display:none}
 .pg-top .pg-full-btn{white-space:nowrap}
 .pg-app:not(.pg-full) .pg-full-btn:not(.pg-bring):not(.pg-new) span{display:none}
-.pg-top{flex-wrap:wrap;row-gap:8px}
-.pg-app:not(.pg-full) .pg-top{gap:8px;padding-right:12px}.pg-app:not(.pg-full) .pg-top .pg-full-btn{padding:5px 8px;gap:5px}.pg-app:not(.pg-full) .pg-new~.pg-full-btn{margin-left:6px}
-/* Divider tabs that stick up from the top of the page. */
-.pg-tabs{display:flex;gap:4px;padding:8px 14px 0;align-items:flex-end}
-.pg-tabs button{background:#ffffff0a;border:1px solid var(--pg-edge);border-bottom:0;border-radius:9px 9px 0 0;color:var(--pg-pencil);padding:6px 14px 5px;font:inherit;font-size:14px;line-height:1.3;cursor:pointer}
-.pg-tabs button[aria-selected=true]{background:var(--pg-paper);color:var(--pg-ink);font-weight:600;padding-bottom:8px;margin-bottom:-1px;position:relative;z-index:1}
-.pg-view{flex:1;min-height:0;display:flex;flex-direction:column;background:var(--pg-paper);border-top:1px solid var(--pg-edge)}
+.pg-app:not(.pg-full) .pg-top{gap:6px;padding-right:12px}
+.pg-app:not(.pg-full) .pg-top .pg-full-btn{padding:5px 8px;gap:5px}
+
+/* ── Navigation Tabs ── */
+.pg-tabs{display:flex;gap:4px;padding:4px 14px 0;align-items:flex-end;background:var(--pg-desk);border-bottom:1px solid var(--pg-edge)}
+.pg-tabs button{background:transparent;border:1px solid transparent;border-bottom:0;border-radius:8px 8px 0 0;color:var(--pg-pencil);padding:7px 13px 7px;font:500 13px/1.25 var(--pg-sans);cursor:pointer;display:inline-flex;align-items:center;gap:6px;transition:color .14s,background .14s}
+.pg-tabs button:hover{color:var(--pg-ink);background:#ffffff07}
+.pg-tabs button[aria-selected=true]{background:var(--pg-paper);border-color:var(--pg-edge);color:var(--pg-ink);font-weight:600;margin-bottom:-1px;padding-bottom:8px;position:relative;z-index:1}
+.pg-tabs button[data-split-right=true]{border-color:#b993ff40;color:var(--pg-violet);background:#b993ff10}
+.pg-tab-dot{width:6px;height:6px;border-radius:50%;background:var(--pg-amber);display:inline-block}
+
+.pg-view{flex:1;min-height:0;display:flex;flex-direction:column;background:var(--pg-paper)}
 .pg-view[hidden]{display:none!important}
-/* The page: faint rules every line, and the margin line. The rules scroll with the writing. */
-.pg-page{background:linear-gradient(90deg,transparent calc(var(--pg-m) - 1px),var(--pg-margin) calc(var(--pg-m) - 1px) var(--pg-m),transparent var(--pg-m)),repeating-linear-gradient(transparent 0 calc(var(--pg-row) - 1px),var(--pg-rule) calc(var(--pg-row) - 1px) var(--pg-row)),var(--pg-paper);background-attachment:local}
-.pg-log{flex:1;min-height:0;overflow-y:auto;padding:var(--pg-row) 18px var(--pg-row) calc(var(--pg-m) + 14px);position:relative}
-.pg-msg{margin:0 0 var(--pg-row);position:relative}
-.pg-paige{padding-right:26px}
+
+/* ── Clean Studio Surfaces (No Ruled Notebook Lines) ── */
+.pg-page{background:var(--pg-paper)}
+.pg-board-surface{
+  background-color:var(--pg-board);
+  background-image:radial-gradient(#ffffff12 1px,transparent 1px);
+  background-size:20px 20px;
+}
+
+/* ── Chat Stream ── */
+.pg-log{flex:1;min-height:0;overflow-y:auto;padding:20px 18px 24px;position:relative}
+.pg-msg{margin:0 0 20px;position:relative}
+.pg-paige{padding-right:28px;color:var(--pg-ink)}
 .pg-del{position:absolute;top:0;right:0;display:inline-flex;align-items:center;gap:4px;min-width:24px;height:24px;padding:0 4px;border:0;border-radius:6px;background:transparent;color:var(--pg-pencil);font:inherit;font-size:12px;cursor:pointer;opacity:.45}
-.pg-user .pg-del{top:-10px;right:-10px;background:var(--pg-paper);border:1px solid var(--pg-edge);border-radius:12px;opacity:.7}
+.pg-user .pg-del{top:-9px;right:-9px;background:var(--pg-card);border:1px solid var(--pg-edge-hi);border-radius:12px;opacity:.7}
 .pg-del svg{width:14px;height:14px}
 .pg-del[data-armed]{opacity:1;color:#ffc9b8;background:#5a2a2a;border-color:#ffc9b8}
-@media (hover:hover){.pg-del{opacity:0}.pg-msg:hover .pg-del,.pg-del:focus-visible{opacity:.8}.pg-del[data-armed]{opacity:1}}
-.pg-msg p{margin:0 0 var(--pg-row)}.pg-msg>p:last-child,.pg-msg>ul:last-child{margin-bottom:0}.pg-msg ul{margin:0 0 var(--pg-row);padding-left:20px}
-.pg-paige em{color:var(--pg-pencil)}
-.pg-paige strong{color:#fff;background:linear-gradient(transparent 58%,#b583ff40 58%)}
-.pg-msg code{background:#ffffff10;border-radius:4px;padding:0 5px;font-size:.92em}
-.pg-msg a{color:var(--pg-violet)}
-/* Your answers: a note stuck onto the page. */
-.pg-user{width:fit-content;max-width:84%;margin-left:auto;background:var(--pg-note);color:var(--pg-note-ink);padding:9px 14px 11px;line-height:1.5;border-radius:2px 2px 2px 12px;white-space:pre-wrap;overflow-wrap:anywhere;box-shadow:0 2px 0 #00000055;transform:rotate(var(--pg-tilt,.5deg))}
-.pg-pre{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;margin:0}
-.pg-pre{background:#ffffff08;border-radius:6px;padding:0 12px;margin:0 0 var(--pg-row);line-height:var(--pg-row)}
-/* A finished piece: an index card taped in. */
-.pg-card{position:relative;background:var(--pg-card);border-radius:4px;border-top:3px solid var(--pg-margin);margin:6px 0 var(--pg-row);box-shadow:0 1px 0 #00000066}
-.pg-card::before{content:'';position:absolute;top:-10px;left:50%;width:58px;height:16px;margin-left:-29px;background:#ffffff1c;transform:rotate(-3deg);border-radius:1px}
-.pg-card summary{display:flex;gap:10px;align-items:baseline;padding:10px 14px;cursor:pointer;list-style:none;flex-wrap:wrap;line-height:1.4}
+@media (hover:hover){.pg-del{opacity:0}.pg-msg:hover .pg-del,.pg-del:focus-visible{opacity:.85}.pg-del[data-armed]{opacity:1}}
+
+.pg-msg p{margin:0 0 13px}.pg-msg>p:last-child,.pg-msg>ul:last-child{margin-bottom:0}
+.pg-msg ul{margin:0 0 13px;padding-left:20px}
+.pg-msg li{margin-bottom:4px}
+.pg-paige em{color:#a8b0c7;font-style:italic}
+.pg-paige strong{color:#fff;font-weight:650}
+.pg-msg code{font-family:var(--pg-mono);background:#ffffff10;border:1px solid #ffffff12;border-radius:4px;padding:1px 5px;font-size:.88em}
+.pg-msg a{color:var(--pg-violet);text-decoration-thickness:1px;text-underline-offset:2px}
+
+/* User Replies: Clean Studio Message Bubble */
+.pg-user{
+  width:fit-content;max-width:85%;margin-left:auto;
+  background:linear-gradient(180deg,#23201c,#1d1b19);
+  border:1px solid #f0b45a3d;
+  color:#f6efe4;padding:10px 14px;line-height:1.5;
+  border-radius:14px 14px 3px 14px;
+  white-space:pre-wrap;overflow-wrap:anywhere;
+  box-shadow:0 4px 14px #00000038;
+}
+
+.pg-pre{white-space:pre-wrap;overflow-wrap:anywhere;font:12.5px/1.6 var(--pg-mono);background:#0c0e15;border:1px solid var(--pg-edge);border-radius:8px;padding:10px 12px;margin:0 0 14px}
+
+/* Board Update Pill in Chat (keeps diagrams off the chat stream) */
+.pg-board-pill{
+  display:flex;align-items:center;gap:9px;flex-wrap:wrap;
+  margin:10px 0 14px;padding:8px 12px;
+  background:linear-gradient(90deg,#f0b45a14,#b993ff10);
+  border:1px solid #f0b45a44;border-radius:9px;font-size:13px;
+}
+.pg-board-pill-icon{color:var(--pg-amber);font-size:14px}
+.pg-board-pill-text{flex:1;min-width:140px;color:var(--pg-ink);font-weight:500}
+
+/* ── Case Dossier Cards (Chat & Notebook) ── */
+.pg-card{
+  --pg-accent:var(--pg-violet);
+  position:relative;background:var(--pg-card);
+  border:1px solid var(--pg-edge);border-left:3px solid var(--pg-accent);
+  border-radius:9px;margin:8px 0 12px;
+  box-shadow:0 3px 12px #0000002e;
+  transition:border-color .16s,box-shadow .16s;
+}
+.pg-card:hover{border-color:var(--pg-edge-hi);border-left-color:var(--pg-accent)}
+.pg-card.pg-flash{box-shadow:0 0 0 2px var(--pg-amber),0 8px 24px #00000066}
+.pg-card summary{
+  display:flex;gap:8px;align-items:center;padding:10px 13px;
+  cursor:pointer;list-style:none;flex-wrap:nowrap;line-height:1.35;min-width:0;
+}
 .pg-card summary::-webkit-details-marker{display:none}
-.pg-card-type{font:400 15px/1.3 var(--pg-hand);color:var(--pg-violet)}
-.pg-card-name{flex:1;min-width:0;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.pg-card-tag{font-size:12px;color:var(--pg-pencil)}
-.pg-card summary::after{content:'›';color:var(--pg-pencil);transition:transform .15s}
+.pg-badge{
+  font:700 10px/1 var(--pg-mono);letter-spacing:.08em;text-transform:uppercase;
+  padding:4px 6px;border-radius:4px;border:1px solid var(--pg-edge-hi);background:#0d0f1788;flex-shrink:0;
+}
+.pg-card-name{font:650 15px/1.25 var(--pg-serif);color:#f5f6fb;min-width:0;max-width:46%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex-shrink:0}
+.pg-card-role{flex:1;min-width:0;font-size:12.5px;color:var(--pg-pencil);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pg-card-role::before{content:'· ';opacity:.55}
+.pg-dot-strip{display:inline-flex;gap:4px;align-items:center;flex-shrink:0}
+.pg-color-dot{width:8.5px;height:8.5px;border-radius:50%;border:1px solid #ffffff4d;display:inline-block}
+.pg-card-tag{margin-left:auto;font:500 10.5px/1.2 var(--pg-mono);color:var(--pg-pencil);white-space:nowrap;flex-shrink:0}
+.pg-card summary::after{content:'›';color:var(--pg-pencil);font-size:16px;margin-left:2px;flex-shrink:0;transition:transform .15s}
 .pg-card[open] summary::after{transform:rotate(90deg)}
-.pg-saved{font-size:12px;line-height:1.5;color:var(--pg-pencil);margin-top:6px}
-.pg-usage{font-size:11px;line-height:1.4;color:var(--pg-pencil);opacity:.7;margin-top:4px;font-variant-numeric:tabular-nums}
-.pg-cut{font-size:13px;line-height:1.5;margin-top:8px;padding:8px 10px;border-radius:6px;border:1px solid #ff9a7a66;background:#ff9a7a14;color:#ffc9b8;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.pg-card .pg-inner{padding:0 15px 15px;border-top:1px solid var(--pg-edge)}
+
+/* Dossier Inner Typography & Enriched Sections */
+.pg-form{padding:12px 0 4px;line-height:1.55;font-size:13.8px}
+.pg-form h4{
+  font:650 11.5px/1.3 var(--pg-mono);letter-spacing:.07em;text-transform:uppercase;
+  color:var(--pg-violet);margin:16px 0 7px;padding-bottom:3px;border-bottom:1px solid #ffffff0d;
+}
+.pg-form h4:first-child{margin-top:2px}
+.pg-field-row{display:grid;grid-template-columns:minmax(95px,155px) 1fr;gap:12px;padding:4px 0;border-bottom:1px solid #ffffff09}
+.pg-secret-row{background:#eab96512;border-left:2px solid var(--pg-amber);padding-left:8px;border-radius:3px}
+.pg-label{color:var(--pg-pencil);font-size:12.5px;font-weight:500}
+.pg-form ul{margin:5px 0;padding-left:18px}.pg-form p{margin:6px 0}
+@media (max-width:480px){.pg-field-row{grid-template-columns:1fr;gap:1px}.pg-label{font-size:11.5px}}
+
+/* Story Look Quote Card */
+.pg-look-card{
+  margin:8px 0 12px;padding:10px 12px;border-radius:8px;
+  background:#121520;border:1px solid var(--pg-edge);
+  display:flex;flex-direction:column;gap:5px;
+}
+.pg-look-card p{margin:0;color:#e6e9f5;font-size:13.6px;line-height:1.5}
+.pg-sig-chip{align-self:flex-start;font:500 11px/1.2 var(--pg-mono);color:var(--pg-amber);background:#f0b45a17;border:1px solid #f0b45a40;padding:3px 7px;border-radius:5px}
+.pg-mini-tag{font:700 9.5px/1 var(--pg-mono);letter-spacing:.08em;text-transform:uppercase;color:var(--pg-pencil);border:1px solid var(--pg-edge);padding:2px 5px;border-radius:4px;align-self:flex-start}
+
+/* Collapsible Picture Spec */
+.pg-app-spec{margin:8px 0;border:1px dashed var(--pg-edge-hi);border-radius:7px;background:#12152088}
+.pg-app-spec summary{padding:7px 11px;font-size:12.5px}
+.pg-spec-title{font:600 12px/1.3 var(--pg-mono);color:var(--pg-pencil)}
+.pg-spec-body{padding:4px 11px 10px;border-top:1px dashed var(--pg-edge)}
+
+/* Drive & Stakes Card */
+.pg-drive-card{
+  margin:12px 0;border-radius:9px;overflow:hidden;
+  border:1px solid #b993ff3d;background:linear-gradient(180deg,#1f1b2e,#161926);
+}
+.pg-drive-head{padding:7px 12px;font:700 10.5px/1 var(--pg-mono);letter-spacing:.09em;color:var(--pg-violet);background:#b993ff14;border-bottom:1px solid #b993ff26}
+.pg-drive-rows{padding:6px 12px 8px;display:flex;flex-direction:column;gap:5px}
+.pg-drive-row{display:grid;grid-template-columns:108px 1fr;gap:10px;align-items:baseline;padding:3px 0;border-bottom:1px solid #ffffff08}
+.pg-drive-row:last-child{border-bottom:0}
+.pg-drive-tag{font:700 9.5px/1.2 var(--pg-mono);letter-spacing:.06em;color:var(--pg-pencil)}
+.pg-dr-want .pg-drive-tag{color:var(--pg-violet)}
+.pg-dr-but .pg-drive-tag{color:var(--pg-amber)}
+.pg-dr-moves .pg-drive-tag{color:var(--pg-ally)}
+.pg-dr-line{background:#f26d6d12;margin:2px -6px 0;padding:5px 6px;border-radius:5px;border:1px solid #f26d6d38}
+.pg-dr-line .pg-drive-tag{color:var(--pg-clash)}
+@media (max-width:480px){.pg-drive-row{grid-template-columns:1fr;gap:2px}}
+
+/* ── Live Story Board View ── */
+.pg-board-scroll{flex:1;min-height:0;overflow-y:auto;padding:16px 16px 32px}
+.pg-board-wrap{display:flex;flex-direction:column;gap:14px}
+.pg-board-body{display:flex;flex-direction:column;gap:14px}
+.pg-board-main,.pg-board-side{display:flex;flex-direction:column;gap:14px;min-width:0}
+.pg-board-expand{display:inline-flex;align-items:center;gap:5px;border-color:#b993ff55!important;color:var(--pg-violet)!important}
+.pg-board-expand svg{flex-shrink:0}
+.pg-board-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.pg-board-title{font:650 21px/1.15 var(--pg-serif);margin:0;color:#f5f6fb}
+.pg-board-sub{margin:3px 0 0;font-size:13px;color:var(--pg-pencil);line-height:1.45;max-width:580px}
+.pg-board-tools{display:flex;gap:8px;align-items:center}
+.pg-seg{display:inline-flex;border:1px solid var(--pg-edge);border-radius:7px;overflow:hidden;background:#151824}
+.pg-seg button{border:0;background:none;color:var(--pg-pencil);padding:4px 10px;font:500 12px/1.3 var(--pg-sans);cursor:pointer}
+.pg-seg button[aria-pressed=true]{background:var(--pg-violet);color:var(--pg-violet-ink);font-weight:650}
+
+.pg-legend{display:flex;flex-wrap:wrap;gap:12px;align-items:center;font-size:12px;color:var(--pg-pencil);padding:6px 10px;border-radius:8px;background:#151824cc;border:1px solid var(--pg-edge)}
+.pg-legend-item{display:inline-flex;align-items:center;gap:5px}
+.pg-legend-mark{font:700 13px/1 var(--pg-mono);font-style:normal}
+.pg-legend-hint{margin-left:auto;font:500 11px/1.2 var(--pg-mono);opacity:.75}
+
+.pg-board-stage{
+  position:relative;border-radius:12px;border:1px solid var(--pg-edge-hi);
+  background:radial-gradient(circle at 50% 50%,#1b2032 0%,#0f121b 78%);
+  box-shadow:inset 0 1px 0 #ffffff0a,0 8px 24px #00000045;
+  overflow:hidden;
+}
+.pg-board-svg{display:block;width:100%;height:auto;max-height:470px;user-select:none;touch-action:none}
+.pg-node-pin{cursor:grab;transition:opacity .16s}
+.pg-node-pin:active{cursor:grabbing}
+.pg-node-pin[data-active=false],.pg-edge-group[data-active=false]{opacity:.22}
+.pg-edge-group{transition:opacity .16s}
+.pg-board-empty-hint{margin:0;padding:0 18px 16px;text-align:center;font-size:13px;color:var(--pg-pencil)}
+
+/* Node Inspector Strip */
+.pg-inspector{
+  padding:12px 14px;border-radius:10px;background:var(--pg-card);
+  border:1px solid var(--pg-edge-hi);display:flex;flex-direction:column;gap:8px;
+}
+.pg-insp-head{display:flex;align-items:center;gap:8px;flex-wrap:nowrap;min-width:0}
+.pg-insp-name{font:650 15.5px/1.2 var(--pg-serif);color:#fff;white-space:nowrap;flex-shrink:0}
+.pg-insp-role{flex:1;min-width:0;font-size:12.5px;color:var(--pg-pencil);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pg-insp-close{border:0;background:none;color:var(--pg-pencil);font-size:18px;line-height:1;cursor:pointer;padding:2px 6px;border-radius:5px;flex-shrink:0}
+.pg-insp-close:hover{color:#fff;background:#ffffff12}
+.pg-swatches{display:flex;flex-wrap:wrap;gap:6px}
+.pg-swatch-pill{display:inline-flex;align-items:center;gap:5px;font:500 11px/1.2 var(--pg-mono);color:var(--pg-pencil);background:#11141f;border:1px solid var(--pg-edge);padding:3px 7px;border-radius:99px}
+.pg-swatch-pill i{width:8px;height:8px;border-radius:50%;border:1px solid #ffffff44;display:inline-block}
+.pg-insp-want,.pg-insp-look{margin:0;font-size:13px;line-height:1.5;color:#dfe3f0}
+.pg-insp-look{color:var(--pg-pencil)}
+.pg-insp-edges{display:flex;flex-direction:column;gap:5px;padding-top:6px;border-top:1px solid var(--pg-edge)}
+.pg-insp-edge{display:flex;align-items:baseline;gap:7px;flex-wrap:wrap;font-size:12.8px}
+
+/* Ticking Threads in Motion */
+.pg-board-sec{margin-top:6px;display:flex;flex-direction:column;gap:9px}
+.pg-sec-label{font:700 11px/1.2 var(--pg-mono);letter-spacing:.09em;text-transform:uppercase;color:var(--pg-pencil);margin:0}
+.pg-board-muted{margin:0;font-size:13px;color:var(--pg-pencil);padding:10px 12px;border:1px dashed var(--pg-edge);border-radius:8px}
+.pg-tracks{display:flex;flex-direction:column;gap:9px}
+.pg-track-card{padding:11px 13px;border-radius:9px;background:var(--pg-card);border:1px solid var(--pg-edge);display:flex;flex-direction:column;gap:8px}
+.pg-track-head{display:flex;align-items:center;gap:8px}
+.pg-track-num{font:700 10.5px/1 var(--pg-mono);color:var(--pg-amber);background:#f0b45a1a;border:1px solid #f0b45a44;padding:3px 6px;border-radius:4px}
+.pg-track-title{font:650 14.5px/1.25 var(--pg-serif);color:#f4f5fa}
+.pg-track-steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px}
+.pg-track-step{padding:8px 10px;border-radius:7px;background:#121520;border:1px solid var(--pg-edge);border-left:2px solid #ffffff26;display:flex;flex-direction:column;gap:4px}
+.pg-track-step.pg-step-now{border-color:#f0b45a44;border-left:2px solid var(--pg-amber);background:#f0b45a0d}
+.pg-step-tag{font:700 9.5px/1 var(--pg-mono);letter-spacing:.07em;color:var(--pg-pencil)}
+.pg-step-now .pg-step-tag{color:var(--pg-amber)}
+.pg-step-text{font-size:12.6px;line-height:1.42;color:#e3e6f2}
+
+/* Visual Card Weight & Cast Meter */
+.pg-meter-card{padding:12px 14px;border-radius:10px;background:var(--pg-card);border:1px solid var(--pg-edge);display:flex;flex-direction:column;gap:10px}
+.pg-meter-bar-wrap{position:relative;padding-top:16px}
+.pg-meter-bar{height:10px;border-radius:99px;background:#0e1018;border:1px solid var(--pg-edge);overflow:hidden;display:flex;gap:1px}
+.pg-seg-always{background:linear-gradient(90deg,#f0b45a,#d99343);height:100%}
+.pg-seg-people{background:linear-gradient(90deg,#6cc5d8,#4b9eb5);height:100%}
+.pg-seg-lore{background:linear-gradient(90deg,#8b95cc,#6670a8);height:100%}
+.pg-meter-mark{position:absolute;top:0;transform:translateX(-50%);font:600 9.5px/1 var(--pg-mono);color:var(--pg-pencil);white-space:nowrap}
+.pg-meter-mark::after{content:'';display:block;width:1px;height:14px;background:#ffffff45;margin:2px auto 0}
+.pg-meter-stats{display:flex;flex-wrap:wrap;gap:12px;font-size:12px;color:var(--pg-pencil)}
+.pg-meter-stat{display:inline-flex;align-items:center;gap:5px}
+.pg-meter-stat i{width:8px;height:8px;border-radius:2px;display:inline-block}
+.pg-st-always i{background:#f0b45a}.pg-st-people i{background:#6cc5d8}.pg-st-lore i{background:#8b95cc}
+.pg-meter-stat strong{color:var(--pg-ink);font-family:var(--pg-mono);font-size:11.5px}
+.pg-roster-pills{display:flex;flex-wrap:wrap;gap:6px}
+.pg-roster-pill{font:500 11px/1.2 var(--pg-mono);color:var(--pg-pencil);background:#121520;border:1px solid var(--pg-edge);padding:4px 8px;border-radius:6px}
+.pg-meter-warn{font-size:12.5px;line-height:1.45;padding:8px 10px;border-radius:7px;border:1px solid #f26d6d55;background:#f26d6d14;color:#ffc9c9}
+
+/* ── Chat Notices, Status & Compose ── */
+.pg-saved{font:500 11.5px/1.45 var(--pg-mono);color:var(--pg-pencil);margin-top:6px}
+.pg-usage{font:400 11px/1.4 var(--pg-mono);color:var(--pg-pencil);opacity:.72;margin-top:3px;font-variant-numeric:tabular-nums}
+.pg-cut{font-size:13px;line-height:1.5;margin-top:8px;padding:8px 10px;border-radius:7px;border:1px solid #ff9a7a66;background:#ff9a7a14;color:#ffc9b8;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .pg-cut span{flex:1;min-width:180px}
-.pg-ooc{margin:10px 0;border:1px solid var(--pg-edge);border-left:3px solid var(--pg-violet);border-radius:8px;padding:8px 10px;background:#ffffff08}
+.pg-ooc{margin:10px 0;border:1px solid var(--pg-edge);border-left:3px solid var(--pg-violet);border-radius:8px;padding:8px 10px;background:#ffffff06}
 .pg-ooc-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:var(--pg-pencil);margin-bottom:6px}
 .pg-ooc .pg-pre{margin:0;white-space:pre-wrap}
-.pg-dry-chip{font-size:12px;color:var(--pg-pencil);border:1px dashed var(--pg-edge);border-radius:6px;padding:4px 8px;margin-bottom:6px;display:inline-block}
-.pg-remember{font-size:13px;line-height:1.5;margin-top:8px;padding:8px 10px;border-radius:6px;border:1px dashed #b583ff66;background:#b583ff10;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.pg-dry-chip{font:500 11.5px/1.3 var(--pg-mono);color:var(--pg-pencil);border:1px dashed var(--pg-edge-hi);border-radius:6px;padding:4px 8px;margin-bottom:6px;display:inline-block}
+.pg-remember{font-size:13px;line-height:1.5;margin-top:8px;padding:8px 10px;border-radius:7px;border:1px dashed #b993ff66;background:#b993ff10;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .pg-remember span{flex:1;min-width:180px}.pg-remember[data-done=true]{color:var(--pg-pencil);border-style:solid;border-color:var(--pg-edge);background:none}
-.pg-about{width:100%;font:inherit;font-size:14px;line-height:1.5;resize:vertical}.pg-count{display:block;text-align:right}
-.pg-unsaved{font-size:13px;line-height:1.5;white-space:pre-wrap;margin:4px 0 8px;color:var(--pg-pencil)}
+.pg-about{width:100%;font:inherit;font-size:13.5px;line-height:1.5;resize:vertical}.pg-count{display:block;text-align:right}
+.pg-unsaved{font-size:12.8px;line-height:1.5;white-space:pre-wrap;margin:8px 0;color:var(--pg-pencil)}
 .pg-unsaved[data-warn=true]{color:#ffc9b8}
-.pg-working{display:flex;align-items:center;gap:8px;color:var(--pg-pencil);font:400 16px/var(--pg-row) var(--pg-hand)}
-.pg-working svg{width:20px;height:20px;color:var(--pg-violet)}
-/* The bottom of the page, where you write. */
-.pg-compose{border-top:1px solid var(--pg-edge);padding:10px 18px max(14px,env(safe-area-inset-bottom));background:var(--pg-desk);line-height:1.4}.pg-app.pg-typing .pg-compose{padding-bottom:10px}
-.pg-chips{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;align-items:center}
-.pg-chips button{border:1px dashed #a99ccc55;background:none;color:var(--pg-ink);border-radius:6px;padding:2px 10px;font:inherit;font-size:13px;cursor:pointer}
-.pg-chips button:hover:not(:disabled){border-style:solid;border-color:var(--pg-violet)}
+.pg-working{display:flex;align-items:center;gap:8px;color:var(--pg-pencil);font:500 13.5px/1.5 var(--pg-sans)}
+.pg-working svg{width:18px;height:18px;color:var(--pg-amber)}
+
+.pg-compose{border-top:1px solid var(--pg-edge);padding:10px 16px max(14px,env(safe-area-inset-bottom));background:var(--pg-desk);line-height:1.4}
+.pg-app.pg-typing .pg-compose{padding-bottom:10px}
+.pg-chips{display:flex;gap:5px;flex-wrap:wrap;margin-bottom:8px;align-items:center}
+.pg-chips button{border:1px solid var(--pg-edge);background:#161925;color:var(--pg-ink);border-radius:6px;padding:3px 9px;font:500 12px/1.3 var(--pg-sans);cursor:pointer;transition:border-color .14s}
+.pg-chips button:hover:not(:disabled){border-color:var(--pg-violet)}
 .pg-mode{margin-left:auto;display:flex;border:1px solid var(--pg-edge);border-radius:7px;overflow:hidden;font-size:12px}
-.pg-app .pg-mode button{border:0;border-radius:0;padding:3px 10px;color:var(--pg-pencil)}
-.pg-app .pg-mode button[aria-pressed=true]{background:var(--pg-violet);color:var(--pg-violet-ink);font-weight:600}
+.pg-app .pg-mode button{border:0;border-radius:0;padding:3px 9px;color:var(--pg-pencil);background:transparent}
+.pg-app .pg-mode button[aria-pressed=true]{background:var(--pg-violet);color:var(--pg-violet-ink);font-weight:650}
 .pg-row{display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap}
-.pg-app textarea,.pg-app input[type=text],.pg-app select{width:100%;border:1px solid var(--pg-edge);border-radius:8px;background:var(--pg-paper);color:inherit;padding:10px 12px;font:inherit;line-height:1.45}
+.pg-app textarea,.pg-app input[type=text],.pg-app select{width:100%;border:1px solid var(--pg-edge);border-radius:8px;background:var(--pg-card);color:inherit;padding:9px 11px;font:inherit;line-height:1.45}
 .pg-app textarea:focus,.pg-app input[type=text]:focus,.pg-app select:focus{border-color:var(--pg-violet);outline:none}
-.pg-inputbar{display:flex;align-items:flex-end;gap:2px;border:1px solid var(--pg-edge);border-radius:14px;background:var(--pg-paper);padding:3px}
+.pg-inputbar{display:flex;align-items:flex-end;gap:3px;border:1px solid var(--pg-edge-hi);border-radius:13px;background:var(--pg-paper);padding:3px}
 .pg-inputbar:focus-within{border-color:var(--pg-violet)}
 .pg-app .pg-inputbar textarea{flex:1;min-width:0;resize:none;min-height:40px;max-height:180px;border:0;background:none;padding:9px 6px}
 .pg-app .pg-inputbar textarea:focus{border:0}
-.pg-app .pg-icon-btn{flex:none;width:40px;height:40px;padding:0;border:0;border-radius:11px;background:none;color:var(--pg-pencil);display:inline-flex;align-items:center;justify-content:center;cursor:pointer}
-.pg-app .pg-icon-btn svg{width:21px;height:21px}
+.pg-app .pg-icon-btn{flex:none;width:38px;height:38px;padding:0;border:0;border-radius:10px;background:none;color:var(--pg-pencil);display:inline-flex;align-items:center;justify-content:center;cursor:pointer}
+.pg-app .pg-icon-btn svg{width:20px;height:20px}
 .pg-app .pg-icon-btn:hover:not(:disabled){color:var(--pg-ink);background:#ffffff0d}
 .pg-app .pg-icon-btn.pg-send{background:var(--pg-violet);color:var(--pg-violet-ink)}
-.pg-app .pg-icon-btn.pg-send:disabled{opacity:.45;cursor:default}
+.pg-app .pg-icon-btn.pg-send:disabled{opacity:.42;cursor:default}
 .pg-app .pg-icon-btn.pg-stop{background:#ffffff14;color:var(--pg-ink)}
 .pg-app .pg-icon-btn[hidden]{display:none}
-.pg-chips button.pg-retry{border-style:solid;border-color:var(--pg-edge);color:var(--pg-pencil)}
-/* While a phone keyboard is up, the shortcuts and the fixing bar step aside so the chat and the box have room. */
+.pg-chips button.pg-retry{color:var(--pg-pencil);background:transparent}
 .pg-app.pg-typing .pg-chips,.pg-app.pg-typing .pg-fixbar{display:none}
+
 .pg-pending{display:flex;align-items:center;gap:10px;margin-bottom:8px;font-size:13px;color:var(--pg-pencil)}
-.pg-pending img{width:56px;height:56px;object-fit:cover;border-radius:6px;border:1px solid var(--pg-edge)}
-.pg-msg .pg-pic{display:block;max-width:min(240px,100%);max-height:240px;border-radius:6px;margin-bottom:6px;object-fit:contain}
+.pg-pending img{width:54px;height:54px;object-fit:cover;border-radius:6px;border:1px solid var(--pg-edge)}
+.pg-msg .pg-pic{display:block;max-width:min(240px,100%);max-height:240px;border-radius:7px;margin-bottom:6px;object-fit:contain}
 .pg-msg .pg-pic:only-child{margin-bottom:0}
 .pg-dropping .pg-compose{outline:2px dashed var(--pg-violet);outline-offset:-4px}
 .pg-card-pics{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .pg-card-pics button{padding:3px;border:2px solid transparent;border-radius:8px;background:none;color:inherit;font:inherit;cursor:pointer}
 .pg-card-pics button[aria-pressed=true]{border-color:var(--pg-violet)}
 .pg-card-pics button.pg-none{padding:6px 12px;border:1px solid var(--pg-edge)}.pg-card-pics button.pg-none[aria-pressed=true]{border:2px solid var(--pg-violet)}
-.pg-card-pics img{display:block;width:56px;height:56px;object-fit:cover;border-radius:5px}
-.pg-app button.pg-btn{border:1px solid var(--pg-edge);border-radius:8px;background:#ffffff0a;color:inherit;padding:9px 15px;font:inherit;line-height:1.4;cursor:pointer;white-space:nowrap}
+.pg-card-pics img{display:block;width:54px;height:54px;object-fit:cover;border-radius:5px}
+
+.pg-app button.pg-btn{border:1px solid var(--pg-edge-hi);border-radius:8px;background:#ffffff08;color:inherit;padding:8px 14px;font:500 13px/1.35 var(--pg-sans);cursor:pointer;white-space:nowrap;transition:border-color .14s,background .14s}
+.pg-app button.pg-btn:hover:not(:disabled){border-color:var(--pg-violet);background:#ffffff10}
+.pg-app button.pg-btn-sm{padding:4px 10px;font-size:12px;border-radius:6px}
 .pg-app button.pg-primary{background:var(--pg-violet);border-color:var(--pg-violet);color:var(--pg-violet-ink);font-weight:650}
+.pg-app button.pg-primary:hover:not(:disabled){background:#c5a6ff;border-color:#c5a6ff}
 .pg-app button:disabled{opacity:.45;cursor:default}
 .pg-app :focus-visible{outline:2px solid var(--pg-violet);outline-offset:2px}
 .pg-status{font-size:13px;line-height:1.5;color:var(--pg-pencil);min-height:20px;margin-top:6px;white-space:pre-wrap}
 .pg-status:empty{min-height:0;margin:0}
 .pg-status[data-error=true]{color:#ff9db1}
-.pg-scroll{flex:1;min-height:0;overflow-y:auto;padding:var(--pg-row) 18px calc(var(--pg-row) * 2) calc(var(--pg-m) + 14px);line-height:1.5}
-.pg-group{margin-bottom:28px}
-.pg-group h3{font:400 20px/1.2 var(--pg-hand);color:var(--pg-violet);margin:0 0 14px;transform:rotate(-1deg);transform-origin:left}
-.pg-card .pg-inner{padding:0 14px 14px;border-top:1px dashed var(--pg-edge)}
-.pg-form{padding:12px 0 2px;line-height:1.5}
-.pg-form h4{font:400 16px/1.3 var(--pg-hand);color:var(--pg-violet);margin:16px 0 6px}.pg-form h4:first-child{margin-top:2px}
-.pg-field-row{display:grid;grid-template-columns:minmax(90px,150px) 1fr;gap:12px;padding:3px 0;border-bottom:1px solid var(--pg-rule)}
-.pg-label{color:var(--pg-pencil);font-size:13px;padding-top:1px}
-.pg-form ul{margin:4px 0;padding-left:20px}.pg-form p{margin:6px 0}
-@media (max-width:480px){.pg-field-row{grid-template-columns:1fr;gap:0}.pg-label{font-size:12px}}
-.pg-card .pg-inner textarea{min-height:300px;margin-top:12px;font-size:14px;line-height:1.55}
+
+/* ── Notebook & Settings Scroll Views ── */
+.pg-scroll{flex:1;min-height:0;overflow-y:auto;padding:18px 18px 40px;line-height:1.5}
+.pg-group{margin-bottom:24px}
+.pg-group h3{font:700 11px/1.3 var(--pg-mono);letter-spacing:.09em;text-transform:uppercase;color:var(--pg-pencil);margin:0 0 10px;display:flex;align-items:center;gap:8px}
+.pg-group h3::after{content:'';flex:1;height:1px;background:var(--pg-edge)}
+.pg-card .pg-inner textarea{min-height:280px;margin-top:12px;font:13px/1.55 var(--pg-mono)}
 .pg-inner>.pg-row{margin-top:12px}.pg-card label{display:flex;gap:8px;align-items:center;font-size:13px;margin-right:auto}
-.pg-note{font-size:12px;line-height:1.5;color:var(--pg-pencil)}
-/* Make my card: the page you tear out at the end. */
-.pg-make{margin-top:34px;padding-top:22px;border-top:2px dashed #a99ccc55;position:relative}
-.pg-new{margin-left:auto}.pg-new~.pg-bring{margin-left:8px}.pg-new[data-armed=true]{color:#ffc9b8;border-color:#ff9a7a99}
-.pg-bring~.pg-full-btn,.pg-bring~.pg-layout{margin-left:8px}
-.pg-fixbar{padding:8px 18px;border-bottom:1px solid var(--pg-edge);background:var(--pg-desk);line-height:1.4}
-.pg-fix-line{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
-.pg-fix-title{font:400 17px/1.2 var(--pg-hand);color:var(--pg-violet);margin-right:auto}
-.pg-fix-read{display:flex;gap:7px;align-items:center;font-size:13px;cursor:pointer}
+.pg-note{font-size:12.5px;line-height:1.5;color:var(--pg-pencil)}
+
+.pg-make{margin-top:28px;padding-top:22px;border-top:1px solid var(--pg-edge-hi);position:relative}
+.pg-make h3{font:650 20px/1.2 var(--pg-serif);color:#f5f6fb;margin:0 0 6px}
+.pg-make-meter{margin:14px 0}
+.pg-new{margin-left:auto}.pg-new~.pg-bring{margin-left:6px}.pg-new[data-armed=true]{color:#ffc9b8;border-color:#ff9a7a99}
+.pg-bring~.pg-full-btn,.pg-bring~.pg-layout{margin-left:6px}
+
+.pg-fixbar{padding:8px 16px;border-bottom:1px solid var(--pg-edge);background:var(--pg-desk);line-height:1.4}
+.pg-fix-line{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.pg-fix-title{font:650 15px/1.2 var(--pg-serif);color:var(--pg-amber);margin-right:auto}
+.pg-fix-read{display:flex;gap:7px;align-items:center;font-size:12.5px;cursor:pointer}
 .pg-fix-read input{accent-color:var(--pg-violet)}
-.pg-app .pg-fixbar select{width:auto;max-width:240px;padding:4px 8px;font-size:13px}
+.pg-app .pg-fixbar select{width:auto;max-width:220px;padding:4px 8px;font-size:12.5px}
 .pg-fix-note{margin-top:4px}
-.pg-cards-title{font:400 24px/1.2 var(--pg-hand);color:var(--pg-violet);margin:0 0 6px;transform:rotate(-1deg);transform-origin:left}
+
+.pg-cards-title{font:650 22px/1.2 var(--pg-serif);color:#f5f6fb;margin:0 0 6px}
 .pg-card-list{display:flex;flex-direction:column;gap:6px;margin:14px 0 18px}
-.pg-card-pick{display:flex;flex-direction:column;align-items:flex-start;gap:2px;text-align:left;background:var(--pg-card);border:1px solid var(--pg-edge);border-left:3px solid var(--pg-margin);border-radius:4px;color:var(--pg-ink);padding:9px 12px;font:inherit;cursor:pointer;line-height:1.35}
+.pg-card-pick{display:flex;flex-direction:column;align-items:flex-start;gap:3px;text-align:left;background:var(--pg-card);border:1px solid var(--pg-edge);border-left:3px solid var(--pg-violet);border-radius:8px;color:var(--pg-ink);padding:10px 13px;font:inherit;cursor:pointer;line-height:1.35}
 .pg-card-pick:hover{border-color:var(--pg-violet)}
 .pg-confirm{display:flex;gap:8px;flex-wrap:wrap;padding:4px 0 8px 12px}
 .pg-pov-found{flex:1;min-width:200px;align-self:center}
-.pg-pick{border:1px dashed var(--pg-edge);border-radius:8px;padding:4px 14px 12px;margin:12px 0}
+.pg-pick{border:1px dashed var(--pg-edge-hi);border-radius:8px;padding:6px 14px 12px;margin:12px 0}
+
 .pg-cast{margin-top:14px;border-left:3px solid var(--pg-violet);padding:4px 0 4px 14px;line-height:1.45}
 .pg-cast-head{display:flex;align-items:center;gap:8px;margin-bottom:8px}
-.pg-cast-clock{margin-left:auto;color:var(--pg-pencil);font-variant-numeric:tabular-nums;font-size:13px}
+.pg-cast-clock{margin-left:auto;color:var(--pg-pencil);font-variant-numeric:tabular-nums;font-size:12.5px;font-family:var(--pg-mono)}
 .pg-pulse{width:9px;height:9px;border-radius:50%;background:var(--pg-violet);flex-shrink:0}
 .pg-cast-row{display:flex;gap:10px;padding:4px 0}
 .pg-cast-mark{width:16px;text-align:center;flex-shrink:0}
 .pg-cast-row>div{display:flex;flex-direction:column;min-width:0}
 .pg-cast-name{font-weight:600}
-.pg-cast-detail{font-size:13px;color:var(--pg-pencil);overflow-wrap:anywhere}
+.pg-cast-detail{font-size:12.5px;color:var(--pg-pencil);overflow-wrap:anywhere}
 .pg-ok .pg-cast-mark{color:#8fdca2}.pg-bad .pg-cast-mark,.pg-bad .pg-cast-detail{color:#ff9db1}.pg-now .pg-cast-mark{color:var(--pg-violet)}.pg-wait{opacity:.6}
-.pg-cast-warn{font-size:13px;color:#f0b866;margin:8px 0 0}
-.pg-make::before{content:'✂';position:absolute;top:-15px;left:-4px;font-size:18px;color:var(--pg-pencil);background:var(--pg-paper);padding:0 6px}
-.pg-make h3{font:400 24px/1.2 var(--pg-hand);color:var(--pg-violet);margin:0 0 6px;transform:rotate(-1deg);transform-origin:left}
+.pg-cast-warn{font-size:12.5px;color:#f0b866;margin:8px 0 0}
+
 .pg-field{display:flex;flex-direction:column;gap:6px;margin:14px 0}
-.pg-field>span{font-size:13px;font-weight:600}
-.pg-check{display:flex;gap:9px;align-items:flex-start;margin:14px 0;font-size:14px}
+.pg-field>span{font-size:12.5px;font-weight:600;color:#d9deec}
+.pg-check{display:flex;gap:9px;align-items:flex-start;margin:12px 0;font-size:13.5px}
 .pg-check input{margin-top:3px;accent-color:var(--pg-violet)}
-.pg-empty{color:var(--pg-pencil);padding:10px 0 20px;font:400 18px/1.4 var(--pg-hand)}
-.pg-app hr{border:0;border-top:1px dashed var(--pg-edge);margin:22px 0}
+.pg-empty{color:var(--pg-pencil);padding:18px;border:1px dashed var(--pg-edge);border-radius:9px;font-size:13.5px;text-align:center}
+.pg-app hr{border:0;border-top:1px solid var(--pg-edge);margin:22px 0}
 .pg-credit{margin-top:22px}
 .pg-app [hidden]{display:none!important}
-.pg-full-btn{margin-left:auto;display:flex;align-items:center;gap:6px;background:none;border:1px solid var(--pg-edge);border-radius:8px;color:var(--pg-pencil);padding:5px 10px;font:inherit;font-size:13px;line-height:1.3;cursor:pointer;flex-shrink:0}
+
+.pg-full-btn{display:flex;align-items:center;gap:6px;background:#161925;border:1px solid var(--pg-edge);border-radius:8px;color:var(--pg-pencil);padding:5px 10px;font:500 12.5px/1.3 var(--pg-sans);cursor:pointer;flex-shrink:0}
 .pg-full-btn:hover{color:var(--pg-ink);border-color:var(--pg-violet)}
-.pg-full-btn svg{width:16px;height:16px}
-/* Full screen: Paige over the whole window, with a comfortable reading width and a little bigger type. */
+.pg-full-btn svg{width:15px;height:15px}
+
+/* ── Full Screen & Split Studio Layout ── */
 .pg-panes{flex:1;min-height:0;display:flex;flex-direction:column}
-.pg-layout{display:flex;border:1px solid var(--pg-edge);border-radius:8px;overflow:hidden;font-size:13px;margin-left:auto;flex-shrink:0}
-.pg-layout button{background:none;border:0;color:var(--pg-pencil);padding:5px 10px;font:inherit;cursor:pointer;line-height:1.3}
-.pg-layout button[aria-pressed=true]{background:var(--pg-violet);color:var(--pg-violet-ink);font-weight:600}
-.pg-layout+.pg-full-btn{margin-left:8px}
-/* Side by side: chat (or settings) on the left, the notebook on the right. */
-.pg-app.pg-full.pg-split,.pg-app.pg-full.pg-wide{max-width:none;border:0}
-.pg-app.pg-split .pg-panes{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(320px,1fr)}
+.pg-layout{display:flex;border:1px solid var(--pg-edge);border-radius:8px;overflow:hidden;font-size:12.5px;flex-shrink:0;background:#161925}
+.pg-layout button{background:none;border:0;color:var(--pg-pencil);padding:5px 10px;font:500 12.5px/1.3 var(--pg-sans);cursor:pointer}
+.pg-layout button[aria-pressed=true]{background:var(--pg-violet);color:var(--pg-violet-ink);font-weight:650}
+.pg-layout+.pg-full-btn{margin-left:6px}
+
+.pg-app.pg-full.pg-split,.pg-app.pg-full.pg-board-max{max-width:none;border:0}
+.pg-app.pg-full.pg-wide{max-width:1120px}
+.pg-app.pg-split .pg-panes{display:grid;grid-template-columns:minmax(340px,.88fr) minmax(430px,1.18fr)}
 .pg-app.pg-split .pg-panes>.pg-view{min-height:0}
-.pg-app.pg-split #pg-sheet-view{border-left:1px solid var(--pg-edge)}
+.pg-app.pg-split #pg-sheet-view,.pg-app.pg-split #pg-board-view{border-left:1px solid var(--pg-edge)}
 .pg-app.pg-split .pg-panes>.pg-view:not([hidden]){grid-row:1}
-.pg-app.pg-full{width:100%;max-width:900px;font-size:16px;--pg-row:28px;--pg-m:56px;border-left:1px solid var(--pg-edge);border-right:1px solid var(--pg-edge)}
-.pg-app.pg-full .pg-top{padding-top:18px}
-.pg-app.pg-full .pg-title{font-size:40px}
-.pg-app.pg-typing .pg-top{display:none}.pg-app.pg-typing .pg-tabs{padding-top:6px}
+.pg-app.pg-board-max .pg-board-scroll{padding:20px 28px 38px}
+.pg-app.pg-board-max .pg-board-svg{max-height:600px}
+@media (min-width:960px){
+  .pg-app.pg-board-max .pg-board-body{display:grid;grid-template-columns:minmax(0,1.58fr) minmax(320px,1fr);gap:22px;align-items:start}
+  .pg-app.pg-board-max .pg-board-side>.pg-board-sec:first-child{margin-top:0}
+}
+.pg-app.pg-full{width:100%;max-width:980px;font-size:15px;border-left:1px solid var(--pg-edge);border-right:1px solid var(--pg-edge)}
+.pg-app.pg-full .pg-top{padding-top:15px}
+.pg-app.pg-full .pg-title{font-size:25px}
+.pg-app.pg-typing .pg-top{display:none}.pg-app.pg-typing .pg-tabs{padding-top:4px}
+
 @media (max-width:759px){.pg-full-btn:not(.pg-bring):not(.pg-new){display:none}}
-@media (max-width:480px){.pg-bring,.pg-new{padding:5px 8px}.pg-fixbar{padding:8px 12px}}
-@media (max-width:480px){.pg-app{--pg-m:26px}.pg-top{padding:12px 14px 2px}.pg-sub{display:none}.pg-log{padding-right:14px;padding-left:calc(var(--pg-m) + 10px)}.pg-scroll{padding-right:14px;padding-left:calc(var(--pg-m) + 10px)}.pg-compose{padding:8px 12px max(12px,env(safe-area-inset-bottom))}.pg-tabs{padding:6px 10px 0}.pg-mode{margin-left:0}}
-@media (prefers-reduced-motion:no-preference){.pg-pulse{animation:pg-pulse 1.2s ease-in-out infinite}@keyframes pg-pulse{50%{opacity:.25;transform:scale(.7)}}.pg-now .pg-cast-mark{display:inline-block;animation:pg-scribble 1.1s ease-in-out infinite}.pg-card.pg-new{animation:pg-pin .6s ease-out}@keyframes pg-pin{from{transform:translateY(-8px) rotate(-1deg);opacity:.3}to{transform:none;opacity:1}}.pg-working svg{animation:pg-scribble 1.1s ease-in-out infinite}@keyframes pg-scribble{0%,100%{transform:translate(0,0) rotate(0)}25%{transform:translate(3px,-1px) rotate(6deg)}50%{transform:translate(6px,1px) rotate(-3deg)}75%{transform:translate(3px,0) rotate(4deg)}}}
+@media (max-width:480px){
+  .pg-bring,.pg-new{padding:5px 8px}.pg-fixbar{padding:8px 12px}
+  .pg-top{padding:10px 12px 4px}.pg-sub{display:none}
+  .pg-log{padding:14px 12px 18px}.pg-scroll,.pg-board-scroll{padding:14px 12px 28px}
+  .pg-compose{padding:8px 12px max(12px,env(safe-area-inset-bottom))}
+  .pg-tabs{padding:4px 8px 0}.pg-tabs button{padding:6px 10px;font-size:12.5px}
+  .pg-mode{margin-left:0}
+}
+@media (prefers-reduced-motion:no-preference){
+  .pg-pulse{animation:pg-pulse 1.2s ease-in-out infinite}
+  @keyframes pg-pulse{50%{opacity:.25;transform:scale(.7)}}
+  .pg-now .pg-cast-mark{display:inline-block;animation:pg-scribble 1.1s ease-in-out infinite}
+  .pg-card.pg-new{animation:pg-pin .45s ease-out}
+  @keyframes pg-pin{from{transform:translateY(-6px);opacity:.35}to{transform:none;opacity:1}}
+  .pg-working svg{animation:pg-scribble 1.1s ease-in-out infinite}
+  @keyframes pg-scribble{0%,100%{transform:translate(0,0) rotate(0)}25%{transform:translate(2px,-1px) rotate(5deg)}50%{transform:translate(5px,1px) rotate(-3deg)}75%{transform:translate(2px,0) rotate(3deg)}}
+}
 `;
 
 const TYPE_ORDER: BlockType[] = [...BLOCK_TYPES];
 const COMMANDS: [string, string, string][] = [['Skip', 'skip', 'Leave this part empty and move on'], ['You decide', 'you decide', 'Paige fills it in from what you have so far'], ['Back', 'back', 'Reopen the last part'], ['What’s done', 'sheet', 'Paige lists everything finished so far'], ['Next', 'next', 'Finish this piece and pick the next one'], ['Done', 'done', 'Wrap up with what you have']];
 
+type ViewKey = 'chat' | 'board' | 'sheet' | 'settings';
+
 export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: number } = {}) {
   let closed = false, busy = false, remoteBusy = false, session: Session | null = null, snapshot: Snapshot | null = null;
   let streaming: { node: HTMLElement; text: string } | null = null;
-  // True from the start of Paige's reply until you scroll or type, so nothing yanks you away from where you're reading.
   let keepReading = false;
   let castTimer: ReturnType<typeof setInterval> | null = null;
   const rpc = createRpc(ctx, (next, nextBusy) => { if (closed) return; remoteBusy = nextBusy; if (!busy) { session = next; render(); } });
-  const tab = ctx.ui.registerDrawerTab({ id: 'paige', title: 'Paige', shortName: 'Paige', description: 'Build characters, a scenario and lore with Paige, then make the card', keywords: ['character', 'card', 'lorebook', 'scenario', 'creator', 'persona', 'writing'],
-    iconSvg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 3h10a1.5 1.5 0 0 1 1.5 1.5v15a1.5 1.5 0 0 1-1.5 1.5h-10z"/><path d="M4 6.5h4M4 10.5h4M4 14.5h4M4 18.5h4"/><path d="M10.5 8l1.2-1.6 1.3 1.2 1.3-1.2 1.2 1.6v1.6h-5z"/><path d="M10.5 13.5h5M10.5 16.5h3.5"/></svg>' });
+  const tab = ctx.ui.registerDrawerTab({
+    id: 'paige', title: 'Paige', shortName: 'Paige',
+    description: 'Build characters, a scenario and lore with Paige, map how they fit on the Board, then make the card',
+    keywords: ['character', 'card', 'lorebook', 'scenario', 'creator', 'persona', 'writing', 'board'],
+    iconSvg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><circle cx="5" cy="6" r="2"/><circle cx="19" cy="6" r="2"/><circle cx="5" cy="18" r="2"/><circle cx="19" cy="18" r="2"/><path d="M6.7 7.3 9.7 10M17.3 7.3 14.3 10M6.7 16.7 9.7 14M17.3 16.7 14.3 14"/></svg>',
+  });
   const removeStyle = ctx.dom.addStyle(STYLES);
   const app = el('div', undefined, 'pg-app'); tab.root.append(app);
-  // Full screen uses Lumiverse's pop-up window, sized to fill the app (any extension may open one; the
-  // full-window layer needs an extra permission). The live panel moves into it and back, so nothing reloads.
+
   let modal: { root: HTMLElement; dismiss(): void; onDismiss(handler: () => void): () => void } | null = null;
   let full = false;
+  let boardCtrl: ReturnType<typeof createBoardView> | null = null;
+  type LayoutMode = 'split' | 'board' | 'wide';
+  let layout: LayoutMode = (() => { try { const v = localStorage.getItem('paige.layout'); return v === 'wide' || v === 'board' ? v : 'split'; } catch { return 'split'; } })();
+  let current: ViewKey = 'chat';
+  let rightPane: 'board' | 'sheet' = (() => { try { return localStorage.getItem('paige.right') === 'sheet' ? 'sheet' : 'board'; } catch { return 'board'; } })();
   const canFull = typeof (ctx.ui as { showModal?: unknown }).showModal === 'function';
   const fullPref = () => { try { return localStorage.getItem('paige.full') === '1'; } catch { return false; } };
   function setFull(on: boolean, remember = true) {
     if (closed || on === full || (on && !canFull)) return;
-    // Moving the panel resets its scroll, so remember where you were reading in each tab.
-    const places = [...app.querySelectorAll<HTMLElement>('.pg-log, .pg-scroll')].map(node => [node, node.scrollTop] as const);
+    const places = [...app.querySelectorAll<HTMLElement>('.pg-log, .pg-scroll, .pg-board-scroll')].map(node => [node, node.scrollTop] as const);
     if (on) {
       try { modal = ctx.ui.showModal({ title: 'Paige', width: 4000, maxHeight: 4000, persistent: true }); }
       catch { notify('Lumiverse wouldn’t open a full-screen window for Paige.', true); return; }
-      // Paige has her own header and close button, so the pop-up's frame steps aside and she fills it.
       const body = modal.root.parentElement, box = body?.parentElement;
       if (box && body) {
-        box.style.height = box.style.maxHeight; box.style.background = '#100e15';
+        box.style.height = box.style.maxHeight; box.style.background = '#0a0c12';
         (box.firstElementChild as HTMLElement | null)?.style.setProperty('display', 'none');
         Object.assign(body.style, { padding: '0', overflow: 'hidden', display: 'flex', flexDirection: 'column', minHeight: '0' });
       }
@@ -401,44 +825,68 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     if (remember) { try { localStorage.setItem('paige.full', on ? '1' : '0'); } catch { /* not kept */ } }
     fitSoon();
   }
-  const onKey = (e: KeyboardEvent) => { if (full && e.key === 'Escape' && !e.defaultPrevented) { e.preventDefault(); setFull(false); } };
+  const onKey = (e: KeyboardEvent) => {
+    if (!full || e.key !== 'Escape' || e.defaultPrevented) return;
+    e.preventDefault();
+    if (layout === 'board') { layout = 'split'; current = 'chat'; rightPane = 'board'; try { localStorage.setItem('paige.layout', 'split'); } catch { /* not kept */ } applyLayout(); }
+    else setFull(false);
+  };
   document.addEventListener('keydown', onKey);
-  // Opening Paige's tab goes straight to full screen if that's how you left her (on a big enough screen).
   const offActivate = typeof tab.onActivate === 'function' ? tab.onActivate(() => { if (fullPref() && window.innerWidth >= 760) setFull(true, false); }) : () => {};
 
-  // ── Header and tabs ──
+  // ── Header and Navigation ──
   const top = el('div', undefined, 'pg-top');
-  const title = el('h1', 'Paige', 'pg-title'); title.insertAdjacentHTML('afterbegin', '<svg class="pg-crown" viewBox="0 0 22 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 13 3.5 3l5 5 3-6 3 6 5-5L21 13z"/></svg>');
-  const heading = el('div'); heading.append(title);
-  const sub = el('p', 'Your notebook for characters, scenarios and lore. When it’s full, it becomes a card.', 'pg-sub');
-  // Full screen: the same live panel moves into a layer over the whole app and back, so nothing reloads.
+  const brand = el('div', undefined, 'pg-brand');
+  const mark = el('span', undefined, 'pg-mark');
+  mark.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><circle cx="5" cy="6" r="1.8"/><circle cx="19" cy="6" r="1.8"/><circle cx="19" cy="18" r="1.8"/><path d="M6.6 7.2 9.6 10M17.4 7.2 14.4 10M17.4 16.8 14.4 14"/></svg>';
+  const title = el('h1', 'Paige', 'pg-title');
+  brand.append(mark, title);
+  const sub = el('p', 'Cast board, character dossiers, and lore — built live into a card.', 'pg-sub');
+
   const fullButton = el('button', undefined, 'pg-full-btn'); fullButton.type = 'button';
   const fullLabel = el('span');
   const setFullLook = (on: boolean) => {
-    fullButton.innerHTML = on ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></svg>' : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>';
-    fullLabel.textContent = on ? 'Back to the side panel' : 'Full screen';
-    fullButton.append(fullLabel); fullButton.title = on ? 'Put Paige back in the side panel (Esc)' : 'Open Paige over the whole window';
+    fullButton.innerHTML = on
+      ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></svg>'
+      : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>';
+    fullLabel.textContent = on ? 'Back to side panel' : 'Full screen';
+    fullButton.append(fullLabel);
+    fullButton.title = on ? 'Put Paige back in the side panel (Esc)' : 'Open Paige over the whole window';
   };
   setFullLook(false);
   fullButton.addEventListener('click', () => setFull(!full));
-  // In full screen: chat and notebook side by side, or one wide chat. Remembered.
-  let layout: 'split' | 'wide' = (() => { try { return localStorage.getItem('paige.layout') === 'wide' ? 'wide' : 'split'; } catch { return 'split'; } })();
-  let current: 'chat' | 'sheet' | 'settings' = 'chat';
+
+  const LAYOUT_OPTIONS: [LayoutMode, string, string][] = [
+    ['split', 'Side by side', 'Chat on the left, Story Board or Notebook on the right'],
+    ['board', 'Full board', 'Expand the Story Board across the whole window'],
+    ['wide', 'Wide chat', 'One wide column across the window'],
+  ];
   const layoutSwitch = el('div', undefined, 'pg-layout'); layoutSwitch.setAttribute('role', 'group'); layoutSwitch.setAttribute('aria-label', 'Full screen layout');
-  const layoutButtons = (['split', 'wide'] as const).map(kind => {
-    const b = el('button', kind === 'split' ? 'Side by side' : 'One wide chat'); b.type = 'button';
-    b.title = kind === 'split' ? 'Chat on the left, notebook on the right' : 'The chat fills the whole window';
-    b.addEventListener('click', () => { layout = kind; try { localStorage.setItem('paige.layout', kind); } catch { /* not kept */ } applyLayout(); });
+  const layoutButtons = LAYOUT_OPTIONS.map(([kind, label, hint]) => {
+    const b = el('button', label); b.type = 'button'; b.title = hint;
+    b.addEventListener('click', () => {
+      layout = kind;
+      if (kind === 'board') current = 'board';
+      else if (kind === 'split' && current === 'board') { current = 'chat'; rightPane = 'board'; }
+      try { localStorage.setItem('paige.layout', kind); } catch { /* not kept */ }
+      applyLayout();
+    });
     layoutSwitch.append(b); return b;
   });
   function applyLayout() {
     const split = full && layout === 'split';
-    app.classList.toggle('pg-split', split); app.classList.toggle('pg-wide', full && layout === 'wide');
-    layoutButtons.forEach((b, i) => b.setAttribute('aria-pressed', String((['split', 'wide'] as const)[i] === layout)));
+    const boardMax = full && layout === 'board';
+    app.classList.toggle('pg-split', split);
+    app.classList.toggle('pg-board-max', boardMax);
+    app.classList.toggle('pg-wide', full && layout === 'wide');
+    if (boardMax) current = 'board';
+    layoutButtons.forEach((b, i) => b.setAttribute('aria-pressed', String(LAYOUT_OPTIONS[i][0] === layout)));
     layoutSwitch.hidden = !full;
+    boardCtrl?.render(session?.blocks ?? []);
     show(current);
   }
   layoutSwitch.hidden = true;
+
   const bringButton = el('button', 'Bring a card', 'pg-full-btn pg-bring'); bringButton.type = 'button';
   bringButton.title = 'Bring a card you’ve played back to Paige to fix it';
   bringButton.insertAdjacentHTML('afterbegin', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 4.5l5 5L9 20H4v-5z"/><path d="M12.5 6.5l5 5"/></svg>');
@@ -447,35 +895,119 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
   startOver.title = 'Clear the chat and notebook for a new card. Cards you already made stay in Lumiverse.';
   startOver.insertAdjacentHTML('afterbegin', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.4-5.7"/><path d="M4 4v4h4"/></svg>');
   startOver.append(startOverLabel);
-  top.append(heading, sub, startOver, bringButton, layoutSwitch, fullButton);
+  top.append(brand, sub, startOver, bringButton, layoutSwitch, fullButton);
+
   const tabs = el('div', undefined, 'pg-tabs'); tabs.setAttribute('role', 'tablist');
-  const views: Record<'chat' | 'sheet' | 'settings', HTMLElement> = { chat: el('section', undefined, 'pg-view'), sheet: el('section', undefined, 'pg-view'), settings: el('section', undefined, 'pg-view') };
+  const views: Record<ViewKey, HTMLElement> = {
+    chat: el('section', undefined, 'pg-view'),
+    board: el('section', undefined, 'pg-view pg-board-surface'),
+    sheet: el('section', undefined, 'pg-view'),
+    settings: el('section', undefined, 'pg-view'),
+  };
+  views.board.id = 'pg-board-view';
   views.sheet.id = 'pg-sheet-view';
-  const tabButtons = {} as Record<keyof typeof views, HTMLButtonElement>;
-  function show(name: keyof typeof views) {
-    current = name;
+  const tabButtons = {} as Record<ViewKey, HTMLButtonElement>;
+
+  function show(name: ViewKey) {
     cardsView.hidden = true; tabs.hidden = false;
-    // Side by side keeps the notebook open on the right, so the left side shows the chat or settings.
     const split = app.classList.contains('pg-split');
-    const left = split && name === 'sheet' ? 'chat' : name;
-    for (const [key, view] of Object.entries(views) as [keyof typeof views, HTMLElement][]) { view.hidden = key !== left && !(split && key === 'sheet'); tabButtons[key].setAttribute('aria-selected', String(key === left)); }
-    tabButtons.sheet.hidden = split;
-    try { localStorage.setItem('paige.tab', name); } catch { /* not kept */ }
-    if (left === 'chat' && !keepReading) log.scrollTop = log.scrollHeight;
+    if (split && (name === 'board' || name === 'sheet')) {
+      rightPane = name;
+      try { localStorage.setItem('paige.right', rightPane); } catch { /* not kept */ }
+      if (current !== 'settings') current = 'chat';
+    } else {
+      current = name;
+      if (name === 'board' || name === 'sheet') {
+        rightPane = name;
+        try { localStorage.setItem('paige.right', rightPane); } catch { /* not kept */ }
+      }
+    }
+
+    const left: ViewKey = split ? (current === 'settings' ? 'settings' : 'chat') : current;
+    for (const [key, view] of Object.entries(views) as [ViewKey, HTMLElement][]) {
+      const visible = split ? (key === left || key === rightPane) : key === current;
+      view.hidden = !visible;
+      tabButtons[key].setAttribute('aria-selected', String(split ? key === left : key === current));
+      if (split && key === rightPane) tabButtons[key].dataset.splitRight = 'true';
+      else delete tabButtons[key].dataset.splitRight;
+    }
+    try { localStorage.setItem('paige.tab', current); } catch { /* not kept */ }
+    if ((left === 'chat' || current === 'chat') && !keepReading) log.scrollTop = log.scrollHeight;
     fitSoon();
   }
-  for (const [key, label] of [['chat', 'Chat'], ['sheet', 'Notebook'], ['settings', 'Settings']] as const) {
-    const b = el('button', label); b.type = 'button'; b.setAttribute('role', 'tab'); b.addEventListener('click', () => show(key));
+
+  for (const [key, label] of [['chat', 'Chat'], ['board', 'Board'], ['sheet', 'Notebook'], ['settings', 'Settings']] as const) {
+    const b = el('button', label); b.type = 'button'; b.setAttribute('role', 'tab');
+    b.addEventListener('click', () => {
+      if (full && layout === 'board' && key !== 'board') {
+        layout = 'split';
+        try { localStorage.setItem('paige.layout', 'split'); } catch { /* not kept */ }
+        if (key === 'sheet') { current = 'chat'; rightPane = 'sheet'; }
+        else current = key;
+        applyLayout();
+        return;
+      }
+      show(key);
+    });
     tabButtons[key] = b; tabs.append(b);
   }
-  // Picking a card to bring back: its own page, over the tabs, until a card is picked or Cancel.
+  openBoardFromChat = () => show('board');
+
   const cardsView = el('section', undefined, 'pg-view pg-cards'); cardsView.hidden = true;
-  const panes = el('div', undefined, 'pg-panes'); panes.append(views.chat, views.settings, views.sheet, cardsView);
+  const panes = el('div', undefined, 'pg-panes');
+  panes.append(views.chat, views.settings, views.board, views.sheet, cardsView);
   app.append(top, tabs, panes);
+
+  // ── Live Story Board ──
+  const boardScroll = el('div', undefined, 'pg-board-scroll');
+  function openBlockOnSheet(blockId: string) {
+    if (full && layout === 'board') {
+      layout = 'split'; current = 'chat'; rightPane = 'sheet';
+      try { localStorage.setItem('paige.layout', 'split'); } catch { /* not kept */ }
+      applyLayout();
+    } else {
+      show('sheet');
+    }
+    requestAnimationFrame(() => {
+      const target = pieces.querySelector<HTMLDetailsElement>(`details[data-id="${CSS.escape(blockId)}"]`);
+      if (!target) return;
+      target.open = true;
+      target.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      target.classList.add('pg-flash');
+      setTimeout(() => target.classList.remove('pg-flash'), 1500);
+    });
+  }
+  function toggleFullBoard() {
+    if (!full) {
+      if (canFull) {
+        layout = 'board'; current = 'board';
+        try { localStorage.setItem('paige.layout', 'board'); } catch { /* not kept */ }
+        setFull(true);
+      } else {
+        show('board');
+      }
+      return;
+    }
+    if (layout !== 'board') {
+      layout = 'board'; current = 'board';
+      try { localStorage.setItem('paige.layout', 'board'); } catch { /* not kept */ }
+      applyLayout();
+    } else {
+      layout = 'split'; current = 'chat'; rightPane = 'board';
+      try { localStorage.setItem('paige.layout', 'split'); } catch { /* not kept */ }
+      applyLayout();
+    }
+  }
+  boardCtrl = createBoardView({
+    onOpenBlock: openBlockOnSheet,
+    isExpanded: () => full && layout === 'board',
+    onToggleExpand: canFull ? toggleFullBoard : undefined,
+  });
+  boardScroll.append(boardCtrl.root);
+  views.board.append(boardScroll);
 
   // ── Chat ──
   const log = el('div', undefined, 'pg-log pg-page'); log.setAttribute('aria-live', 'polite');
-  // Any scroll you make yourself hands control back.
   for (const kind of ['wheel', 'touchmove']) log.addEventListener(kind, () => { if (!streaming) keepReading = false; }, { passive: true });
   const compose = el('div', undefined, 'pg-compose');
   const chips = el('div', undefined, 'pg-chips');
@@ -499,21 +1031,21 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
   const retryButton = el('button', '↻ Retry', 'pg-retry'); retryButton.type = 'button'; retryButton.title = 'Take back Paige’s last reply and ask again';
   chips.insertBefore(retryButton, mode);
   const status = el('div', undefined, 'pg-status'); status.setAttribute('role', 'status');
-  // A picture to send with the next message: the button, pasting, or dropping one on the chat.
+
   const picButton = el('button', undefined, 'pg-icon-btn pg-pic-btn'); picButton.type = 'button';
   picButton.title = 'Send a picture: a character, a place or a mood'; picButton.setAttribute('aria-label', 'Add a picture');
   picButton.insertAdjacentHTML('afterbegin', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.8"/><path d="M21 16l-5-5-8 8"/></svg>');
   const picFile = el('input'); picFile.type = 'file'; picFile.accept = 'image/*'; picFile.hidden = true;
   const pending = el('div', undefined, 'pg-pending'); pending.hidden = true;
   let pendingPicture: { data: string; mime: PictureMime; url: string } | null = null;
-  // One rounded bar: picture on the left, the box in the middle with all the room, Send (or Stop) on the right.
   const row = el('div', undefined, 'pg-inputbar'); row.append(picButton, box, sendButton, stopButton);
   compose.append(chips, pending, row, status, picFile);
+
   const showPending = () => {
     pending.replaceChildren(); pending.hidden = !pendingPicture;
     if (!pendingPicture) { box.placeholder = 'Answer Paige…'; return; }
     const img = el('img'); img.src = pendingPicture.url; img.alt = 'Picture to send';
-    const drop = el('button', 'Remove', 'pg-btn'); drop.type = 'button';
+    const drop = el('button', 'Remove', 'pg-btn pg-btn-sm'); drop.type = 'button';
     drop.addEventListener('click', () => { pendingPicture = null; showPending(); });
     pending.append(img, el('span', 'Goes with your next message.'), drop);
     box.placeholder = 'Who or what is it?';
@@ -532,7 +1064,7 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
   views.chat.addEventListener('dragover', e => { if ([...(e.dataTransfer?.items ?? [])].some(i => i.kind === 'file')) { e.preventDefault(); app.classList.add('pg-dropping'); } });
   views.chat.addEventListener('dragleave', e => { if (e.target === views.chat || !views.chat.contains(e.relatedTarget as Node)) app.classList.remove('pg-dropping'); });
   views.chat.addEventListener('drop', e => { app.classList.remove('pg-dropping'); const file = e.dataTransfer?.files?.[0]; if (file) { e.preventDefault(); void takePicture(file); } });
-  // When a card is back for fixes: which card, and the switch that lets Paige read one of its chats.
+
   const fixBar = el('div', undefined, 'pg-fixbar'); fixBar.hidden = true;
   const fixTitle = el('span', '', 'pg-fix-title');
   const readBox = el('input'); readBox.type = 'checkbox';
@@ -542,27 +1074,21 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
   reachPick.title = 'How far back Paige reads. Further back costs more on every message.';
   for (const r of REACHES) { const o = el('option', REACH_NAMES[r]); o.value = r; reachPick.append(o); }
   const readNote = el('div', '', 'pg-note pg-fix-note');
-  // Send Paige the full prompt the main model gets for that chat, so she can tell card problems from preset or extension ones.
-  const seeButton = el('button', 'What the model sees', 'pg-btn'); seeButton.type = 'button'; seeButton.hidden = true;
+  const seeButton = el('button', 'What the model sees', 'pg-btn pg-btn-sm'); seeButton.type = 'button'; seeButton.hidden = true;
   seeButton.title = 'Send Paige the full prompt your main model gets for this chat: the preset, the card, the lorebook and extensions. Sent once, with your next message.';
   seeButton.addEventListener('click', () => void sendDryRun());
   askForDryRun = what => void sendDryRun(`Here’s another look at what my main model sees. You wanted to check: ${what}`);
   const fixLine = el('div', undefined, 'pg-fix-line'); fixLine.append(fixTitle, readRow, chatPick, reachPick, seeButton);
   fixBar.append(fixLine, readNote);
   views.chat.append(fixBar, log, compose);
+
   const grow = () => {
     const room = Math.max(44, Math.min(180, Math.floor((app.clientHeight || 600) * 0.36)));
     box.style.height = 'auto'; box.style.height = `${Math.min(box.scrollHeight, room)}px`;
   };
   box.addEventListener('input', grow);
-  // Paige always fills exactly the visible part of the screen, so only her chat scrolls, never the drawer around
-  // it (a redraw used to throw the drawer back to the top). On iOS the keyboard slides over the page without
-  // resizing it, so while typing the visible part is what the keyboard leaves, with the newest message just
-  // above the box.
+
   const view = (globalThis as { visualViewport?: VisualViewport }).visualViewport;
-  // Lumiverse works out the visible part and the keyboard itself and publishes them as CSS variables. In its iOS
-  // app the page doesn't scroll to the box, and iOS reports wrong viewport numbers there (they stick after the
-  // keyboard closes), so Lumiverse's numbers come first; the browser's are only for hosts that don't publish them.
   const hostNumber = (name: string): number | null => {
     const value = parseFloat(getComputedStyle(document.documentElement).getPropertyValue(name));
     return Number.isFinite(value) ? value : null;
@@ -584,7 +1110,6 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
   const fit = () => {
     if (closed) return;
     if (full) {
-      // Full screen fills the window; while typing on a touch screen, only the part the keyboard leaves.
       const keepFull = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
       app.style.minHeight = '0'; app.style.height = '100%';
       if (!streaming && !keepReading && keepFull) log.scrollTop = log.scrollHeight;
@@ -596,35 +1121,29 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     const visibleTop = area.top, visibleBottom = area.top + area.height;
     const typing = document.activeElement === box && area.keyboard > 60;
     app.classList.toggle('pg-typing', typing);
-    // If the drawer is scrolled so Paige's top is off screen, bring it back first.
     const outer = scroller();
     const above = visibleTop - app.getBoundingClientRect().top;
     if (outer && above > 1) outer.scrollTop -= above;
-    const top = Math.max(app.getBoundingClientRect().top, visibleTop);
+    const topPos = Math.max(app.getBoundingClientRect().top, visibleTop);
     app.style.minHeight = '0';
-    app.style.height = `${Math.max(260, Math.round(visibleBottom - top))}px`;
-    // Anything the drawer adds below Paige (padding, a bar) comes off her height, so nothing is left to scroll.
+    app.style.height = `${Math.max(260, Math.round(visibleBottom - topPos))}px`;
     const over = app.getBoundingClientRect().bottom - visibleBottom;
-    if (over > 1) app.style.height = `${Math.max(260, Math.round(visibleBottom - top - over))}px`;
-    // Padding the drawer puts under Paige would still let the drawer itself scroll a little; take that off too.
+    if (over > 1) app.style.height = `${Math.max(260, Math.round(visibleBottom - topPos - over))}px`;
     const spare = outer ? outer.scrollHeight - outer.clientHeight : 0;
     if (spare > 1) app.style.height = `${Math.max(260, app.getBoundingClientRect().height - spare)}px`;
     grow();
     if (!streaming && !keepReading && (atBottom || typing)) log.scrollTop = log.scrollHeight;
   };
-  // iOS moves the page a moment after the keyboard opens or closes, so look again once it has settled.
-  function fitSoon() { fit(); fitTimers.forEach(clearTimeout); fitTimers = [120, 350, 700].map(ms => setTimeout(fit, ms)); };
+  function fitSoon() { fit(); fitTimers.forEach(clearTimeout); fitTimers = [120, 350, 700].map(ms => setTimeout(fit, ms)); }
   view?.addEventListener('resize', fitSoon);
   view?.addEventListener('scroll', fit);
   window.addEventListener('resize', fitSoon);
   window.addEventListener('lumiverse:keyboard-viewport', fitSoon);
   box.addEventListener('focus', () => { keepReading = false; fitSoon(); });
   box.addEventListener('blur', () => setTimeout(fitSoon, 50));
-  // Showing the drawer tab, or switching tabs inside Paige, changes where she sits.
   const seen = typeof ResizeObserver === 'function' ? new ResizeObserver(() => fitSoon()) : null;
   seen?.observe(tab.root);
   box.addEventListener('keydown', e => {
-    // Enter sends on a keyboard; on a phone the return key makes a new line and Send sends.
     const touch = matchMedia?.('(pointer: coarse)').matches;
     if (e.key === 'Enter' && !e.shiftKey && (!touch || e.metaKey || e.ctrlKey)) { e.preventDefault(); void sendText(box.value); }
   });
@@ -632,12 +1151,13 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
   stopButton.addEventListener('click', () => void rpc.request('stop').catch(() => {}));
   retryButton.addEventListener('click', () => void talk('retry'));
 
-  // ── Notebook (the Sheet) ──
+  // ── Notebook (Case Dossiers + Make My Card) ──
   const sheetScroll = el('div', undefined, 'pg-scroll pg-page');
   const pieces = el('div');
   const make = el('section', undefined, 'pg-make');
   const makeTitle = el('h3', 'Make my card');
-  const makeHint = el('p', 'Tears this notebook out into a card. The main character goes in the description, the scenario in the scenario field, and everyone and everything else in the card’s lorebook. Kept first messages become the greetings.', 'pg-note');
+  const makeHint = el('p', 'Builds your card from these dossiers: the main character goes in the description, the scenario in the scenario field, and everyone and everything else in the card’s lorebook. Kept first messages become the greetings.', 'pg-note');
+  const makeMeterSlot = el('div', undefined, 'pg-make-meter');
   const cardName = el('input'); cardName.type = 'text'; cardName.maxLength = 120;
   const nameField = el('label', undefined, 'pg-field'); nameField.append(el('span', 'Card name'), cardName);
   const looks = el('input'); looks.type = 'checkbox';
@@ -645,7 +1165,6 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
   looks.addEventListener('change', () => { try { localStorage.setItem('paige.looks', looks.checked ? '1' : '0'); } catch { /* not kept */ } });
   const looksText = el('span', 'Also send everyone’s looks to LumiCast, so they show up in Lumi Studio ready to draw');
   const looksRow = el('label', undefined, 'pg-check'); looksRow.append(looks, looksText);
-  // Changed looks only go again when asked: LumiCast makes a second profile rather than touch one you may have tweaked.
   const lookAgain = el('input'); lookAgain.type = 'checkbox';
   const lookAgainText = el('span', '');
   const lookAgainRow = el('label', undefined, 'pg-check'); lookAgainRow.append(lookAgain, lookAgainText); lookAgainRow.hidden = true;
@@ -654,20 +1173,18 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
   const resendButton = el('button', 'Choose who to send', 'pg-btn'); resendButton.type = 'button';
   const makeStatus = el('div', undefined, 'pg-status'); makeStatus.setAttribute('role', 'status');
   const makeRow = el('div', undefined, 'pg-row'); makeRow.append(makeButton, resendButton);
-  // Choose who to send: pick who. Anyone who didn't make it last time starts ticked.
   const pick = el('div', undefined, 'pg-pick'); pick.hidden = true;
-  // LumiCast's progress, one line per person.
   const cast = el('div', undefined, 'pg-cast'); cast.hidden = true; cast.setAttribute('role', 'status');
   const copyBox = el('input'); copyBox.type = 'checkbox';
   const copyRow = el('label', undefined, 'pg-check'); copyRow.append(copyBox, el('span', 'Save as a copy instead. The original card stays exactly as it is, for chats you don’t want changed.'));
   copyRow.hidden = true;
   copyBox.addEventListener('change', () => { if (copyBox.checked && !cardName.value && session?.source) cardName.value = `${session.source.name} (fixed)`; renderSheet(); });
   const unsaved = el('div', undefined, 'pg-unsaved'); unsaved.setAttribute('role', 'status');
-  // Use one of the pictures from the chat as the card's picture. Off unless you pick one.
   let cardPicture = '';
   const cardPics = el('div', undefined, 'pg-card-pics'); cardPics.setAttribute('role', 'group'); cardPics.setAttribute('aria-label', 'Card picture');
   const cardPicField = el('div', undefined, 'pg-field'); cardPicField.append(el('span', 'Card picture'), cardPics, el('small', 'Use a picture you sent as the card’s picture. Left as it is unless you pick one.', 'pg-note'));
-  make.append(makeTitle, makeHint, copyRow, nameField, cardPicField, looksRow, lookAgainRow, unsaved, makeRow, pick, makeStatus, cast);
+  make.append(makeTitle, makeHint, makeMeterSlot, copyRow, nameField, cardPicField, looksRow, lookAgainRow, unsaved, makeRow, pick, makeStatus, cast);
+
   function renderCardPics() {
     const pics = (session?.turns ?? []).flatMap(t => t.picture && !t.picture.id.startsWith('local-') ? [t.picture.id] : []);
     if (cardPicture && !pics.includes(cardPicture)) cardPicture = '';
@@ -685,6 +1202,7 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
   }
   sheetScroll.append(pieces, make);
   views.sheet.append(sheetScroll);
+
   makeButton.addEventListener('click', () => void act(async () => {
     const fixing = !!session?.source, asCopy = fixing && copyBox.checked;
     makeNotify(fixing ? (asCopy ? 'Saving the copy…' : 'Saving the fixes…') : 'Making the card…');
@@ -740,7 +1258,7 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
   aboutMe.addEventListener('input', countAbout);
   const aboutField = field('What Paige knows about you', aboutMe, 'Your tastes, one per line. Paige starts from these on every card, so she asks less about them. When she learns something new, she asks before adding it. Keep card details out of here, or every card starts to look alike.');
   aboutField.append(aboutCount);
-  // ── Backups: the whole chat and notebook as a file you keep, and loading one back in ──
+
   const saveBackup = el('button', 'Save a backup', 'pg-btn'); saveBackup.type = 'button';
   const loadBackup = el('button', 'Load a backup', 'pg-btn'); loadBackup.type = 'button';
   const picker = el('input'); picker.type = 'file'; picker.accept = '.json,application/json'; picker.hidden = true;
@@ -759,8 +1277,8 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     const url = URL.createObjectURL(new Blob([JSON.stringify(backup, null, 1)], { type: 'application/json' }));
     const link = el('a'); link.href = url; link.download = name; link.hidden = true; document.body.append(link); link.click(); link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 60_000);
-    const pieces = backup.session.blocks.filter(b => b.type !== 'First message').length;
-    backupNotify(`Saved “${name}”: ${backup.session.turns.length} messages and ${pieces} ${pieces === 1 ? 'piece' : 'pieces'}. It goes wherever your downloads go.`);
+    const count = backup.session.blocks.filter(b => b.type !== 'First message').length;
+    backupNotify(`Saved “${name}”: ${backup.session.turns.length} messages and ${count} ${count === 1 ? 'piece' : 'pieces'}. It goes wherever your downloads go.`);
   }));
   loadBackup.addEventListener('click', () => { if (!busy) picker.click(); });
   picker.addEventListener('change', async () => {
@@ -769,13 +1287,12 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     try {
       if (file.size > 20_000_000) throw new Error('That file is too big to be a Paige backup.');
       let backup = JSON.parse(await file.text()) as { kind?: string; version?: number; session?: Session };
-      // Paige's own saved file (session.json) works too, as it is.
       const bare = backup as unknown as Session;
       if (!backup?.kind && bare?.version === 1 && Array.isArray(bare.turns) && Array.isArray(bare.blocks)) backup = { kind: 'paige-backup', version: 1, session: bare } as typeof backup;
       if (backup?.kind !== 'paige-backup' || !backup.session) throw new Error('That file isn’t a Paige backup.');
       pickedBackup = backup;
-      const pieces = (backup.session.blocks ?? []).filter(b => b.type !== 'First message').length;
-      backupNotify(`“${file.name}” has ${backup.session.turns?.length ?? 0} messages and ${pieces} ${pieces === 1 ? 'piece' : 'pieces'}. Loading it replaces what’s open now. What’s open now is kept in Paige’s storage.`);
+      const count = (backup.session.blocks ?? []).filter(b => b.type !== 'First message').length;
+      backupNotify(`“${file.name}” has ${backup.session.turns?.length ?? 0} messages and ${count} ${count === 1 ? 'piece' : 'pieces'}. Loading it replaces what’s open now. What’s open now is kept in Paige’s storage.`);
       confirmRow.hidden = false;
     } catch (e) { pickedBackup = null; confirmRow.hidden = true; backupNotify(e instanceof SyntaxError ? 'That file isn’t a Paige backup.' : e instanceof Error ? e.message : 'That file couldn’t be read.', true); }
   });
@@ -786,7 +1303,7 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     backupNotify('Loaded. You’re back where that backup left off.');
     renderLog(true); renderSheet(); show('chat');
   }));
-  // ── Planning in another chat: the brief to paste there, so its plan comes back as "PLAN FOR PAIGE" ──
+
   const copyBrief = el('button', 'Copy planning brief', 'pg-btn'); copyBrief.type = 'button';
   copyBrief.title = 'Copies where the card gets played and the plan format Paige reads, ready to paste into a planning chat';
   const briefStatus = el('div', undefined, 'pg-status'); briefStatus.setAttribute('role', 'status');
@@ -795,10 +1312,10 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
   copyBrief.addEventListener('click', () => {
     const brief = planningBrief(aboutMe.value);
     const done = () => { if (closed) return; briefText.hidden = true; briefStatus.dataset.error = 'false'; briefStatus.textContent = 'Copied. Paste it into your planning chat, and paste the plan it gives you back here.'; };
-    // No clipboard (an older browser, or permission refused): show the brief selected, to copy by hand.
     const fallback = () => { if (closed) return; briefText.value = brief; briefText.hidden = false; briefText.focus(); briefText.select(); briefStatus.dataset.error = 'false'; briefStatus.textContent = 'Couldn’t copy on its own. It’s selected below: copy it from there.'; };
     try { void navigator.clipboard.writeText(brief).then(done, fallback); } catch { fallback(); }
   });
+
   let armed: ReturnType<typeof setTimeout> | null = null;
   startOver.addEventListener('click', () => {
     if (busy || remoteBusy) return;
@@ -806,6 +1323,7 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     clearTimeout(armed); armed = null; startOverLabel.textContent = 'Start over'; delete startOver.dataset.armed;
     void act(() => rpc.request<Session>('startOver', { mode: session?.mode ?? 'full' }).then(s => { session = s; cardName.value = ''; makeStatus.textContent = ''; show('chat'); notify('Started over. The old chat is kept in Paige’s storage, and cards you already made are still in Lumiverse.'); }));
   });
+
   settingsScroll.append(
     field('Model connection', connection, 'The model Paige talks with. It doesn’t have to be your story model.'),
     field('Thinking', thinking, 'How long the model thinks before each reply. Light keeps Paige quick.'),
@@ -817,7 +1335,7 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
   );
   settingsScroll.children[2].append(saveSettings);
   settingsScroll.querySelector('.pg-brief')?.append(copyBrief);
-  // First message perspective: match the main chat preset, or a fixed choice.
+
   const pov = el('select');
   { const o = el('option', 'Match my main chat preset'); o.value = 'preset'; pov.append(o); }
   for (const p of POVS) { const o = el('option', POV_NAMES[p][0].toUpperCase() + POV_NAMES[p].slice(1)); o.value = p; pov.append(o); }
@@ -873,7 +1391,6 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     if (!snapshot?.settings.connectionId) { show('settings'); settingsNotify('Pick a model connection for Paige first.', true); return; }
     return talk('send', text, dryRun);
   }
-  /** Sends what the model sees, with whatever is typed in the box (or a plain ask if it's empty). */
   function sendDryRun(ask = '') {
     const typed = box.value.trim();
     return sendText(typed || ask || 'Here’s what my main model sees for this chat. Work out what’s coming from the card, the preset, or an extension.', true);
@@ -892,15 +1409,13 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     if (action === 'retry' && session && session.turns[session.turns.length - 1]?.role === 'assistant' && session.turns.length > 1) session.turns.pop();
     renderLog();
     const node = el('div', undefined, 'pg-msg pg-paige');
-    const working = el('p', 'Paige is writing…', 'pg-working'); working.insertAdjacentHTML('afterbegin', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20l1-4L16 5l3 3L8 19z"/><path d="M14 7l3 3"/></svg>'); node.append(working);
-    // Room below the reply, so its start can sit at the top of the page before there's much written.
+    const working = el('p', 'Paige is writing…', 'pg-working');
+    working.insertAdjacentHTML('afterbegin', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20l1-4L16 5l3 3L8 19z"/><path d="M14 7l3 3"/></svg>');
+    node.append(working);
     const room = el('div'); room.style.height = `${log.clientHeight}px`; room.setAttribute('aria-hidden', 'true');
     log.append(node, room);
-    // Show the start of her reply (with the end of your note above it) and leave the scroll alone after that,
-    // so a long reply can be read from the top while it's still coming in.
     log.scrollTop = Math.max(0, node.offsetTop - 56);
     streaming = { node, text: '' }; keepReading = true;
-    // On a phone, put the keyboard away so the whole page is there to read.
     if (matchMedia?.('(pointer: coarse)').matches) box.blur();
     update(); notify('');
     try {
@@ -916,7 +1431,6 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
       else if (result.stopped) notify('Stopped. What she wrote so far is kept.');
     } catch (e) {
       notify(e instanceof Error ? e.message : 'Paige didn’t answer.', true);
-      // If the picture never made it in, it waits in the box again.
       if (picture && !/press Retry/.test(e instanceof Error ? e.message : '')) { pendingPicture = picture; showPending(); }
       try { const fresh = await rpc.request<Snapshot>('snapshot'); snapshot = fresh; session = fresh.session; } catch { /* keep what we have */ }
     } finally {
@@ -925,12 +1439,10 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     }
   }
 
-  /** Who didn't make it in the last batch, so Choose who to send can tick them for you. */
   const failedLast = new Set<string>();
   let castClock: ReturnType<typeof setInterval> | null = null;
   const stopCast = () => { if (castTimer) clearInterval(castTimer); if (castClock) clearInterval(castClock); castTimer = castClock = null; if (!closed) update(); };
   const minutes = (ms: number) => { const sec = Math.max(0, Math.round(ms / 1000)); return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`; };
-  /** Shows LumiCast's batch as it goes: who's done, who it's on and which step, a running clock, and a warning if it goes quiet. */
   function castNews(started: CastStatus, before: string, sent: string[] = []) {
     makeNotify([before, started.state === 'started' ? '' : started.message].filter(Boolean).join('\n'), started.state === 'failed');
     stopCast(); cast.hidden = true;
@@ -950,12 +1462,12 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
       head.append(el('strong', running ? `LumiCast is working: ${s?.done ?? 0} of ${s?.total ?? names.length} done` : `LumiCast finished ${s!.done} of ${s!.total}`), el('span', minutes((s?.updatedAt && !running ? s.updatedAt : Date.now()) - (s?.startedAt ?? began)), 'pg-cast-clock'));
       cast.append(head);
       for (const name of names) {
-        const f = done.get(name.toLowerCase()), current = running && s?.current?.toLowerCase() === name.toLowerCase();
-        const row = el('div', undefined, `pg-cast-row ${f ? (f.ok ? 'pg-ok' : 'pg-bad') : current ? 'pg-now' : 'pg-wait'}`);
-        row.append(el('span', f ? (f.ok ? '✓' : '✗') : current ? '✎' : '○', 'pg-cast-mark'));
+        const f = done.get(name.toLowerCase()), isCurrent = running && s?.current?.toLowerCase() === name.toLowerCase();
+        const row = el('div', undefined, `pg-cast-row ${f ? (f.ok ? 'pg-ok' : 'pg-bad') : isCurrent ? 'pg-now' : 'pg-wait'}`);
+        row.append(el('span', f ? (f.ok ? '✓' : '✗') : isCurrent ? '✎' : '○', 'pg-cast-mark'));
         const text = el('div'); text.append(el('span', name, 'pg-cast-name'));
         const clash = f?.ok && /^saved as /.test(f.message);
-        const detail = f ? (f.ok ? (clash ? f.message : 'in Lumi Studio') : f.message) : current ? (s?.stage || 'working…') : 'waiting';
+        const detail = f ? (f.ok ? (clash ? f.message : 'in Lumi Studio') : f.message) : isCurrent ? (s?.stage || 'working…') : 'waiting';
         text.append(el('span', detail, 'pg-cast-detail'));
         row.append(text); cast.append(row);
       }
@@ -983,7 +1495,6 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     }, options.castPollMs ?? 3000);
   }
 
-  /** Redraws the chat. It stays where you were reading unless you were already at the bottom, or toBottom asks. */
   function renderLog(toBottom = false) {
     const wasBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 40, keep = log.scrollTop;
     log.replaceChildren();
@@ -995,11 +1506,9 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
         if (turn.picture) node.append(pictureImg(turn.picture.id, 'pg-pic', 'Your picture'));
         if (turn.dryRun) node.append(el('div', turn.dryRun.tokens ? `What the model sees: “${turn.dryRun.chatName}”, about ${turn.dryRun.tokens.toLocaleString()} tokens` : 'What the model sees: building it…', 'pg-dry-chip'));
         if (turn.content) node.append(document.createTextNode(turn.content));
-        node.style.setProperty('--pg-tilt', ['.6deg', '-.5deg', '.3deg'][index % 3]);
-      }
-      else {
+      } else {
         message(node, turn.content);
-        if (turn.saved?.length) node.append(el('div', turn.saved.join(', ') + (session!.card && turn.at > session!.card.savedAt ? '. It’s in your notebook, not on the card yet.' : '. It’s in your notebook.'), 'pg-saved'));
+        if (turn.saved?.length) node.append(el('div', turn.saved.join(', ') + (session!.card && turn.at > session!.card.savedAt ? '. Saved to notebook — not on the card yet.' : '. Saved to notebook.'), 'pg-saved'));
         if (turn.usage) node.append(el('div', usageLine(turn.usage), 'pg-usage'));
         if (turn.cut) node.append(cutNote(turn.cut, index === lastSaved));
         turn.remember?.forEach((line, i) => { if (line.state !== 'skipped') node.append(rememberNote(turn.at, i, line)); });
@@ -1011,29 +1520,26 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     log.scrollTop = toBottom || (wasBottom && !keepReading) ? log.scrollHeight : keep;
   }
 
-  /** "41k in (38k saved by the cache) · 1.2k out": what one reply cost, in plain words. */
   function usageLine(u: NonNullable<Session['turns'][number]['usage']>): string {
     const k = (n: number) => n >= 1000 ? `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k` : String(n);
     const cached = u.cached ? ` (${k(u.cached)} from the cache)` : '';
     return `Tokens: ${k(u.in)} in${cached} · ${k(u.out)} out`;
   }
 
-  /** Takes one message out of the chat, after a second press. Paige stops seeing it; the notebook keeps its pieces. */
   function deleteButton(turn: Session['turns'][number]): HTMLButtonElement {
     const button = el('button', undefined, 'pg-del'); button.type = 'button';
     button.title = 'Delete this message. Paige won’t see it anymore; your notebook keeps its pieces.';
     button.setAttribute('aria-label', 'Delete this message');
     button.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
-    let armed: ReturnType<typeof setTimeout> | null = null;
+    let armedDel: ReturnType<typeof setTimeout> | null = null;
     button.addEventListener('click', () => {
-      if (!armed) { button.dataset.armed = 'true'; button.textContent = 'Delete?'; armed = setTimeout(() => { armed = null; delete button.dataset.armed; button.replaceChildren(); button.insertAdjacentHTML('afterbegin', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>'); }, 4000); return; }
-      clearTimeout(armed); armed = null;
+      if (!armedDel) { button.dataset.armed = 'true'; button.textContent = 'Delete?'; armedDel = setTimeout(() => { armedDel = null; delete button.dataset.armed; button.replaceChildren(); button.insertAdjacentHTML('afterbegin', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>'); }, 4000); return; }
+      clearTimeout(armedDel); armedDel = null;
       void act(() => rpc.request<Session>('deleteTurn', { at: turn.at, role: turn.role }).then(s => { session = s; }));
     });
     return button;
   }
 
-  /** Pictures from this chat, fetched once and kept for showing. */
   const pictureUrls = new Map<string, string>();
   function pictureImg(id: string, cls: string, alt: string): HTMLImageElement {
     const img = el('img', undefined, cls); img.alt = alt; img.loading = 'lazy';
@@ -1043,7 +1549,6 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     return img;
   }
 
-  /** A lasting note under a reply that ended before Paige finished, so it can't be missed. */
   function cutNote(cut: NonNullable<Session['turns'][number]['cut']>, latest: boolean): HTMLElement {
     const note = el('div', undefined, 'pg-cut'); note.setAttribute('role', 'note');
     const lost = cut.lost ? ` “${cut.lost}” never made it into your notebook.` : '';
@@ -1051,20 +1556,19 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
       ? `You stopped this reply, so it isn’t finished.${lost}`
       : `Paige got cut off here before she finished${cut.why === 'length' ? ' (the reply hit the length limit)' : ''}.${lost} Don’t save the card yet.`));
     if (latest) {
-      const finish = el('button', 'Ask her to finish', 'pg-btn'); finish.type = 'button';
+      const finish = el('button', 'Ask her to finish', 'pg-btn pg-btn-sm'); finish.type = 'button';
       finish.addEventListener('click', () => void sendText('You got cut off. Pick up where you stopped and finish the rest, writing out any piece that didn’t make it in full.'));
       note.append(finish);
     }
     return note;
   }
 
-  /** A line Paige suggests for the about-me note. Nothing is added until it's accepted. */
   function rememberNote(at: number, index: number, line: NonNullable<Session['turns'][number]['remember']>[number]): HTMLElement {
     const note = el('div', undefined, 'pg-remember');
     if (line.state === 'added') { note.append(el('span', `Paige will remember: “${line.text}”`)); note.dataset.done = 'true'; return note; }
     note.append(el('span', `Remember this for next time? “${line.text}”`));
-    const add = el('button', 'Add', 'pg-btn pg-primary'); add.type = 'button';
-    const no = el('button', 'No thanks', 'pg-btn'); no.type = 'button';
+    const add = el('button', 'Add', 'pg-btn pg-btn-sm pg-primary'); add.type = 'button';
+    const no = el('button', 'No thanks', 'pg-btn pg-btn-sm'); no.type = 'button';
     const choose = (yes: boolean) => void act(async () => {
       const r = await rpc.request<{ settings: Settings; session: Session }>('remember', { at, index, add: yes });
       session = r.session;
@@ -1076,14 +1580,34 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     return note;
   }
 
-  function piece(block: Block): HTMLDetailsElement {
+  function piece(block: Block, narratorCard: boolean): HTMLDetailsElement {
+    const meta = TYPE_BADGE[block.type];
     const box = el('details', undefined, 'pg-card');
-    const head = el('summary'); head.append(el('span', block.name || block.type, 'pg-card-name'));
-    if (block.edited) head.append(el('span', 'edited by you', 'pg-card-tag'));
+    box.style.setProperty('--pg-accent', meta.color);
+    const head = el('summary');
+    const badge = el('span', meta.code, 'pg-badge');
+    badge.style.color = meta.color;
+    badge.style.borderColor = `${meta.color}4d`;
+    head.append(badge, el('span', block.name || block.type, 'pg-card-name'));
+
+    const sub = roleSub(block.type, block.body);
+    if (sub) head.append(el('span', trimWords(sub, 44), 'pg-card-role'));
+
+    const dots = makeSwatchesDots(block.body);
+    if (dots) head.append(dots);
+
+    const whereTag = block.edited ? 'edited by you'
+      : block.type === 'Notes' ? 'working note'
+      : paired(block, narratorCard) ? 'short + long pair'
+      : block.type === 'Main character' || block.type === 'Narrator' ? 'card description'
+      : block.type === 'Scenario' ? 'scenario field'
+      : '';
+    if (whereTag) head.append(el('span', whereTag, 'pg-card-tag'));
+
     const inner = el('div', undefined, 'pg-inner');
-    const pre = el('div'); sheetBody(pre, block.body);
-    const edit = el('button', 'Edit', 'pg-btn'); edit.type = 'button';
-    const del = el('button', 'Delete', 'pg-btn'); del.type = 'button';
+    const pre = el('div'); dossierBody(pre, block.type, block.body);
+    const edit = el('button', 'Edit', 'pg-btn pg-btn-sm'); edit.type = 'button';
+    const del = el('button', 'Delete', 'pg-btn pg-btn-sm'); del.type = 'button';
     const actions = el('div', undefined, 'pg-row'); actions.append(edit, del);
     if (block.type === 'First message') {
       const keep = el('input'); keep.type = 'checkbox'; keep.checked = block.keep !== false;
@@ -1091,7 +1615,7 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
       keep.addEventListener('change', () => void act(() => rpc.request<Session>('keepFirst', { id: block.id, keep: keep.checked }).then(s => { session = s; })));
       actions.prepend(keepRow);
     }
-    inner.append(pre, el('div'), actions);
+    inner.append(pre, actions);
     let armedDelete: ReturnType<typeof setTimeout> | null = null;
     del.addEventListener('click', () => {
       if (!armedDelete) { del.textContent = 'Press again to delete'; armedDelete = setTimeout(() => { armedDelete = null; del.textContent = 'Delete'; }, 4000); return; }
@@ -1118,12 +1642,12 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
   async function openCards() {
     if (busy) return;
     if (full && layout === 'split') app.classList.remove('pg-split');
-    for (const view of Object.values(views)) view.hidden = true;
+    for (const v of Object.values(views)) v.hidden = true;
     tabs.hidden = true; cardsView.hidden = false;
     cardsView.replaceChildren();
     const scroll = el('div', undefined, 'pg-scroll pg-page');
     const head = el('h3', 'Bring a card to Paige', 'pg-cards-title');
-    const note = el('p', 'Pick a card you’ve been playing. Paige reads the whole card and its lorebook into a fresh notebook, then you tell her what went wrong. What’s open now is kept in Paige’s storage.', 'pg-note');
+    const note = el('p', 'Pick a card you’ve been playing. Paige reads the whole card and its lorebook into fresh dossiers and pins its cast on the Board, then you tell her what went wrong. What’s open now is kept in Paige’s storage.', 'pg-note');
     const search = el('input'); search.type = 'text'; search.placeholder = 'Find a card…'; search.setAttribute('aria-label', 'Find a card');
     const list = el('div', undefined, 'pg-card-list'); list.append(el('p', 'Loading your cards…', 'pg-note'));
     const cancel = el('button', 'Cancel', 'pg-btn'); cancel.type = 'button';
@@ -1206,15 +1730,21 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     const open = new Set([...pieces.querySelectorAll<HTMLDetailsElement>('details[open]')].map(d => d.dataset.id));
     pieces.replaceChildren();
     const blocks = session?.blocks ?? [];
-    if (!blocks.length) pieces.append(el('p', 'Nothing here yet. Every piece Paige finishes gets taped in here.', 'pg-empty'));
+    const narratorCard = blocks.some(b => b.type === 'Narrator');
+    if (!blocks.length) pieces.append(el('p', 'No dossiers pinned yet. Every piece Paige finishes lands here ready to inspect or edit.', 'pg-empty'));
     for (const type of TYPE_ORDER) {
       const group = blocks.filter(b => b.type === type);
       if (!group.length) continue;
       const section = el('div', undefined, 'pg-group');
-      section.append(el('h3', type === 'First message' ? 'First messages' : type === 'History' ? 'History' : type === 'Persona' ? 'Your persona' : `${type}${group.length > 1 ? 's' : ''}`));
-      for (const block of group) { const node = piece(block); node.dataset.id = block.id; if (open.has(block.id)) node.open = true; section.append(node); }
+      section.append(el('h3', type === 'First message' ? 'First messages' : type === 'History' ? 'History' : type === 'Persona' ? 'Your persona' : `${type}${group.length > 1 && type !== 'Notes' ? 's' : ''}`));
+      for (const block of group) { const node = piece(block, narratorCard); node.dataset.id = block.id; if (open.has(block.id)) node.open = true; section.append(node); }
       pieces.append(section);
     }
+
+    // Update live Story Board + Make meter
+    boardCtrl?.render(blocks);
+    makeMeterSlot.replaceChildren(renderWeightMeter(blocks));
+
     const main = blocks.find(b => b.type === 'Narrator') ?? blocks.find(b => b.type === 'Main character');
     cardName.placeholder = main?.name || 'Name the card';
     if (!cardName.value && session?.card?.name) cardName.value = session.card.name;
@@ -1232,7 +1762,7 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     makeTitle.textContent = fixing ? 'Save my fixes' : session?.card ? 'Update my card' : 'Make my card';
     makeHint.textContent = fixing
       ? 'Puts the fixes back into the card. Only pieces that changed are saved; everything else stays as it is. A piece you delete here is switched off in the lorebook, not deleted, in case another card shares it.'
-      : 'Tears this notebook out into a card. The main character goes in the description, the scenario in the scenario field, and everyone and everything else in the card’s lorebook. Kept first messages become the greetings.';
+      : 'Builds your card from these dossiers: the main character goes in the description, the scenario in the scenario field, and everyone and everything else in the card’s lorebook. Kept first messages become the greetings.';
     makeButton.textContent = fixing ? (copyBox.checked ? 'Save the copy' : `Update “${fixing.name}”`) : session?.card ? `Update “${session.card.name}”` : 'Make my card';
     renderFixBar();
     renderUnsaved(blocks);
@@ -1240,21 +1770,22 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     resendButton.hidden = !session?.card;
     const count = blocks.filter(b => b.type !== 'First message').length;
     tabButtons.sheet.textContent = count ? `Notebook (${count})` : 'Notebook';
+
+    // Show subtle indicator dot on Board tab when cast/map pieces exist
+    const hasBoardContent = blocks.some(b => b.type === 'Main character' || b.type === 'Side character' || b.type === 'Scenario' || (b.type === 'Notes' && /^(?:how they fit|cast map|the plan)$/i.test(b.name)));
+    tabButtons.board.replaceChildren(document.createTextNode('Board'));
+    if (hasBoardContent) tabButtons.board.append(el('span', undefined, 'pg-tab-dot'));
   }
 
-  /** What isn't on the card yet, and a warning if Paige's last reply was cut off. */
   function renderUnsaved(blocks: Block[]) {
     const lines: string[] = [];
     const last = [...(session?.turns ?? [])].reverse().find(t => t.role === 'assistant');
     const warn = !!last?.cut && last.cut.why !== 'stopped';
     if (warn) lines.push('Paige’s last reply was cut off, so the notebook may be missing pieces. Ask her to finish in the chat first.');
     const cardPieces = blocks.filter(b => !NOTE_TYPES.includes(b.type));
-    const pending = session?.source ? cardPieces.filter(changed) : session?.card ? cardPieces.filter(b => b.updatedAt > session!.card!.savedAt) : [];
-    if (pending.length) lines.push(`Not on the card yet: ${pending.map(b => b.name || b.type).join(', ')}.`);
+    const pendingBlocks = session?.source ? cardPieces.filter(changed) : session?.card ? cardPieces.filter(b => b.updatedAt > session!.card!.savedAt) : [];
+    if (pendingBlocks.length) lines.push(`Not on the card yet: ${pendingBlocks.map(b => b.name || b.type).join(', ')}.`);
     else if (session?.card || session?.source) lines.push('Everything in the notebook is on the card.');
-    if (cardPieces.some(b => b.type !== 'First message')) lines.push(`Size: ${sizeLine(cardSize(blocks))}.`);
-    const cast = castCheck(blocks);
-    if (cast) lines.push(castLine(cast));
     unsaved.textContent = lines.join('\n'); unsaved.hidden = !lines.length; unsaved.dataset.warn = String(warn);
   }
 
@@ -1287,14 +1818,13 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     aboutMe.value = snapshot.settings.aboutMe; countAbout();
     showPov();
     renderLog(true); renderSheet(); update();
-    // Only what Paige can't work without. Personas, chats and chat_mutation are only needed for one feature each, and that feature says so when it's used.
     const missing = (['generation', 'characters', 'world_books'] as const).filter(p => !snapshot!.permissions[p]).map(p => p.replace('_', ' '));
     if (!snapshot.settings.connectionId) { show('settings'); settingsNotify('Pick the model connection Paige should use, then save.'); }
     if (missing.length) notify(`Paige needs these permissions in Extensions: ${missing.join(', ')}.`, true);
   }
 
-  let start: keyof typeof views = 'chat';
-  try { const saved = localStorage.getItem('paige.tab'); if (saved === 'sheet' || saved === 'settings') start = saved; } catch { /* default */ }
+  let start: ViewKey = 'chat';
+  try { const saved = localStorage.getItem('paige.tab'); if (saved === 'board' || saved === 'sheet' || saved === 'settings') start = saved; } catch { /* default */ }
   show(start);
   busy = true; update();
   void load().catch(e => notify(e instanceof Error ? e.message : 'Paige couldn’t load.', true)).finally(() => { busy = false; if (!closed) update(); });

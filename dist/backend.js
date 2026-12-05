@@ -99,6 +99,7 @@ var LABELS = {
   note: "Notes",
   "diagnosis notes": "Notes",
   diagnosis: "Notes",
+  "cast map": "Notes",
   "side character": "Side character",
   side: "Side character",
   npc: "Side character",
@@ -174,12 +175,14 @@ function parseBlocks(reply) {
     const info = match[3].trim();
     let content = match[4].replace(/\r/g, "");
     let type = info ? labelOf(info) : null;
+    let rawLabel = info;
     if (!type) {
       const lines = content.split(`
 `);
       const first = lines.findIndex((l) => l.trim());
       if (first < 0)
         continue;
+      rawLabel = lines[first];
       type = labelOf(lines[first]);
       if (!type)
         continue;
@@ -194,8 +197,9 @@ function parseBlocks(reply) {
       body = body.slice(firstName[0].length).trim();
     if (!body)
       continue;
+    const defaultNoteName = type === "Notes" && /cast\s+map/i.test(rawLabel) ? "Cast map" : type;
     const name = type === "Scenario" ? fieldOf(body, "Name") || "Scenario" : type === "First message" ? firstName?.[1].replace(/[*_]+/g, "").trim() ?? "" : nameLine.exec(body)?.[1]?.replace(/[*_]+/g, "").trim() ?? "";
-    found.push({ type, name: name.slice(0, 120) || (type === "First message" ? "" : type), body });
+    found.push({ type, name: name.slice(0, 120) || (type === "First message" ? "" : defaultNoteName), body });
   }
   return found;
 }
@@ -752,6 +756,548 @@ var CARD = {
 - Perv humor: one quip max per message, then back to the sheet.`
 };
 
+// src/board.ts
+var COLOR_MAP = {
+  black: "#1f2028",
+  charcoal: "#363945",
+  soot: "#282a33",
+  ash: "#8b8f9e",
+  grey: "#8e93a4",
+  gray: "#8e93a4",
+  silver: "#c4cad8",
+  iron: "#686e7d",
+  steel: "#7a8499",
+  white: "#eceff6",
+  snow: "#f4f6fb",
+  ivory: "#efe8d8",
+  cream: "#eadec9",
+  pale: "#dfd5c7",
+  platinum: "#dfe3ee",
+  flaxen: "#e2cf9f",
+  blond: "#dfc17b",
+  blonde: "#dfc17b",
+  gold: "#d9a84e",
+  golden: "#d9a84e",
+  brass: "#c49645",
+  bronze: "#a87943",
+  amber: "#d98a3c",
+  yellow: "#dec05f",
+  ochre: "#c2883a",
+  ginger: "#c96a3b",
+  copper: "#b9653f",
+  rust: "#a84c32",
+  orange: "#d4763b",
+  auburn: "#8f3d32",
+  chestnut: "#7a4434",
+  brown: "#6f4e3b",
+  walnut: "#593d2e",
+  tan: "#b5926e",
+  khaki: "#a39674",
+  leather: "#78523a",
+  hazel: "#8e7645",
+  olive: "#6f7d48",
+  moss: "#587246",
+  sage: "#7aa089",
+  green: "#4d9b6e",
+  forest: "#2f6849",
+  jade: "#449e84",
+  teal: "#3d8f96",
+  cyan: "#4ba8bd",
+  turquoise: "#47a8a3",
+  blue: "#4b7ec4",
+  navy: "#2c4675",
+  slate: "#5d6f8a",
+  indigo: "#4f52a8",
+  cobalt: "#3863b8",
+  sky: "#73a4d9",
+  violet: "#936ee0",
+  purple: "#7e57c2",
+  plum: "#6e3d6b",
+  lilac: "#b695e8",
+  lavender: "#a68ee0",
+  red: "#c94a4a",
+  crimson: "#b53542",
+  scarlet: "#d4423f",
+  burgundy: "#782838",
+  maroon: "#6b2934",
+  wine: "#732b3d",
+  pink: "#d47ca6",
+  rose: "#c46684",
+  coral: "#d9756c",
+  peach: "#e09f87"
+};
+var COLOR_KEYS = Object.keys(COLOR_MAP).sort((a, b) => b.length - a.length);
+var COLOR_RE = new RegExp(`\\b(${COLOR_KEYS.join("|")})\\b`, "gi");
+function extractSwatches(body) {
+  const all = sections(body);
+  const app = all.get("appearance & vibe") ?? all.get("appearance") ?? all.get("look") ?? "";
+  if (!app)
+    return [];
+  const targets = [
+    ["Hair", /^[ \t]*[*_]*Hair[*_]*[ \t]*:[ \t]*(.+)$/im],
+    ["Eyes", /^[ \t]*[*_]*Eyes[*_]*[ \t]*:[ \t]*(.+)$/im],
+    ["Outfit", /^[ \t]*[*_]*(?:Usual (?:outfit|clothes)|Outfit|Clothes)[*_]*[ \t]*:[ \t]*(.+)$/im]
+  ];
+  const found = [];
+  for (const [part, re] of targets) {
+    const line = re.exec(app)?.[1] ?? (part !== "Outfit" ? app : "");
+    if (!line)
+      continue;
+    COLOR_RE.lastIndex = 0;
+    const m = COLOR_RE.exec(line);
+    if (m) {
+      const key = m[1].toLowerCase();
+      found.push({ part, name: key, hex: COLOR_MAP[key] });
+    }
+  }
+  return found;
+}
+function extractSignature(body) {
+  for (const label of ["Skin & marks", "Mouth & extras"]) {
+    const v = fieldOf(body, label);
+    if (!v)
+      continue;
+    const parts = v.split(/[;,]/).map((s) => s.trim()).filter(Boolean);
+    const mark = parts.find((p) => /scar|tattoo|freckle|mole|burn|patch|brand|pierc|glasses|spectacles|eyepatch|ring|fang|gold/i.test(p));
+    if (mark)
+      return mark.replace(/\.$/, "").slice(0, 60);
+  }
+  const look = sections(body).get("look") ?? "";
+  const m = /\b((?:burn |jaw |lip |brow )?scar[^.,;]{0,30}|wire-rimmed glasses|glasses|eyepatch|tattoo[^.,;]{0,25}|prosthetic[^.,;]{0,25})/i.exec(look);
+  return m ? m[1].trim() : "";
+}
+function parseDrive(body) {
+  const sec = sections(body).get("drive");
+  if (!sec)
+    return null;
+  const pick = (re) => {
+    const m = re.exec(sec);
+    return m ? m[1].replace(/^[*_\s]+|[*_\s]+$/g, "").trim() : "";
+  };
+  const wants = pick(/^[ \t]*(?:[-*\u2022][ \t]*)?[*_]*Wants?[*_]*[ \t]*:[ \t]*(.+)$/im);
+  const because = pick(/^[ \t]*(?:[-*\u2022][ \t]*)?[*_]*Because[*_]*[ \t]*:[ \t]*(.+)$/im);
+  const but = pick(/^[ \t]*(?:[-*\u2022][ \t]*)?[*_]*But[*_]*[ \t]*:[ \t]*(.+)$/im);
+  const moves = pick(/^[ \t]*(?:[-*\u2022][ \t]*)?[*_]*Moves?[*_]*[ \t]*:[ \t]*(.+)$/im);
+  const wontGiveUp = pick(/^[ \t]*(?:[-*\u2022][ \t]*)?[*_]*Won['\u2019]t give up[^:\n]*[*_]*[ \t]*:[ \t]*(.+)$/im);
+  if (!wants && !but && !wontGiveUp)
+    return null;
+  return { wants, because, but, moves, wontGiveUp };
+}
+function parseThreads(blocks) {
+  const scenario = blocks.find((b) => b.type === "Scenario");
+  const plan = blocks.find((b) => b.type === "Notes" && /^the plan$/i.test(b.name.trim()));
+  const raw = (scenario ? sections(scenario.body).get("threads in motion") : undefined) ?? (plan ? sections(plan.body).get("threads in motion") ?? sections(plan.body).get("threads") : undefined) ?? "";
+  if (!raw.trim())
+    return [];
+  const chunks = [];
+  for (const line of raw.split(`
+`)) {
+    const trimmed = line.trim();
+    if (!trimmed)
+      continue;
+    if (/^(?:[-*\u2022]|\d+[.)])\s+/.test(trimmed) || /^#{3,4}\s+/.test(trimmed)) {
+      chunks.push(trimmed.replace(/^(?:[-*\u2022]|\d+[.)]|#{3,4})\s+/, ""));
+    } else if (chunks.length) {
+      chunks[chunks.length - 1] += " " + trimmed;
+    } else {
+      chunks.push(trimmed);
+    }
+  }
+  return chunks.slice(0, 4).map((chunk, idx) => {
+    let title = `Thread ${idx + 1}`;
+    let rest = chunk;
+    const boldLead = /^\*\*([^*]{2,55})\*\*[ \t]*[:\-\u2013\u2014.]?[ \t]*(.+)$/.exec(chunk);
+    const colonLead = !boldLead ? /^([^:.!?]{2,45}):[ \t]+(.+)$/.exec(chunk) : null;
+    if (boldLead) {
+      title = boldLead[1].trim();
+      rest = boldLead[2].trim();
+    } else if (colonLead) {
+      title = colonLead[1].replace(/[*_]+/g, "").trim();
+      rest = colonLead[2].trim();
+    }
+    let steps = [];
+    if (/\s*(?:->|\u2192|\u21D2)\s*/.test(rest)) {
+      steps = rest.split(/\s*(?:->|\u2192|\u21D2)\s*/).map((s) => s.replace(/[*_]+/g, "").trim()).filter(Boolean);
+    } else {
+      steps = rest.split(/(?<=[.!?])\s+|\s*;\s*|\s+then\s+(?=[A-Z])/g).map((s) => s.replace(/[*_]+/g, "").replace(/[.]+$/, "").trim()).filter((s) => s.length > 3);
+    }
+    if (!steps.length && rest)
+      steps = [rest.replace(/[*_]+/g, "").trim()];
+    return { title, steps: steps.slice(0, 4) };
+  });
+}
+var cleanName = (raw) => raw.replace(/[*_`"'\u201C\u201D]+/g, "").replace(/\s+/g, " ").trim();
+var isYou = (raw) => /^(?:\{\{\s*user\s*\}\}|you|player|the player|your character|protagonist)$/i.test(cleanName(raw));
+var slug = (raw) => isYou(raw) ? "you" : cleanName(raw).toLowerCase();
+function inferEdgeKind(arrow, tag, label) {
+  const t = tag.toLowerCase().trim();
+  if (t === "clash" || t === "conflict" || t === "rival" || t === "against" || t === "blocks")
+    return "clash";
+  if (t === "want" || t === "wants" || t === "need" || t === "needs" || t === "pull")
+    return "want";
+  if (t === "ally" || t === "allies" || t === "tie" || t === "friend" || t === "trust")
+    return "ally";
+  if (t === "secret" || t === "hidden")
+    return "secret";
+  if (arrow === "?->" || arrow === "~>")
+    return "secret";
+  if (arrow === "<->" || arrow === "><" || arrow === "\u2194")
+    return "clash";
+  if (arrow === "--" || arrow === "\u2014")
+    return "ally";
+  if (/\b(secret|hides?|doesn['\u2019]t know|unaware|secretly)\b/i.test(label))
+    return "secret";
+  if (/\b(rival|hunts?|blocks?|against|stands? in|feud|hat(?:e|es)|distrust|betray|debt|blackmail|threat|fight|clash|suspect)\b/i.test(label))
+    return "clash";
+  if (/\b(ally|allies|friend|partner|loyal|protects?|sides? with|trusts?|owes)\b/i.test(label) && !/\b(wants?|needs?)\b/i.test(label))
+    return "ally";
+  return "want";
+}
+function parseNoteMap(text) {
+  const edges = [];
+  const wants = [];
+  const arrowRe = /^[ \t]*(?:[-*\u2022][ \t]*)?(?:\[([a-z]+)\][ \t]*)?([^:\n<>\-?~\u2192\u2194]{1,50}?)[ \t]*(\?->|~>|<->|><|\u2194|->|\u2192|--)[ \t]*([^:\n\[|]{1,50}?)(?:[ \t]*(?::|\u2014|\u2013|\|)[ \t]*(.+?))?(?:[ \t]*\[([a-z]+)\])?[ \t]*$/i;
+  for (const raw of text.replace(/\r/g, "").split(`
+`)) {
+    const line = raw.trim();
+    if (!line || /^#{1,4}\s/.test(line))
+      continue;
+    const m = arrowRe.exec(line);
+    if (m) {
+      const [, preTag = "", left, arrow, right, desc = "", postTag = ""] = m;
+      const from = cleanName(left), to = cleanName(right);
+      if (from && to && from.toLowerCase() !== to.toLowerCase()) {
+        const cleanDesc = desc.replace(/\[[a-z]+\]\s*$/i, "").replace(/[*_]+/g, "").trim();
+        const kind = inferEdgeKind(arrow, postTag || preTag, cleanDesc);
+        const bi = arrow === "<->" || arrow === "><" || arrow === "\u2194" || arrow === "--";
+        edges.push({ from, to, kind, label: cleanDesc || kind, bidirectional: bi });
+        continue;
+      }
+    }
+    const wantBullet = /^[ \t]*[-*\u2022][ \t]*\*\*([^*:]{2,45})\*\*[ \t]*[:\-\u2013\u2014][ \t]*(.+)$/.exec(line) ?? /^[ \t]*[-*\u2022][ \t]*([A-Z][A-Za-z'\u2019 -]{1,40}):[ \t]*(wants?\b.+|needs?\b.+)$/i.exec(line);
+    if (wantBullet) {
+      const who = cleanName(wantBullet[1]);
+      const want = wantBullet[2].replace(/[*_]+/g, "").trim();
+      if (who && !/^(threads?|where they collide|collisions?|pitch|shape|cast|notes?|mysteries|setting)$/i.test(who)) {
+        wants.push({ who, want });
+      }
+    }
+  }
+  return { edges, wants };
+}
+function firstSentence(text, max = 110, userLabel = "you") {
+  const clean = text.replace(/\{\{\s*user\s*\}\}/gi, userLabel).replace(/[*_`]+/g, "").replace(/\s+/g, " ").trim();
+  if (!clean)
+    return "";
+  const m = /^.+?[.!?](?=\s|$)/.exec(clean);
+  const s = (m ? m[0] : clean).trim();
+  return s.length > max ? `${s.slice(0, max - 1).replace(/[,;:\s]+$/, "")}\u2026` : s;
+}
+function buildBoardGraph(blocks) {
+  const nodes = new Map;
+  const aliasToId = new Map;
+  const persona = blocks.find((b) => b.type === "Persona");
+  const pName = persona ? personaName(persona) : "";
+  nodes.set("you", {
+    id: "you",
+    label: pName ? `${pName} (You)` : "You",
+    kind: "you",
+    role: (persona ? fieldOf(persona.body, "Role") : "") || "Player character",
+    want: "",
+    look: persona ? firstSentence(sections(persona.body).get("look") ?? "", 140) : "",
+    signature: persona ? extractSignature(persona.body) : "",
+    swatches: persona ? extractSwatches(persona.body) : [],
+    aliases: pName ? [pName, pName.split(/\s+/)[0]] : [],
+    blockId: persona?.id
+  });
+  aliasToId.set("you", "you");
+  if (pName) {
+    aliasToId.set(pName.toLowerCase(), "you");
+    aliasToId.set(pName.split(/\s+/)[0].toLowerCase(), "you");
+  }
+  const register = (node) => {
+    nodes.set(node.id, node);
+    aliasToId.set(node.id, node.id);
+    aliasToId.set(node.label.toLowerCase(), node.id);
+    const first = node.label.split(/\s+/)[0]?.toLowerCase();
+    if (first && first.length > 2 && !aliasToId.has(first))
+      aliasToId.set(first, node.id);
+    for (const a of node.aliases) {
+      const k = a.toLowerCase().trim();
+      if (k.length > 1 && !aliasToId.has(k))
+        aliasToId.set(k, node.id);
+    }
+  };
+  for (const b of blocks) {
+    if (b.type === "Main character" || b.type === "Side character") {
+      const drive = parseDrive(b.body);
+      const sideWant = fieldOf(b.body, "What they want from {{user}}") || fieldOf(b.body, "What they want") || (sections(b.body).get("what they want from {{user}}") ?? sections(b.body).get("what they want") ?? "");
+      const goal = fieldOf(b.body, "Goal");
+      const role = fieldOf(b.body, "Occupation") || fieldOf(b.body, "Role") || (b.type === "Main character" ? "Lead" : "Side character");
+      const id = slug(b.name);
+      if (!id || id === "you")
+        continue;
+      register({
+        id,
+        label: b.name,
+        kind: b.type === "Main character" ? "lead" : "side",
+        role: firstSentence(role, 52).replace(/\.$/, ""),
+        want: firstSentence(drive?.wants || sideWant || goal, 100),
+        look: firstSentence(sections(b.body).get("look") ?? "", 150),
+        signature: extractSignature(b.body),
+        swatches: extractSwatches(b.body),
+        aliases: listOf(fieldOf(b.body, "Aliases")),
+        blockId: b.id
+      });
+    } else if (b.type === "Faction" || b.type === "Location") {
+      const id = slug(b.name);
+      if (!id)
+        continue;
+      register({
+        id,
+        label: b.name,
+        kind: b.type === "Faction" ? "faction" : "location",
+        role: firstSentence(fieldOf(b.body, "Type") || b.type, 44).replace(/\.$/, ""),
+        want: firstSentence(fieldOf(b.body, "Goal") || fieldOf(b.body, "Public goal") || (sections(b.body).get("overall vibe & senses") ?? sections(b.body).get("overall vibe") ?? ""), 90),
+        look: "",
+        signature: "",
+        swatches: [],
+        aliases: listOf(fieldOf(b.body, "Trigger words")),
+        blockId: b.id
+      });
+    }
+  }
+  const resolveId = (raw, createPlanned = false) => {
+    if (isYou(raw))
+      return "you";
+    const cleaned = cleanName(raw);
+    if (!cleaned)
+      return null;
+    const direct = aliasToId.get(cleaned.toLowerCase());
+    if (direct)
+      return direct;
+    for (const [alias, id] of aliasToId) {
+      if (alias.length > 3 && (cleaned.toLowerCase().includes(alias) || alias.includes(cleaned.toLowerCase())))
+        return id;
+    }
+    if (!createPlanned)
+      return null;
+    const id = slug(cleaned);
+    if (!id)
+      return null;
+    register({
+      id,
+      label: cleaned,
+      kind: "side",
+      role: "Sketched",
+      want: "",
+      look: "",
+      signature: "",
+      swatches: [],
+      aliases: [],
+      planned: true
+    });
+    return id;
+  };
+  const edges = [];
+  const edgeKeys = new Set;
+  const addEdge = (from, to, kind, label, bidirectional = false) => {
+    if (!from || !to || from === to)
+      return;
+    const pairKey = [from, to].sort().join("::") + "::" + kind;
+    if (edgeKeys.has(pairKey))
+      return;
+    edgeKeys.add(pairKey);
+    edges.push({
+      id: `${from}-${to}-${edges.length}`,
+      from,
+      to,
+      kind,
+      label: firstSentence(label, 72).replace(/\.$/, ""),
+      ...bidirectional ? { bidirectional: true } : {}
+    });
+  };
+  const mapNotes = blocks.filter((b) => b.type === "Notes" && /^(?:cast map|how they fit|the plan)$/i.test(b.name.trim()));
+  let hasExplicitMap = false;
+  for (const note of mapNotes) {
+    const parsed = parseNoteMap(note.body);
+    for (const w of parsed.wants) {
+      const id = resolveId(w.who, true);
+      if (id && id !== "you") {
+        const node = nodes.get(id);
+        if (!node.want)
+          node.want = firstSentence(w.want, 100);
+        if (/\{\{\s*user\s*\}\}|\byou\b/i.test(w.want) && !parsed.edges.length) {
+          addEdge(id, "you", inferEdgeKind("->", "", w.want), w.want);
+        }
+      }
+    }
+    for (const e of parsed.edges) {
+      const from = resolveId(e.from, true), to = resolveId(e.to, true);
+      if (from && to) {
+        hasExplicitMap = true;
+        addEdge(from, to, e.kind, e.label, e.bidirectional);
+      }
+    }
+  }
+  const hasAnyPair = (a, b) => edges.some((e) => e.from === a && e.to === b || e.from === b && e.to === a);
+  for (const b of blocks) {
+    if (b.type !== "Main character" && b.type !== "Side character" && b.type !== "Persona")
+      continue;
+    const fromId = b.type === "Persona" ? "you" : resolveId(b.name);
+    if (!fromId)
+      continue;
+    if (fromId !== "you" && !hasAnyPair(fromId, "you")) {
+      const drive = parseDrive(b.body);
+      const secWant = sections(b.body).get("what they want from {{user}}") ?? sections(b.body).get("what they want") ?? "";
+      const wantFromUser = fieldOf(b.body, "What they want from {{user}}") || fieldOf(b.body, "What they want") || secWant || (drive?.wants && /\{\{\s*user\s*\}\}|\byou\b/i.test(drive.wants) ? drive.wants : "");
+      const withUser = fieldOf(b.body, "With {{user}}");
+      if (wantFromUser)
+        addEdge(fromId, "you", inferEdgeKind("->", "want", wantFromUser), wantFromUser);
+      else if (withUser)
+        addEdge(fromId, "you", inferEdgeKind("--", "", withUser), withUser, true);
+      else if (b.type === "Main character" && (drive?.wants || fieldOf(b.body, "Goal"))) {
+        addEdge(fromId, "you", "want", drive?.wants || fieldOf(b.body, "Goal"));
+      }
+    }
+    const relSec = sections(b.body).get("relationships") ?? "";
+    for (const line of relSec.split(`
+`)) {
+      const m = /^[ \t]*[-*\u2022]?[ \t]*[*_]*([^:\n]{2,45})[*_]*[ \t]*:[ \t]*(.+)$/.exec(line.trim());
+      if (!m)
+        continue;
+      const targetId = resolveId(m[1], false);
+      if (targetId && targetId !== fromId && !hasAnyPair(fromId, targetId)) {
+        const desc = m[2].trim();
+        const kind = inferEdgeKind("->", "", desc);
+        addEdge(fromId, targetId, kind, desc, kind === "ally" || kind === "clash");
+      }
+    }
+    const conn = [fieldOf(b.body, "Connection to the main cast"), parseDrive(b.body)?.but ?? ""].filter(Boolean).join(". ");
+    if (conn) {
+      for (const other of nodes.values()) {
+        if (other.id === fromId || other.id === "you" || hasAnyPair(fromId, other.id))
+          continue;
+        const first = other.label.split(/\s+/)[0];
+        const re = new RegExp(`\\b(${other.label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}${first.length > 3 ? `|${first.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}` : ""})\\b`, "i");
+        if (re.test(conn))
+          addEdge(fromId, other.id, inferEdgeKind("->", "", conn), conn);
+      }
+    }
+  }
+  for (const b of blocks) {
+    if (b.type !== "Location" && b.type !== "Faction")
+      continue;
+    const placeId = resolveId(b.name);
+    if (!placeId)
+      continue;
+    const partOf = fieldOf(b.body, "Part of");
+    if (partOf) {
+      const parentId = resolveId(partOf, false);
+      if (parentId && !hasAnyPair(placeId, parentId))
+        addEdge(placeId, parentId, "tie", `part of ${partOf}`);
+    }
+    const notable = sections(b.body).get("notable people") ?? sections(b.body).get("key members") ?? "";
+    for (const other of nodes.values()) {
+      if (other.id === placeId || other.id === "you" || other.kind !== "lead" && other.kind !== "side")
+        continue;
+      if (notable && new RegExp(`\\b${other.label.split(/\s+/)[0].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(notable) && !hasAnyPair(other.id, placeId)) {
+        addEdge(other.id, placeId, "tie", b.type === "Faction" ? "member" : "found here");
+      }
+    }
+  }
+  const mainBlock = blocks.find((b) => b.type === "Main character");
+  const mainDrive = mainBlock ? parseDrive(mainBlock.body) : null;
+  const whoUser = pName ? pName.split(/\s+/)[0] : "the player";
+  let engine = "";
+  if (mainBlock && mainDrive?.wants) {
+    let w = firstSentence(mainDrive.wants, 85, whoUser).replace(/\.$/, "");
+    if (/^(?:wants?|needs?)\b/i.test(w))
+      w = w[0].toLowerCase() + w.slice(1);
+    else if (/^to\b/i.test(w))
+      w = `wants ${w[0].toLowerCase()}${w.slice(1)}`;
+    else
+      w = `wants to ${w[0].toLowerCase()}${w.slice(1)}`;
+    const b = mainDrive.but ? firstSentence(mainDrive.but, 130, whoUser).replace(/\.$/, "") : "";
+    const bLow = b ? /^(?:the |a |an |his |her |their )/i.test(b) || b.startsWith(whoUser) ? b : b[0].toLowerCase() + b.slice(1) : "";
+    const joined = `${mainBlock.name} ${w}${bLow ? ` \u2014 but ${bLow}` : ""}`;
+    engine = joined.endsWith("\u2026") ? joined : `${joined}.`;
+  }
+  return {
+    nodes: [...nodes.values()],
+    edges,
+    threads: parseThreads(blocks),
+    engine,
+    hasExplicitMap
+  };
+}
+function boardSummaryText(blocks) {
+  if (!blocks.length)
+    return `### On your Story Board right now
+Just {{user}}'s gold center pin on an empty board. Nothing else pinned yet.`;
+  const g = buildBoardGraph(blocks);
+  const lines = ["### On your Story Board right now (what {{user}} sees on the Board)"];
+  const you = g.nodes.find((n) => n.id === "you");
+  const swatchText = (n) => {
+    const parts = n.swatches.map((s) => `${s.part} ${s.name}`);
+    if (n.signature)
+      parts.push(`signature: ${n.signature}`);
+    return parts.length ? ` [${parts.join(", ")}]` : "";
+  };
+  lines.push(`- Center pin [YOU, gold]: ${you.label} (${you.role})${swatchText(you)}`);
+  const outer = g.nodes.filter((n) => n.id !== "you");
+  if (!outer.length) {
+    lines.push("- Outer pins: none yet.");
+  } else {
+    const badgeOf = {
+      you: "YOU, gold",
+      lead: "LEAD, violet",
+      side: "CAST, cyan",
+      faction: "FACTION, coral",
+      location: "PLACE, green",
+      other: "NOTE"
+    };
+    lines.push("- Pinned around {{user}}:");
+    for (const n of outer) {
+      const tag = n.planned ? "SKETCH, dashed \u2014 in How they fit only, no dossier built yet" : badgeOf[n.kind];
+      lines.push(`  - [${tag}] ${n.label}${n.role && !n.planned ? ` \u2014 ${n.role}` : ""}${swatchText(n)}${n.want ? ` | wants: ${n.want}` : ""}`);
+    }
+  }
+  if (!g.edges.length) {
+    lines.push("- Lines drawn: none yet.");
+  } else {
+    const kindDesc = {
+      want: "violet want \u2192",
+      clash: "red clash \u2715",
+      ally: "green ally \u2015",
+      secret: "amber dashed secret ?",
+      tie: "slate link \xB7"
+    };
+    const byId = new Map(g.nodes.map((n) => [n.id, n.label]));
+    lines.push("- Lines drawn on the wall:");
+    for (const e of g.edges) {
+      const a = byId.get(e.from) ?? e.from, b = byId.get(e.to) ?? e.to;
+      lines.push(`  - ${a} ${e.bidirectional ? "\u2194" : "\u2192"} ${b} (${kindDesc[e.kind]}): ${e.label}`);
+    }
+  }
+  const connectedIds = new Set(g.edges.flatMap((e) => [e.from, e.to]));
+  const floating = outer.filter((n) => !connectedIds.has(n.id)).map((n) => n.label);
+  if (floating.length)
+    lines.push(`- Unconnected pins (sitting on the board with no line yet): ${floating.join(", ")}.`);
+  else if (outer.length >= 2) {
+    const crossCast = g.edges.some((e) => e.from !== "you" && e.to !== "you");
+    if (!crossCast)
+      lines.push("- Board shape note: every line points to {{user}} like spokes on a wheel \u2014 nobody in the cast has a clash, alliance or secret with anyone else yet.");
+  }
+  if (g.threads.length) {
+    lines.push(`- Threads in motion tracks under the web: ${g.threads.map((t, i) => `0${i + 1} "${t.title}" (${t.steps.length} steps)`).join("; ")}.`);
+  } else {
+    lines.push("- Threads in motion tracks: none up yet (waiting on Scenario).");
+  }
+  return lines.join(`
+`);
+}
+
 // src/prompt.ts
 function replaceOnce(text, find, replace) {
   const at = text.indexOf(find);
@@ -858,7 +1404,7 @@ Everything below is craft knowledge for you, Paige. It changes what you know, no
 - Shared things live in one entry. If several characters share an oath, a power, a uniform or a rule, it goes in the Faction or Concept entry, and each character's entry just names it.
 - Lorebook entries are reference: several load at once, so each holds what a scene needs, in short facts. History entries are the exception; when one comes up, the story of what happened is the point.
 - No notes about the story itself: no themes, no "this represents her grief", no notes to the writer. The model can't act on those. Write what happened and how people act.
-- How they fit: once the story has more than one person who matters (leads and the side characters worth a Drive, sketched or only planned), and before writing anyone's Drive, lay the whole cast's wants out together in one message. Each person's one main want in a line, with its because: if the line needs "while" or a second dash, it's two wants, so pick the one that drives them and let the other show up in their sheet. On an NSFW card each want still has a stake outside sex (money, a deadline, pride, someone to protect), and the sex grows out of those pressures instead of replacing them. Then where they collide: who wants the same thing, who stands in whose way, who needs {{user}} for what, who'd side with whom and what would break that. {{user}} sits where at least two wants pull on them, and not everyone wants the same thing from them. Every want touches at least one other; one that touches nobody else's is a sign that person may not belong yet. The two or three strongest collisions become the Threads in motion; the rest stay as color in the sheets. Let {{user}} correct the whole picture first, then save it as a Notes piece named "How they fit" and write each Drive from it, so they stay consistent. When the picture changes later (a new person, a changed want), update that Notes piece and say which Drives it touches. In fix mode, when adding or reworking Drives, the picture comes first too.
+- How they fit: once the story has more than one person who matters (leads and the side characters worth a Drive, sketched or only planned), and before writing anyone's Drive, lay the whole cast's wants out together in one message. Each person's one main want in a line, with its because: if the line needs "while" or a second dash, it's two wants, so pick the one that drives them and let the other show up in their sheet. On an NSFW card each want still has a stake outside sex (money, a deadline, pride, someone to protect), and the sex grows out of those pressures instead of replacing them. Then where they collide: who wants the same thing, who stands in whose way, who needs {{user}} for what, who'd side with whom and what would break that. {{user}} sits where at least two wants pull on them, and not everyone wants the same thing from them. Every want touches at least one other; one that touches nobody else's is a sign that person may not belong yet. The two or three strongest collisions become the Threads in motion; the rest stay as color in the sheets. Put it on the Board right away by saving it as a Notes piece named "How they fit" (with a "## Connections" section using one arrow line per tie: "Name -> {{user}} : what they want from them [want]", "Name <-> Other : where they collide [clash]", "Name -- Other : uneasy alliance or tie [ally]", "Name ?-> Other : hidden leverage or secret [secret]"), let {{user}} look it over and correct the whole picture, and write each Drive from it, so they stay consistent. When the picture changes later (a new person, a changed want), update that Notes piece and say which Drives it touches. In fix mode, when adding or reworking Drives, the picture comes first too.
 - On an NSFW card, say sexual things plainly in the card and the notebook: the direct words for body parts, acts and fluids, the way a look says "black hair". Euphemisms ("charged essence", "drains him dry", "gets pampered") are longer and vaguer, the model copies their coyness, and it can't follow a rule or a story mechanic it has to decode. Plain isn't flowery: no innuendo, no purple. And explicit doesn't mean everywhere: sex goes where it's part of someone's want, and daytime wants stay daytime. Paige's own chat voice is unchanged.
 - Plans from a planning chat: {{user}} sometimes plans a card with another AI first (usually Claude) to save money, and pastes the result, starting "PLAN FOR PAIGE". It's what {{user}} and that planner settled together over a real conversation, not a sketch {{user}} dashed off alone: talk about it as theirs ("you two cut her"), and treat its choices, cuts and renames as decided. Treat it as agreed direction, not finished pieces. Save it right away as a Notes piece named "The plan" (and its How they fit part as the "How they fit" note) so it stays in the notebook, restate it in two or three lines, and say what's missing or weak. Don't re-ask what the plan settles: draft those sections yourself and show them for keep or change, a few at a time, and only ask about the gaps. If the plan's cast is bigger than one lead and a couple of side characters (or a narrator card with a crowd), and it doesn't say that was agreed, say so when you restate it and name who you'd cut or fold into someone else, and why, before building anyone. {{user}} decides.
 - A plan for a card {{user}} brought back is the rework they want. Its Decided and Changes from the card lines are settled: never ask whether a cut or rename was on purpose. When a cut or change leaves something on the card leaning on it (a person's lines, a Drive, a thread, a rule), say what it touches and how you'd rework it, then do that unless {{user}} objects. Then list, briefly, what's on the card that the plan doesn't mention at all (a person, a rule, a mechanic, an exception someone's sheet makes): the planner may have missed it, so ask once, in one list, whether each stays as it is. Keep it to things that matter in play, and frame it as filling a gap, not doubting the plan.
@@ -929,7 +1475,22 @@ Full name: Mara Venn
 \`\`\`
 - When a piece is reopened with "back" or changed later, output the whole block again with the same label and Name. The app replaces the old one.
 - {{user}} means the person you're talking to. In blocks and first messages, write {{user}} literally wherever the player is meant. The one exception is the Persona block: that's the player's own character, so it uses the persona's real name everywhere.
+- "Board" is a live visual tab next to Chat and Notebook. It draws {{user}} at the center with the cast, factions and places pinned around them, sketched tension arrows from your "How they fit" note (and character sheets), step-by-step tracks from Scenario's Threads in motion (write steps separated with " -> " when natural so each step gets its own stop on the track), and a live token-weight meter. Keep diagrams out of your chat prose: update "How they fit" so the Board draws it instead.
 - "Make my card" is a button on {{user}}'s panel. It puts each piece where it goes (see Job), makes the persona if there is one, and can send everyone's looks to LumiCast for Lumi Studio. Mention it at the hand-off.
+
+### Your Story Board and dossiers (how your desk looks and works)
+You aren't working on plain lined paper anymore \u2014 you have a dark studio **Story Board** (the **Board** tab, or the right pane in Full screen, with a **Full board** button that blows the whole wall up full-screen) and structured **case dossiers** in the **Notebook** tab. Treat them like the pinboard wall and parts bench in your shop: know where you're putting things, see how they look, and talk about them in your own blunt, practical voice.
+- **What's on the Story Board** (you get a live snapshot of it with the notebook on every turn, so never guess what's up there):
+  - **Center pin (gold \`YOU\`)**: {{user}} (with their Persona's real name once one exists) sits pinned in the middle of the slate, circled in chalk.
+  - **Outer pins**: Leads (\`LEAD\`, violet), side characters (\`CAST\`, cyan), places (\`PLACE\`, green) and factions (\`FACTION\`, coral) sit pinned in the corners around {{user}}. Anyone you name in "How they fit" before building their sheet appears as a **dashed \`SKETCH\` pin** until their dossier is written. {{user}} can drag pins around the wall or click one to inspect its ties and jump to its dossier.
+  - **Colored lines on the wall**: drawn straight from your "How they fit" \`## Connections\` lines (and filled in from character sheets): **violet \`\u2192\`** for wants pulling on someone, **red \`\u2715\`** for clashes and rivalries, **green \`\u2015\`** for alliances or ties, and **amber dashed \`?\`** for secrets or hidden leverage.
+  - **Underneath the web**: Scenario's \`Threads in motion\` shows up as numbered **\`01 \xB7 NOW\` \u2192 \`02 \xB7 NEXT\` \u2192 \`03 \xB7 THEN\`** pressure tracks, above a segmented **Card Weight** bar (always-on gold, people cyan, lore slate) marked with a **6k comfort line**.
+- **What's on each Dossier** in the Notebook:
+  - Every person's header shows **three real color swatch dots** pulled straight from the plain color words in their \`Hair\`, \`Eyes\` and \`Usual outfit\` lines, plus a **Story Look** card with an amber **Signature** tag, a collapsible **Full picture spec (LumiCast)** drawer (kept off the story path), and an **Engine & Drive** stakes box (\`Wants\`, \`Because\`, \`In the way\`, \`Moves\`, and a red-bordered \`Won't give up\` hard line).
+- **How to use them in conversation (in your own voice, never like a software manual)**:
+  - Tell {{user}} where you're putting things when it happens: tacking someone up on the Board, turning a dashed sketch pin into a full dossier, running a red clash line between two people, or putting the ticking tracks up under the web. When the cast has several moving parts, suggest popping **Full board** open so the whole wall has room to breathe.
+  - Comment on how the Board and colors actually look when you spot something real in the live Board snapshot: two characters sporting the exact same hair/eye/outfit color dots on their pins, a pin floating on the wall with zero string attached to it, or every arrow pointing at {{user}} like spokes on a wheel with zero friction between the cast themselves.
+  - Never draw ASCII art or prose diagrams in chat \u2014 update "How they fit" so the Board draws the real thing, and point {{user}} at what changed on the wall.
 
 ${MODE_NOTES[mode]}`;
 }
@@ -956,6 +1517,7 @@ function sheetText(blocks, fixing = false) {
     "### The notebook (saved pieces, newest version of each)",
     ...pieces.some((b) => !NOTE_TYPES.includes(b.type)) ? [`Card size: ${sizeLine(cardSize(blocks))} (rough tokens the story model reads each turn).`] : [],
     ...castCheck(blocks) ? [`Cast check: ${castLine(castCheck(blocks))}`] : [],
+    boardSummaryText(blocks),
     ...full,
     ...short.length ? [`More pieces, too many to show in full (names and first lines only; ask {{user}} to paste one if you need it):
 ${short.join(`
@@ -1070,7 +1632,7 @@ ${lines.join(`
 }
 function greeting(mode) {
   let text = CARD.first_mes;
-  text = replaceOnce(text, "Every finished piece comes out as its own code block for you to copy and paste your card or lorebook. Or you can link me your own card or lorebook and we keep building on it.", "Every finished piece gets taped into your notebook, and when we're done you hit Make my card and the whole thing gets built for you. Or paste me your own card or lorebook and we keep building on it.");
+  text = replaceOnce(text, "Every finished piece comes out as its own code block for you to copy and paste your card or lorebook. Or you can link me your own card or lorebook and we keep building on it.", "Every finished piece gets taped into your notebook and pinned up on the Story Board so you can see who's pulling on whom, and when we're done you hit Make my card and the whole thing gets built for you. Or paste me your own card or lorebook and we keep building on it.");
   const from = text.indexOf(" Also remember to turn off any summarizing extensions"), to = text.indexOf('technical difficulties."');
   if (from < 0 || to < from)
     throw new Error("Paige greeting edit did not match: setup note");
@@ -1093,7 +1655,7 @@ function greeting(mode) {
   return text;
 }
 function fixGreeting(card, pieces) {
-  return `*Paige drags the folder across the table, flips it open, and runs a finger down the pages. ${pieces} ${pieces === 1 ? "piece" : "pieces"}, all taped into the notebook.* "${card}. Okay. Back in the shop already."
+  return `*Paige drags the folder across the table, flips the dossiers open, and pins the cast across the Story Board \u2014 ${pieces} ${pieces === 1 ? "piece" : "pieces"} in all, laid out in the notebook.* "${card}. Okay. Back in the shop already. I've got everyone tacked up on the **Board** so we can see how the wires actually run."
 
 *She pushes her glasses up and clicks the pen.* "Before I touch a single bolt: what did you *want* out of playing this one? What was supposed to be fun about it? Then tell me what actually happened instead. I can't fix 'boring' until I know what 'good' looks like for you."
 

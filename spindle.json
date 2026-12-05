@@ -1,11 +1,11 @@
 {
   "name": "Paige",
   "identifier": "paige",
-  "version": "0.17.1",
+  "version": "0.18.0",
   "author": "fidgetycarrot",
   "github": "https://github.com/fidgetycarrot/Paige",
   "homepage": "https://github.com/fidgetycarrot/Paige#readme",
-  "description": "Build characters, a scenario and lore with Paige, one piece at a time, then make the card with one button. Bring a card back later and she'll fix it with you.",
+  "description": "Build characters, a scenario and lore with Paige on a live Story Board and dossiers, then make the card with one button. Bring a card back later and she'll fix it with you.",
   "permissions": [
     "generation",
     "characters",

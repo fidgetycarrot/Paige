@@ -16,15 +16,16 @@ Give it these permissions: generation, characters, world_books, personas, preset
 2. **Chat:** answer Paige. The buttons above the box send her commands: Skip, You decide, Back, What's done, Next, Done.
    - **Full interview** (the default): one section at a time.
    - **Quick draft:** give her the pitch and she drafts the whole piece, then goes through the weak spots with you.
-3. **Notebook:** every finished piece is taped in here. Open one to read it, edit it, or delete it. Your edits win; Paige uses your version from then on. First messages have a "Use on the card" box.
-4. **Make my card**, at the bottom of the Notebook:
+3. **Board:** a live dark-slate **Story Board** that pins your character at the center, pins leads, side characters, places and factions around you, and draws sketched tension wires between them (**want**, **clash**, **ally / tie**, **secret**) straight from Paige's "How they fit" notes and character sheets. Drag pins to rearrange the wall, hover a wire for its callout, or click any pin to inspect its Look color swatches, wants and ties (and jump to its dossier). Underneath sit numbered **Threads in motion** (`NOW → NEXT → THEN`) tracks and a segmented **Card Weight & Cast Roster** bar against the 6k comfort line. Paige gets a live snapshot of the Board on every turn, so she knows where everyone sits, spots floating pins or matching hair/eye/outfit colors, and comments on the wall as you build.
+4. **Notebook:** every finished piece lands here as a case dossier — with color swatch dots pulled from Hair, Eyes and Usual outfit, a Story Look quote + signature badge, a collapsible Full picture spec for LumiCast, and an **Engine & Drive** stakes box. Open any dossier to read, edit or delete it; your edits win from then on. First messages have a "Use on the card" box.
+5. **Make my card**, at the bottom of the Notebook:
    - Main character goes in the description, the scenario in the scenario field.
    - Side characters and lore become lorebook entries, keyed on their names, other names and trigger words.
    - Kept first messages become the greeting and alternate greetings.
    - Your persona, if you made one with Paige, is created in Lumiverse.
    - Pressing it again later updates the same card instead of making a second one. Lorebook entries you added by hand stay.
 
-**Full screen** (top right, on a Mac or other big screen) opens Paige over the whole window. Pick **Side by side** (chat on the left, notebook on the right) or **One wide chat**. **Back to the side panel** or Esc puts her back. She remembers both choices.
+**Full screen & Full board** (top right, or **Full board** inside the Story Board header) opens Paige over the whole window. Pick **Side by side** (chat on the left, live Story Board or Notebook on the right), **Full board** (a full-window two-column war room with the big pinboard on the left and active pressure tracks + weight meter on the right, plus a **Show labels** toggle), or **Wide chat**. **Split view** / **Back to side panel** or Esc steps back. She remembers your layout.
 
 **Save a backup** in Settings downloads the whole chat and notebook as a file. **Load a backup** brings one back, and also takes Paige's own `session.json` from her storage folder. Whatever was open is kept in Paige's storage.
 
@@ -96,10 +97,6 @@ Only what running inside an extension needed:
 - First messages and the new optional persona step come out as pieces the app can pick up.
 - The pointer to the single-character version of Paige is gone from her greeting.
 - The quoted song lyric in her sign-off is now a short reference to it.
-
-## Credits
-
-The handwritten lettering is Permanent Marker by Font Diner, under the SIL Open Font License (`licenses/PermanentMarker-OFL.txt`).
 
 ## Build
 
