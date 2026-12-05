@@ -219,6 +219,7 @@ const STYLES = `
 .pg-card summary::after{content:'›';color:var(--pg-pencil);transition:transform .15s}
 .pg-card[open] summary::after{transform:rotate(90deg)}
 .pg-saved{font-size:12px;line-height:1.5;color:var(--pg-pencil);margin-top:6px}
+.pg-usage{font-size:11px;line-height:1.4;color:var(--pg-pencil);opacity:.7;margin-top:4px;font-variant-numeric:tabular-nums}
 .pg-cut{font-size:13px;line-height:1.5;margin-top:8px;padding:8px 10px;border-radius:6px;border:1px solid #ff9a7a66;background:#ff9a7a14;color:#ffc9b8;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .pg-cut span{flex:1;min-width:180px}
 .pg-ooc{margin:10px 0;border:1px solid var(--pg-edge);border-left:3px solid var(--pg-violet);border-radius:8px;padding:8px 10px;background:#ffffff08}
@@ -983,6 +984,7 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
       else {
         message(node, turn.content);
         if (turn.saved?.length) node.append(el('div', turn.saved.join(', ') + (session!.card && turn.at > session!.card.savedAt ? '. It’s in your notebook, not on the card yet.' : '. It’s in your notebook.'), 'pg-saved'));
+        if (turn.usage) node.append(el('div', usageLine(turn.usage), 'pg-usage'));
         if (turn.cut) node.append(cutNote(turn.cut, index === lastSaved));
         turn.remember?.forEach((line, i) => { if (line.state !== 'skipped') node.append(rememberNote(turn.at, i, line)); });
         if (index === lastSaved && Date.now() - turn.at < 4000) node.querySelectorAll('.pg-card').forEach(t => t.classList.add('pg-new'));
@@ -991,6 +993,13 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
       log.append(node);
     });
     log.scrollTop = toBottom || (wasBottom && !keepReading) ? log.scrollHeight : keep;
+  }
+
+  /** "41k in (38k saved by the cache) · 1.2k out": what one reply cost, in plain words. */
+  function usageLine(u: NonNullable<Session['turns'][number]['usage']>): string {
+    const k = (n: number) => n >= 1000 ? `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k` : String(n);
+    const cached = u.cached ? ` (${k(u.cached)} from the cache)` : '';
+    return `Tokens: ${k(u.in)} in${cached} · ${k(u.out)} out`;
   }
 
   /** Takes one message out of the chat, after a second press. Paige stops seeing it; the notebook keeps its pieces. */

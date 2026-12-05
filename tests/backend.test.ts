@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { setupBackend } from '../src/backend';
+const allText = (ms: { content: unknown }[]) => ms.map(m => typeof m.content === 'string' ? m.content : (m.content as { text?: string }[]).map(p => p.text ?? '').join('\n')).join('\n');
 
 /** Just enough of the host for Paige's backend: storage, one connection, streaming replies, cards, lorebooks, personas, the shared pool. */
 function fakeHost(replies: string[], lumicast = true, denied: string[] = []) {
@@ -51,7 +52,7 @@ function fakeHost(replies: string[], lumicast = true, denied: string[] = []) {
         requests.push(request);
         const text = replies.shift() ?? 'ok';
         for (const part of text.match(/[\s\S]{1,20}/g)!) yield { type: 'token', token: part };
-        yield { type: 'done', content: text, finish_reason: 'stop' };
+        yield { type: 'done', content: text, finish_reason: 'stop', usage: { prompt_tokens: 41000, completion_tokens: 1200, total_tokens: 42200, prompt_tokens_details: { cached_tokens: 38000 } } };
       },
     },
     characters: {
@@ -120,7 +121,7 @@ describe('Paige backend', () => {
     // The model saw the saved Sheet in its rules.
     await host.call('send', { text: 'side character Mara' });
     const second = host.requests.at(-1) as { messages: { content: string }[]; reasoning?: unknown };
-    expect(second.messages[0].content).toContain('Name: Jory Kett');
+    expect(allText(second.messages)).toContain('Name: Jory Kett');
     expect(second.reasoning).toEqual({ source: 'off' });
     await host.call('send', { text: 'persona and first messages' });
 
@@ -170,8 +171,16 @@ describe('Paige backend', () => {
     const text = JSON.stringify(sent);
     expect(text).not.toContain('can\'t help');
     const users = sent.filter(m => m.role === 'user');
-    expect(users.some(m => typeof m.content === 'string' && m.content.includes('A dark one.') && m.content.includes('Try it this way.'))).toBe(true);
+    expect(users.some(m => allText([m]).includes('A dark one.') && allText([m]).includes('Try it this way.'))).toBe(true);
     sent.slice(1).forEach((m, i, all) => { if (i > 0 && m.role !== 'system') expect(m.role === all[i - 1].role && all[i - 1].role !== 'system').toBe(false); });
+  });
+
+  test('each reply keeps what it cost; cheap non-Claude connections get no cache markers', async () => {
+    const host = fakeHost(['Noted.']);
+    await host.call('saveSettings', { connectionId: 'c1', thinking: 'off' });
+    const done = await host.call<{ session: { turns: { usage?: unknown }[] } }>('send', { text: 'hi' });
+    expect(done.session.turns.at(-1)!.usage).toEqual({ in: 41000, out: 1200, cached: 38000 });
+    expect(JSON.stringify(host.requests.at(-1))).not.toContain('cache_control');
   });
 
   test('first messages match the main chat preset, read once until it changes', async () => {
@@ -252,12 +261,12 @@ describe('Paige backend', () => {
     const first = await host.call<{ session: { turns: { picture?: { id: string } }[] } }>('send', { text: '', picture: { data: jpeg, mime: 'image/jpeg' } });
     const id = first.session.turns.at(-2)!.picture!.id;
     const sent = (host.requests.at(-1) as { messages: { content: unknown }[] }).messages;
-    expect(sent.at(-2)!.content).toEqual([{ type: 'image', data: jpeg, mime_type: 'image/jpeg' }, { type: 'text', text: '(I sent a picture.)' }]);
+    expect((sent.at(-2)!.content as unknown[]).slice(1)).toEqual([{ type: 'image', data: jpeg, mime_type: 'image/jpeg' }, { type: 'text', text: '(I sent a picture.)' }]);
     expect(await host.call<unknown>('picture', { id })).toEqual({ mime: 'image/jpeg', data: jpeg });
     // The next message doesn't carry it again.
     await host.call('send', { text: 'next' });
     const later = (host.requests.at(-1) as { messages: { content: unknown }[] }).messages;
-    expect(later.some(m => Array.isArray(m.content))).toBe(false);
+    expect(later.some(m => Array.isArray(m.content) && (m.content as { type: string }[]).some(p => p.type === 'image'))).toBe(false);
     expect(later.some(m => String(m.content).includes('You saw it then'))).toBe(true);
     // A retry right after a picture sends it again.
     await host.call('send', { text: 'look', picture: { data: jpeg, mime: 'image/jpeg' } });
@@ -354,14 +363,14 @@ describe('Paige backend', () => {
     // What the model sees: built once, sent with that message only, then marked as seen.
     const looked = await host.call<{ session: { turns: { dryRun?: { tokens: number } }[] } }>('send', { text: '', dryRun: true });
     expect(looked.session.turns.at(-2)!.dryRun!.tokens).toBe(41000);
-    let looksPrompt = (host.requests.at(-1) as { messages: { content: string }[] }).messages.map(m => String(m.content)).join('\n');
+    let looksPrompt = allText((host.requests.at(-1) as { messages: { content: string }[] }).messages);
     expect(looksPrompt).toContain('<what_the_model_sees>');
     expect(looksPrompt).toContain('Preset block: Lore Glossary');
     expect(looksPrompt).toContain('Chat history: Chat History, 45 messages');
     expect(looksPrompt).toContain('Not labeled (probably an extension or a macro)');
     expect(looksPrompt).toContain('#### What the model sees');
     await host.call('send', { text: 'and now?' });
-    looksPrompt = (host.requests.at(-1) as { messages: { content: string }[] }).messages.map(m => String(m.content)).join('\n');
+    looksPrompt = allText((host.requests.at(-1) as { messages: { content: string }[] }).messages);
     expect(looksPrompt).not.toContain('<what_the_model_sees>');
     expect(looksPrompt).toContain('You read it then');
     const further = await host.call<{ session: { roleplay: { reach: string } } }>('setRoleplay', { on: true, chatId: 'ch1', reach: 'all' });
@@ -369,7 +378,7 @@ describe('Paige backend', () => {
     // Picking another chat keeps how far back she reads.
     expect((await host.call<{ session: { roleplay: { reach: string } } }>('setRoleplay', { on: true, chatId: 'ch1' })).session.roleplay.reach).toBe('all');
     await host.call('send', { text: 'She forgives me way too fast.' });
-    const prompt = (host.requests.at(-1) as { messages: { content: string }[] }).messages[0].content;
+    const prompt = allText((host.requests.at(-1) as { messages: { content: string }[] }).messages);
     expect(prompt).toContain('Fixing mode');
     expect(prompt).toContain('Vesper: Already forgiven!');
     // Save in place: only what changed, entry edited where it lives, new piece in a Paige lorebook.

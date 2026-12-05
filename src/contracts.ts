@@ -20,6 +20,8 @@ export const ABOUT_MAX = 1500;
 
 export interface Turn {
   role: 'user' | 'assistant'; content: string; at: number; /** What this reply put on the Sheet, for the little note under it. */ saved?: string[];
+  /** Tokens this reply cost, as the provider reported them: in (of which cached, when it says) and out. */
+  usage?: { in: number; out: number; cached?: number };
   /** Set when the reply ended before Paige finished: hit the length limit, was stopped, or broke off inside a piece. */
   cut?: { why: 'length' | 'stopped' | 'unfinished'; finish: string; lost?: string };
   /** Lines Paige suggested adding to the about-me note, and what the user chose. */

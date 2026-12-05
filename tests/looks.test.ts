@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import { appearanceOf, cardSize, looksFrom, LOOKS_LABEL, planCard, sizeLine, storyText, type Block } from '../src/blocks';
 import { cardToBlocks, planFix, type EntryIn } from '../src/fix';
 import { buildMessages, paigeRules } from '../src/prompt';
+const allText = (ms: { content: unknown }[]) => ms.map(m => typeof m.content === 'string' ? m.content : (m.content as { text?: string }[]).map(p => p.text ?? '').join('\n')).join('\n');
 
 const APPEAR = `## Appearance\nAge & height: fifties, 5'9"\nHair: grey, pulled into a tight bun\nEyes: brown, hooded\nSkin & marks: burn scar across the back of the left hand\nUsual outfit: brown wool dress, stained leather apron`;
 const marta = `Name: Marta Lindner\n## Identity\nFull name: Marta Lindner\nRole: runs the bathhouse\n${APPEAR}\n## Look\nA broad, grey-haired woman in her fifties with a burn scar across her left hand, in a brown wool dress and stained leather apron.\n## What they want\nKeep the bathhouse open.`;
@@ -62,7 +63,7 @@ test('card size counts what the story reads, not the full looks', () => {
   expect(size.always).toBe(Math.round(storyText('Main character', mainBody).length / 4));
   expect(size.people).toBeGreaterThan(0);
   expect(sizeLine({ always: 3200, people: 4000, lore: 0 })).toBe('about 3.2k tokens always on, 4k more when the people come up');
-  const sys = buildMessages({ mode: 'full', blocks, turns: [{ role: 'user', content: 'hi' }] })[0].content as string;
+  const sys = allText(buildMessages({ mode: 'full', blocks, turns: [{ role: 'user', content: 'hi' }] }));
   expect(sys).toContain('Card size: about');
 });
 

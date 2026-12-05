@@ -66,7 +66,7 @@ const api = {
     rawStream: async function* () {
       const text = replies.shift() ?? '"Got it."';
       for (const part of text.match(/[\s\S]{1,30}/g)!) { await new Promise(r => setTimeout(r, 5)); yield { type: 'token', token: part }; }
-      yield { type: 'done', content: text, finish_reason: 'stop' };
+      yield { type: 'done', content: text, finish_reason: 'stop', usage: { prompt_tokens: 43120, completion_tokens: 1240, total_tokens: 44360, prompt_tokens_details: { cached_tokens: 39800 } } };
     },
   },
   characters: {

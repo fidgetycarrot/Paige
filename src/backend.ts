@@ -46,6 +46,31 @@ export function writingOpeners(session: Session): boolean {
   return before?.role === 'assistant' && /first messages?/i.test(before.content) && /\?\s*$/.test(before.content.trim());
 }
 
+/**
+ * Prompt caching: Claude models keep the unchanging start of Paige's prompt (her rules, the roleplay, the chat so far)
+ * and charge about a tenth to read it again. Only switched on where it's known to work; other providers may reject the markers.
+ * The hour-long cache costs a bit more to write but survives a break, which fits how long a Paige session runs.
+ */
+export function cacheFor(provider: string, model: string): '5m' | '1h' | undefined {
+  if (!/claude|anthropic/i.test(model)) return undefined;
+  if (provider === 'openrouter') return '1h';
+  if (provider === 'anthropic') return '5m';
+  return undefined;
+}
+
+/** Token counts from the provider's report, read defensively: cached counts sit in different places per provider. */
+export function readUsage(raw: unknown): Turn['usage'] {
+  const u = (raw && typeof raw === 'object' ? raw : null) as Record<string, any> | null;
+  if (!u) return undefined;
+  const num = (...v: unknown[]) => { for (const x of v) if (typeof x === 'number' && Number.isFinite(x)) return x; return undefined; };
+  const p = u.provider_raw as Record<string, any> | undefined;
+  const input = num(u.prompt_tokens, u.input_tokens, p?.prompt_tokens, p?.input_tokens);
+  const out = num(u.completion_tokens, u.output_tokens, p?.completion_tokens, p?.output_tokens);
+  if (input === undefined && out === undefined) return undefined;
+  const cached = num(u.prompt_tokens_details?.cached_tokens, u.cache_read_input_tokens, u.cached_tokens, p?.prompt_tokens_details?.cached_tokens, p?.cache_read_input_tokens, p?.usage?.cache_read_input_tokens);
+  return { in: input ?? 0, out: out ?? 0, ...(cached !== undefined ? { cached } : {}) };
+}
+
 /** Fixing a whole card and writing first messages take more thought than building one section, so Light thinking steps up to Medium there. */
 export const thinkingFor = (session: Session, level: Thinking) => level === 'light' && (session.source || writingOpeners(session)) ? { source: 'custom', apiReasoning: true, effort: 'medium' } as const : REASONING[level];
 
@@ -369,10 +394,10 @@ export function setupBackend(api: SpindleAPI) {
         try {
           const request: GenerationRequestDTO & { provider: string; model: string } = {
             type: 'raw', connection_id: connection.id, provider: connection.provider, model: connection.model, userId,
-            messages: buildMessages({ mode: current.mode, blocks: current.blocks, turns: await withPicture(current.turns), perspective: await perspectiveFor(false).catch(() => perspectiveRule(FALLBACK_POV, 'default')), fixing: current.source?.name, roleplay: current.roleplay?.on ? (await readRoleplay(current)).text : undefined, aboutMe: settings.aboutMe }),
+            messages: buildMessages({ cache: cacheFor(connection.provider, connection.model), mode: current.mode, blocks: current.blocks, turns: await withPicture(current.turns), perspective: await perspectiveFor(false).catch(() => perspectiveRule(FALLBACK_POV, 'default')), fixing: current.source?.name, roleplay: current.roleplay?.on ? (await readRoleplay(current)).text : undefined, aboutMe: settings.aboutMe }),
             parameters: { max_tokens: 16000 }, ...(thinkingFor(current, settings.thinking) ? { reasoning: { ...thinkingFor(current, settings.thinking)! } } : {}), signal: controller.signal,
           };
-          let reasoning = '', finish = '';
+          let reasoning = '', finish = '', usage: Turn['usage'];
           try {
             if (typeof api.generate.rawStream === 'function') {
               let lastSend = 0;
@@ -382,13 +407,14 @@ export function setupBackend(api: SpindleAPI) {
                   // Batched so a fast model doesn't flood the panel.
                   if (Date.now() - lastSend > 80) { lastSend = Date.now(); send({ type: 'paige:stream', id: r.id, text: written }); }
                 } else if (chunk.type === 'reasoning') reasoning += chunk.token;
-                else if (chunk.type === 'done') { written = chunk.content || written; reasoning = chunk.reasoning || reasoning; finish = chunk.finish_reason; }
+                else if (chunk.type === 'done') { written = chunk.content || written; reasoning = chunk.reasoning || reasoning; finish = chunk.finish_reason; usage = readUsage(chunk.usage); }
               }
             } else {
               const value = record(await api.generate.raw(request));
               written = typeof value.content === 'string' ? value.content : '';
               reasoning = typeof value.reasoning === 'string' ? value.reasoning : '';
               finish = String(value.finish_reason ?? '');
+              usage = readUsage(value.usage);
             }
           } catch (error) {
             if (controller.signal.aborted && written.trim()) finish = 'stopped';
@@ -404,7 +430,7 @@ export function setupBackend(api: SpindleAPI) {
           const cut = why ? { why, finish: finish || 'none given', ...(lost ? { lost } : {}) } as const : undefined;
           const known = state.settings!.aboutMe.split('\n').map(l => l.replace(/^[-*•]\s*/, ''));
           const remember = rememberLines(written).filter(l => !known.some(k => sameLine(k, l))).slice(0, 1).map(text => ({ text, state: 'open' as const }));
-          current.turns.push({ role: 'assistant', content: written.trim(), at: Date.now(), ...(saved.length ? { saved } : {}), ...(cut ? { cut } : {}), ...(remember.length ? { remember } : {}) });
+          current.turns.push({ role: 'assistant', content: written.trim(), at: Date.now(), ...(saved.length ? { saved } : {}), ...(cut ? { cut } : {}), ...(remember.length ? { remember } : {}), ...(usage ? { usage } : {}) });
           await persist();
           return { session: current, stopped: why === 'stopped', cutOff: why === 'length' || why === 'unfinished' };
         } finally {

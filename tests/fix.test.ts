@@ -3,6 +3,7 @@ import { castList, lookHash, looksFrom, lookStatus, parseBlocks, upsertBlocks } 
 import { cardToBlocks, entryFor, planFix, type CardIn, type EntryIn } from '../src/fix';
 import { buildMessages, roleplayText } from '../src/prompt';
 import { thinkingFor } from '../src/backend';
+const allText = (ms: { content: unknown }[]) => ms.map(m => typeof m.content === 'string' ? m.content : (m.content as { text?: string }[]).map(p => p.text ?? '').join('\n')).join('\n');
 
 let n = 0; const id = () => `b${++n}`;
 const card: CardIn = {
@@ -77,7 +78,7 @@ describe('the prompt when fixing', () => {
   test('fixing notes, greetings in full, and the roleplay as evidence', () => {
     const rp = roleplayText('Night one', [{ name: 'Jason', isUser: true, content: 'I apologize.' }, { name: 'Vesper', isUser: false, content: '<b>Fine.</b> All forgiven.' }]);
     const messages = buildMessages({ mode: 'full', blocks, turns: [{ role: 'assistant', content: 'hi' }, { role: 'user', content: 'she forgives too fast' }], fixing: 'Vesper', roleplay: rp.text });
-    const system = messages[0].content;
+    const system = allText(messages);
     expect(system).toContain('Fixing mode');
     expect(system).toContain('Fog rolls in.');
     expect(system).toContain('Jason ({{user}}): I apologize.');

@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { castList, labelOf, looksFrom, parseBlocks, planCard, rememberLines, unfinishedPiece, upsertBlocks, type Block } from '../src/blocks';
 import { aboutMeText, appNotes, buildMessages, promptCleaner, roleplayText, greeting, paigeRules } from '../src/prompt';
+const allText = (ms: { content: unknown }[]) => ms.map(m => typeof m.content === 'string' ? m.content : (m.content as { text?: string }[]).map(p => p.text ?? '').join('\n')).join('\n');
 
 const reply = `*She slides the clipboard over.* "Done. Here's Mara."
 
@@ -190,7 +191,7 @@ describe('Paige prompt', () => {
     const messages = buildMessages({ mode: 'quick', blocks: upsertBlocks([], parseBlocks(reply), 1, id).sheet, turns: [{ role: 'assistant', content: 'hi' }, { role: 'user', content: 'yo' }] });
     expect(messages[0].role).toBe('system');
     expect(messages[0].content).toContain('Interview mode: quick');
-    expect(messages[0].content).toContain('Name: Mara Venn');
+    expect(allText(messages)).toContain('Name: Mara Venn');
     expect(messages[1]).toEqual({ role: 'user', content: '(The user opened the help desk.)' });
     expect(messages.at(-1)!.content).toContain('### Reminder');
     expect(appNotes('full')).toContain('Interview mode: full');
@@ -199,7 +200,7 @@ describe('Paige prompt', () => {
     const turns = Array.from({ length: 300 }, (_, i) => ({ role: (i % 2 ? 'user' : 'assistant') as 'user' | 'assistant', content: 'x'.repeat(1000) + i }));
     const messages = buildMessages({ mode: 'full', blocks: [], turns });
     expect(messages.some(m => String(m.content).includes('Older messages were trimmed'))).toBe(true);
-    expect(String(messages.at(-2)!.content).endsWith('299')).toBe(true);
+    expect(allText([messages.at(-2)!]).endsWith('299')).toBe(true);
   });
 });
 
@@ -267,7 +268,7 @@ describe('pictures', () => {
     ] });
     expect(String(messages[0].content)).toContain('## Pictures');
     expect(messages.find(m => String(m.content).startsWith('Her.'))!.content).toContain('You saw it then');
-    expect(messages.at(-2)!.content).toEqual([{ type: 'image', data: 'AAAA', mime_type: 'image/jpeg' }, { type: 'text', text: '(I sent a picture.)' }]);
+    expect((messages.at(-2)!.content as unknown[]).slice(1)).toEqual([{ type: 'image', data: 'AAAA', mime_type: 'image/jpeg' }, { type: 'text', text: '(I sent a picture.)' }]);
   });
   test('no picture notes when there are no pictures', () => {
     expect(String(buildMessages({ mode: 'full', blocks: [], turns: [{ role: 'user', content: 'hi' }] })[0].content)).not.toContain('## Pictures');
