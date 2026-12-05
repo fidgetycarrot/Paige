@@ -14,6 +14,8 @@ export interface Settings {
   detected?: { presetId: string; presetName: string; presetUpdatedAt: number; pov: Pov | null; quote: string };
   /** What Paige knows about the user's tastes. They wrote it or approved every line. */
   aboutMe: string;
+  /** Set once Paige has told the user about Max Activated Entries for Short/Long pairs. */
+  pairTipShown?: boolean;
 }
 /** Room in the about-me note, so it stays a short list of tastes. */
 export const ABOUT_MAX = 1500;

@@ -314,7 +314,8 @@ export function cardSize(blocks: Block[]): CardSize {
     else if (b.type === 'Lore') { if (fieldOf(b.body, 'Trigger words').trim().toLowerCase() === '(always on)') size.always += t; else size.lore += t; }
     else if (LORE_TYPES.includes(b.type)) size.lore += t;
   }
-  if (narratorCard) size.always += tokens(castList(blocks));
+  // Each paired person or place also has a short entry that's always on; the full one stands in for it when they come up.
+  for (const b of blocks) if (paired(b, narratorCard)) size.always += tokens(shortText(b));
   return size;
 }
 export function sizeLine(size: CardSize): string {
@@ -366,7 +367,11 @@ export function castLine(check: CastCheck): string {
 
 export const PLAYER_RULE = 'This is the human-controlled player. These are starting facts, not a script. During live play the human supplies their actions, dialogue, thoughts, feelings and decisions.';
 
-export interface EntryPlan { comment: string; key: string[]; content: string; constant: boolean; /** Kept on the card but never read by the story model. */ disabled?: boolean }
+export interface EntryPlan {
+  comment: string; key: string[]; content: string; constant: boolean; /** Kept on the card but never read by the story model. */ disabled?: boolean;
+  /** Lumiverse group: a short entry and its long one share it, and the long one has override on, so it replaces the short one when it comes up. */
+  group?: string; override?: boolean;
+}
 export interface CardPlan {
   card: { name: string; description: string; scenario: string; first_mes: string; alternate_greetings: string[]; tags: string[]; creator: string; creator_notes: string };
   entries: EntryPlan[];
@@ -388,6 +393,49 @@ export function castList(blocks: Block[]): string {
   return `${CAST_LABEL}\nEveryone in this story. Each person's full entry loads when they come up.\n${people.map(line).join('\n')}`;
 }
 
+/**
+ * Short/Long pairs. Side characters, locations, and every lead on a narrator card get two entries in one lorebook group:
+ * "Name (Short)", always on, with what the story needs to keep them known, and "Name (Long)", the full piece, keyed on their
+ * name with group override on, so it takes the short one's place whenever they come up.
+ */
+export const SHORT_LABEL = '[Short]';
+export function paired(b: Block, narratorCard: boolean): boolean {
+  return b.type === 'Side character' || b.type === 'Location' || (narratorCard && b.type === 'Main character');
+}
+const sentence = (text: string) => { const t = text.replace(/\s+/g, ' ').trim(); if (!t) return ''; const m = /^.+?[.!?](?=\s|$)/.exec(t); return (m ? m[0] : t).replace(/[.!?]?$/, '.'); };
+const clause = (text: string) => { const t = text.replace(/\s+/g, ' ').trim().replace(/[.;,]+$/, ''); return t ? `${t[0].toUpperCase()}${t.slice(1)}.` : ''; };
+/** The always-on text for a paired piece: one or two plain lines, the same words its full piece uses. */
+export function shortText(b: Block): string {
+  const all = sections(b.body);
+  const section = (...titles: string[]) => { const key = [...all.keys()].find(k => titles.some(t => k === t || k.startsWith(t))); return key ? all.get(key)!.trim() : ''; };
+  const lines: string[] = [];
+  if (b.type === 'Location') {
+    const what = [fieldOf(b.body, 'Type'), fieldOf(b.body, 'Part of') && `part of ${fieldOf(b.body, 'Part of')}`].filter(Boolean).join(', ');
+    lines.push(`${b.name}${what ? `: ${what.replace(/\.$/, '')}` : ''}.`);
+    const vibe = sentence(section('overall vibe'));
+    if (vibe) lines.push(vibe);
+    const people = section('notable people').split('\n').map(l => l.replace(/^[ \t]*[-*•][ \t]*/, '').split(/[:–—]/)[0].trim()).filter(Boolean).slice(0, 6);
+    if (people.length) lines.push(`People here: ${people.join(', ')}.`);
+  } else {
+    const what = b.type === 'Main character' ? fieldOf(b.body, 'Occupation') || fieldOf(b.body, 'Role') || fieldOf(b.body, 'Goal') : fieldOf(b.body, 'Role');
+    lines.push(`${b.name}${what ? `: ${what.replace(/\.$/, '')}` : ''}.${fieldOf(b.body, 'Why they show up') ? ` ${clause(fieldOf(b.body, 'Why they show up'))}` : ''}`);
+    const withUser = fieldOf(b.body, 'With {{user}}');
+    if (withUser) lines.push(`With {{user}}: ${clause(withUser)}`);
+    const look = section('look').replace(/\s+/g, ' ').trim();
+    if (look) lines.push(`Look: ${look}`);
+  }
+  return `${SHORT_LABEL}\n${lines.join('\n')}`;
+}
+export const groupOf = (b: Block) => b.name.trim().slice(0, 100);
+export function shortEntry(b: Block): EntryPlan {
+  return { comment: `${b.name} (Short)`, key: [], content: shortText(b), constant: true, group: groupOf(b), override: false };
+}
+/** Makes a piece's full entry the long half of its pair. */
+export function asLong(entry: EntryPlan, b: Block): EntryPlan {
+  return { ...entry, comment: `${b.name} (Long)`, constant: false, group: groupOf(b), override: true };
+}
+export const PAIR_NOTE = 'Side characters and places are in Short/Long pairs: a short entry that\u2019s always on, and the full one, which takes its place when they come up. Lumiverse can send grouped entries out of order unless Max Activated Entries is set: open the lorebook menu, Activation Settings, and set Max Activated Entries to a big number like 500 instead of 0.';
+
 export function planCard(blocks: Block[], options: { name?: string } = {}): CardPlan {
   const of = (type: BlockType) => blocks.filter(b => b.type === type);
   const mains = of('Main character'), scenarios = of('Scenario'), narrators = of('Narrator'), notes: string[] = [];
@@ -395,21 +443,21 @@ export function planCard(blocks: Block[], options: { name?: string } = {}): Card
   if (!mains.length && !narrators.length) notes.push('There is no main character or narrator, so the card description says what the story is instead.');
   if (narrators.length > 1) notes.push('There is more than one narrator; only the first one is used.');
   const entries: EntryPlan[] = [];
-  // On a narrator card the narrator is the description and everyone knows the cast; otherwise the first main character is.
-  const cast = narrators.length ? castList(blocks) : '';
-  if (cast) entries.push({ comment: 'Cast list', key: [], content: cast, constant: true });
-  // A main character who isn't in the description rides in the lorebook, always on.
-  // On a narrator card they load when they come up (the cast list keeps everyone known); a second lead on a character card stays always on.
-  for (const extra of narrators.length ? mains : mains.slice(1)) entries.push({ comment: `Main character · ${extra.name}`, key: [extra.name, ...listOf(fieldOf(extra.body, 'Aliases'))], content: `[Main character]\n${storyText('Main character', extra.body)}`, constant: !narrators.length });
+  const narratorCard = narrators.length > 0;
+  // People and places go in as Short/Long pairs, the short one always on, so the story always knows who and where they are.
+  const add = (b: Block, entry: EntryPlan) => { if (paired(b, narratorCard)) entries.push(shortEntry(b), asLong(entry, b)); else entries.push(entry); };
+  // On a narrator card every lead is a pair; a second lead on a character card stays always on.
+  for (const extra of narratorCard ? mains : mains.slice(1)) add(extra, { comment: `Main character · ${extra.name}`, key: [extra.name, ...listOf(fieldOf(extra.body, 'Aliases'))], content: `[Main character]\n${storyText('Main character', extra.body)}`, constant: !narratorCard });
   for (const extra of scenarios.slice(1)) entries.push({ comment: 'Scenario (more)', key: [], content: `[Scenario]\n${extra.body}`, constant: true });
   for (const side of of('Side character')) {
-    entries.push({ comment: `Side character · ${side.name}`, key: [side.name, ...listOf(fieldOf(side.body, 'Aliases'))].slice(0, 12), content: `[Side character]\n${storyText('Side character', side.body)}`, constant: false });
+    add(side, { comment: `Side character · ${side.name}`, key: [side.name, ...listOf(fieldOf(side.body, 'Aliases'))].slice(0, 12), content: `[Side character]\n${storyText('Side character', side.body)}`, constant: false });
   }
   for (const type of LORE_TYPES) for (const lore of of(type)) {
     const triggers = listOf(fieldOf(lore.body, 'Trigger words'));
     // Blank trigger words key on the name, as the section notes say.
-    entries.push({ comment: `${type} · ${lore.name}`, key: (triggers.length ? triggers : [lore.name]).slice(0, 16), content: `[${type}]\n${lore.body}`, constant: false });
+    add(lore, { comment: `${type} · ${lore.name}`, key: (triggers.length ? triggers : [lore.name]).slice(0, 16), content: `[${type}]\n${lore.body}`, constant: false });
   }
+  if (entries.some(e => e.group)) notes.push(PAIR_NOTE);
   const looks = looksEntry(blocks);
   if (looks) entries.push({ comment: 'Looks for pictures (switched off)', key: [], content: looks, constant: false, disabled: true });
   const firsts = of('First message').filter(b => b.keep !== false).map(b => b.body.trim()).filter(Boolean);

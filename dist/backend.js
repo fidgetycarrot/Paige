@@ -411,8 +411,9 @@ function cardSize(blocks) {
     } else if (LORE_TYPES.includes(b.type))
       size.lore += t;
   }
-  if (narratorCard)
-    size.always += tokens(castList(blocks));
+  for (const b of blocks)
+    if (paired(b, narratorCard))
+      size.always += tokens(shortText(b));
   return size;
 }
 function sizeLine(size) {
@@ -454,20 +455,60 @@ function castLine(check) {
 }
 var PLAYER_RULE = "This is the human-controlled player. These are starting facts, not a script. During live play the human supplies their actions, dialogue, thoughts, feelings and decisions.";
 var CAST_LABEL = "[Cast]";
-function castList(blocks) {
-  const people = blocks.filter((b) => b.type === "Main character" || b.type === "Side character");
-  if (!people.length)
+var SHORT_LABEL = "[Short]";
+function paired(b, narratorCard) {
+  return b.type === "Side character" || b.type === "Location" || narratorCard && b.type === "Main character";
+}
+var sentence = (text) => {
+  const t = text.replace(/\s+/g, " ").trim();
+  if (!t)
     return "";
-  const line = (b) => {
-    const what = b.type === "Main character" ? fieldOf(b.body, "Occupation") || fieldOf(b.body, "Goal") : fieldOf(b.body, "Role");
-    const why = b.type === "Side character" ? fieldOf(b.body, "Why they show up") : "";
-    return `- ${b.name}${what ? `: ${what.replace(/\.$/, "")}` : ""}${why ? `. ${why.replace(/\.$/, "")}` : ""}.`;
+  const m = /^.+?[.!?](?=\s|$)/.exec(t);
+  return (m ? m[0] : t).replace(/[.!?]?$/, ".");
+};
+var clause = (text) => {
+  const t = text.replace(/\s+/g, " ").trim().replace(/[.;,]+$/, "");
+  return t ? `${t[0].toUpperCase()}${t.slice(1)}.` : "";
+};
+function shortText(b) {
+  const all = sections(b.body);
+  const section = (...titles) => {
+    const key = [...all.keys()].find((k) => titles.some((t) => k === t || k.startsWith(t)));
+    return key ? all.get(key).trim() : "";
   };
-  return `${CAST_LABEL}
-Everyone in this story. Each person's full entry loads when they come up.
-${people.map(line).join(`
+  const lines = [];
+  if (b.type === "Location") {
+    const what = [fieldOf(b.body, "Type"), fieldOf(b.body, "Part of") && `part of ${fieldOf(b.body, "Part of")}`].filter(Boolean).join(", ");
+    lines.push(`${b.name}${what ? `: ${what.replace(/\.$/, "")}` : ""}.`);
+    const vibe = sentence(section("overall vibe"));
+    if (vibe)
+      lines.push(vibe);
+    const people = section("notable people").split(`
+`).map((l) => l.replace(/^[ \t]*[-*\u2022][ \t]*/, "").split(/[:\u2013\u2014]/)[0].trim()).filter(Boolean).slice(0, 6);
+    if (people.length)
+      lines.push(`People here: ${people.join(", ")}.`);
+  } else {
+    const what = b.type === "Main character" ? fieldOf(b.body, "Occupation") || fieldOf(b.body, "Role") || fieldOf(b.body, "Goal") : fieldOf(b.body, "Role");
+    lines.push(`${b.name}${what ? `: ${what.replace(/\.$/, "")}` : ""}.${fieldOf(b.body, "Why they show up") ? ` ${clause(fieldOf(b.body, "Why they show up"))}` : ""}`);
+    const withUser = fieldOf(b.body, "With {{user}}");
+    if (withUser)
+      lines.push(`With {{user}}: ${clause(withUser)}`);
+    const look = section("look").replace(/\s+/g, " ").trim();
+    if (look)
+      lines.push(`Look: ${look}`);
+  }
+  return `${SHORT_LABEL}
+${lines.join(`
 `)}`;
 }
+var groupOf = (b) => b.name.trim().slice(0, 100);
+function shortEntry(b) {
+  return { comment: `${b.name} (Short)`, key: [], content: shortText(b), constant: true, group: groupOf(b), override: false };
+}
+function asLong(entry, b) {
+  return { ...entry, comment: `${b.name} (Long)`, constant: false, group: groupOf(b), override: true };
+}
+var PAIR_NOTE = "Side characters and places are in Short/Long pairs: a short entry that\u2019s always on, and the full one, which takes its place when they come up. Lumiverse can send grouped entries out of order unless Max Activated Entries is set: open the lorebook menu, Activation Settings, and set Max Activated Entries to a big number like 500 instead of 0.";
 function planCard(blocks, options = {}) {
   const of = (type) => blocks.filter((b) => b.type === type);
   const mains = of("Main character"), scenarios = of("Scenario"), narrators = of("Narrator"), notes = [];
@@ -477,25 +518,31 @@ function planCard(blocks, options = {}) {
   if (narrators.length > 1)
     notes.push("There is more than one narrator; only the first one is used.");
   const entries = [];
-  const cast = narrators.length ? castList(blocks) : "";
-  if (cast)
-    entries.push({ comment: "Cast list", key: [], content: cast, constant: true });
-  for (const extra of narrators.length ? mains : mains.slice(1))
-    entries.push({ comment: `Main character \xB7 ${extra.name}`, key: [extra.name, ...listOf(fieldOf(extra.body, "Aliases"))], content: `[Main character]
-${storyText("Main character", extra.body)}`, constant: !narrators.length });
+  const narratorCard = narrators.length > 0;
+  const add = (b, entry) => {
+    if (paired(b, narratorCard))
+      entries.push(shortEntry(b), asLong(entry, b));
+    else
+      entries.push(entry);
+  };
+  for (const extra of narratorCard ? mains : mains.slice(1))
+    add(extra, { comment: `Main character \xB7 ${extra.name}`, key: [extra.name, ...listOf(fieldOf(extra.body, "Aliases"))], content: `[Main character]
+${storyText("Main character", extra.body)}`, constant: !narratorCard });
   for (const extra of scenarios.slice(1))
     entries.push({ comment: "Scenario (more)", key: [], content: `[Scenario]
 ${extra.body}`, constant: true });
   for (const side of of("Side character")) {
-    entries.push({ comment: `Side character \xB7 ${side.name}`, key: [side.name, ...listOf(fieldOf(side.body, "Aliases"))].slice(0, 12), content: `[Side character]
+    add(side, { comment: `Side character \xB7 ${side.name}`, key: [side.name, ...listOf(fieldOf(side.body, "Aliases"))].slice(0, 12), content: `[Side character]
 ${storyText("Side character", side.body)}`, constant: false });
   }
   for (const type of LORE_TYPES)
     for (const lore of of(type)) {
       const triggers = listOf(fieldOf(lore.body, "Trigger words"));
-      entries.push({ comment: `${type} \xB7 ${lore.name}`, key: (triggers.length ? triggers : [lore.name]).slice(0, 16), content: `[${type}]
+      add(lore, { comment: `${type} \xB7 ${lore.name}`, key: (triggers.length ? triggers : [lore.name]).slice(0, 16), content: `[${type}]
 ${lore.body}`, constant: false });
     }
+  if (entries.some((e) => e.group))
+    notes.push(PAIR_NOTE);
   const looks = looksEntry(blocks);
   if (looks)
     entries.push({ comment: "Looks for pictures (switched off)", key: [], content: looks, constant: false, disabled: true });
@@ -763,7 +810,7 @@ function paigeRules() {
   text = replaceOnce(text, '"The kitchen" fires every time anyone mentions any kitchen. Blank keys on the name.', '"The kitchen" fires every time anyone mentions any kitchen. Blank keys on the name. Add the indirect ways people refer to it in a scene: nicknames, descriptions ("the blue-haired maid", "the scar", "that night"). Leave out everyday words that come up in every scene.');
   text = replaceOnce(text, "- Identity: Full name, Aliases (they become trigger words), Age, Race / species, Role.", '- Identity: Full name, Aliases (they become trigger words, so include what people call them in passing: "the blue-haired maid", "the new guard"), Age, Race / species, Role.');
   text = replaceOnce(text, "- Help {{user}} build any mix of: Main character, Side characters, Scenario,", "- Help {{user}} build any mix of: Narrator, Main character, Side characters, Scenario,");
-  text = replaceOnce(text, "- Where blocks go: Main character in the card's description.", "- Where blocks go: Main character, or Narrator on a narrator card, in the card's description. On a narrator card every person goes in the lorebook and loads when they come up, and the app adds a short always-on cast list so the narrator knows who exists. On a narrator card, the people load nearly every turn, so several leads add up fast: keep each lead's sheet closer to a side character's than a full main character's, about half its length. What earns room: Identity, Current status, Look, Presence, Drive, triggers, Core contradiction, Relationships and Voice. Backstory only what this story uses; Hobbies, Likes and Quirks a line each or skip; NSFW sections a few lines each, not every field.");
+  text = replaceOnce(text, "- Where blocks go: Main character in the card's description.", "- Where blocks go: Main character, or Narrator on a narrator card, in the card's description. On a narrator card every person goes in the lorebook. Side characters, locations, and on a narrator card every lead, go in as a pair: a short entry that is always on (their Role or Occupation, Why they show up, With {{user}} and Look; for a location its Type, Part of, the first sentence of its vibe and its Notable people), and the full entry, which takes its place when they come up. So keep those fields plain and short: the story reads them every turn. On a narrator card, the people load nearly every turn, so several leads add up fast: keep each lead's sheet closer to a side character's than a full main character's, about half its length. What earns room: Identity, Current status, Look, Presence, Drive, triggers, Core contradiction, Relationships and Voice. Backstory only what this story uses; Hobbies, Likes and Quirks a line each or skip; NSFW sections a few lines each, not every field.");
   text = replaceOnce(text, "- Ask, in one message: what to build first (menu: Main character, Side character, Scenario, Lore), NSFW on or off, and writing style (**embellished** or **direct**).", "- Ask, in one message: the pitch, NSFW on or off, and writing style (**embellished** or **direct**). Don't ask what to build first; the pitch decides that.");
   text = replaceOnce(text, "- Ask for the pitch in a few sentences: the character or world, and the story it's in. Restate it in 2-3 lines so {{user}} can correct it.", `- Ask for the pitch in a few sentences: the character or world, and the story it's in. Restate it in 2-3 lines so {{user}} can correct it.
 - Then call the card's shape yourself, in a line or two, with why. A **character card**: the story is about one person, and {{char}} is that person. A **narrator card**: the story is about a world, a group, or a journey through many places, or no one person is at the center, and {{char}} is the narrator running all of it. {{user}} can overrule you. If {{user}} already said what to build, go with that. Then start: the main character first on a character card; on a narrator card, the Narrator, then the Scenario, then the people.`);
@@ -1184,14 +1231,15 @@ function cardToBlocks(card, entries, id = () => uuid(), now = Date.now()) {
   const castEntry = entries.find((e) => !e.disabled && !!e.extensions?.paige && e.content.startsWith(CAST_LABEL));
   const looksStore = entries.find((e) => !!e.extensions?.paige && e.content.startsWith(LOOKS_LABEL));
   const fullLooks = readLooksEntry(looksStore?.content ?? "");
-  const live = entries.filter((e) => !e.disabled && e !== castEntry && !(!!e.extensions?.paige && e.content.startsWith(LOOKS_LABEL)));
+  const shortEntries = entries.filter((e) => !e.disabled && !!e.extensions?.paige && e.content.startsWith(SHORT_LABEL));
+  const live = entries.filter((e) => !e.disabled && e !== castEntry && !shortEntries.includes(e) && !(!!e.extensions?.paige && e.content.startsWith(LOOKS_LABEL)));
   const used = live.slice(0, MAX_ENTRIES);
   for (const entry of used) {
     const mine = !!entry.extensions?.paige && PAIGE_LABEL.test(entry.content);
     if (mine) {
       const type = PAIGE_LABEL.exec(entry.content)[1];
       const body = entry.content.replace(PAIGE_LABEL, "");
-      const name = fieldOf(body, "Name") || entry.comment.replace(/^.*?\u00B7\s*/, "") || entry.key[0] || type;
+      const name = fieldOf(body, "Name") || entry.comment.replace(/^.*?\u00B7\s*/, "").replace(/\s*\((?:Long|Short)\)\s*$/i, "") || entry.key[0] || type;
       add(type, name, body, { source: { entryId: entry.id, bookId: entry.world_book_id } });
     } else {
       const name = entry.comment.trim() || entry.key[0] || "Entry";
@@ -1210,10 +1258,14 @@ ${entry.content}`, { source: { entryId: entry.id, bookId: entry.world_book_id, f
   const paigeBook = entries.find((e) => e.extensions?.paige)?.world_book_id;
   return {
     blocks,
-    source: { characterId: card.id, name: card.name, bookIds: [...card.world_book_ids], entryIds: used.map((e) => e.id), greetings, skipped: live.length - used.length, broughtAt: now, ...paigeBook ? { paigeBookId: paigeBook } : {}, ...castEntry ? { castEntryId: castEntry.id, cast: castEntry.content } : {}, ...looksStore ? { looksEntryId: looksStore.id, looks: looksStore.content } : {} }
+    source: { characterId: card.id, name: card.name, bookIds: [...card.world_book_ids], entryIds: used.map((e) => e.id), greetings, skipped: live.length - used.length, broughtAt: now, ...paigeBook ? { paigeBookId: paigeBook } : {}, ...castEntry ? { castEntryId: castEntry.id, cast: castEntry.content } : {}, ...shortEntries.length ? { shorts: shortEntries.map((e) => ({ id: e.id, group: e.group_name || e.comment.replace(/\s*\(Short\)\s*$/i, ""), content: e.content })) } : {}, ...looksStore ? { looksEntryId: looksStore.id, looks: looksStore.content } : {} }
   };
 }
 function entryFor(block, narratorCard = false) {
+  const entry = plainEntry(block, narratorCard);
+  return !entry.foreign && paired(block, narratorCard) ? { ...asLong(entry, block), foreign: false } : entry;
+}
+function plainEntry(block, narratorCard) {
   if (block.type === "Lore" || block.source?.foreign) {
     let body = block.body.replace(/\r/g, "");
     const triggers = fieldOf(body, "Trigger words");
@@ -1314,18 +1366,38 @@ ${block.body.trim()}`;
     }
   }
   const disable = source.entryIds.filter((id) => !present.has(id));
-  if (blocks.some((b) => b.type === "Narrator")) {
-    const cast = castList(blocks);
-    const plan = { comment: "Cast list", key: [], content: cast, constant: true };
-    if (source.castEntryId) {
-      if (cast && cast !== source.cast) {
-        updates.push({ entryId: source.castEntryId, plan });
-        summary.push("cast list");
+  const shorts = new Map((source.shorts ?? []).map((s) => [s.group.toLowerCase(), s]));
+  const kept = new Set;
+  let pairsMade = false;
+  for (const block of blocks) {
+    if (!paired(block, narratorCard) || block.source?.foreign)
+      continue;
+    const plan = shortEntry(block), had = shorts.get(plan.group.toLowerCase());
+    if (had) {
+      kept.add(had.id);
+      if (had.content !== plan.content) {
+        updates.push({ entryId: had.id, plan });
+        summary.push(`short entry: ${block.name}`);
       }
-    } else if (cast) {
-      create.push(plan);
-      summary.push("new lorebook entry: cast list");
+      continue;
     }
+    create.push(plan);
+    pairsMade = true;
+    summary.push(`new short entry: ${block.name}`);
+    const entryId = block.source?.entryId;
+    if (entryId && !changed(block)) {
+      updates.push({ entryId, plan: entryFor(block, narratorCard) });
+      summary.push(`lorebook entry: ${block.name} (now the long one)`);
+    }
+  }
+  for (const s of source.shorts ?? [])
+    if (!kept.has(s.id))
+      disable.push(s.id);
+  if (pairsMade)
+    notes.push(PAIR_NOTE);
+  if (source.castEntryId) {
+    disable.push(source.castEntryId);
+    summary.push("cast list switched off (the short entries replace it)");
   }
   const looks = looksEntry(blocks);
   const looksPlan = { comment: "Looks for pictures (switched off)", key: [], content: looks, constant: false, disabled: true };
@@ -1709,6 +1781,7 @@ function setupBackend(api) {
           perspective: POV_SETTINGS.includes(saved.perspective) ? saved.perspective : "preset",
           presetId: typeof saved.presetId === "string" ? saved.presetId.slice(0, 100) : "",
           aboutMe: typeof saved.aboutMe === "string" ? saved.aboutMe.slice(0, ABOUT_MAX) : "",
+          ...saved.pairTipShown === true ? { pairTipShown: true } : {},
           ...typeof found.presetId === "string" ? { detected: { presetId: found.presetId, presetName: String(found.presetName ?? ""), presetUpdatedAt: Number(found.presetUpdatedAt) || 0, pov: POVS.includes(found.pov) ? found.pov : null, quote: String(found.quote ?? "").slice(0, 200) } } : {}
         };
         const session = await api.userStorage.getJson(SESSION, { fallback: null, userId }).catch(() => null);
@@ -2104,7 +2177,7 @@ function setupBackend(api) {
           }
         }
         for (const [index, entry] of plan.entries.entries()) {
-          await api.world_books.entries.create(book.id, { key: entry.key, comment: entry.comment, content: entry.content, constant: entry.constant, selective: false, disabled: entry.disabled === true, case_sensitive: false, match_whole_words: true, order_value: 100 + index, extensions: { paige: { sessionId: current.id } } }, userId);
+          await api.world_books.entries.create(book.id, { key: entry.key, comment: entry.comment, content: entry.content, constant: entry.constant, selective: false, disabled: entry.disabled === true, case_sensitive: false, match_whole_words: true, order_value: 100 + index, ...groupFields(entry), extensions: { paige: { sessionId: current.id } } }, userId);
         }
         const fields = { ...plan.card, world_book_ids: [...new Set([...old?.world_book_ids ?? [], book.id])] };
         const character = old ? await api.characters.update(old.id, fields, userId) : await api.characters.create({ ...fields, extensions: mark }, userId);
@@ -2123,7 +2196,7 @@ function setupBackend(api) {
         let cast = null;
         if (input.sendLooks === true)
           cast = await sendNewLooks(current, plan.card.name, input.sendChanged === true);
-        return { updated: !!old, name: character.name, entries: plan.entries.length, greetings: (plan.card.first_mes ? 1 : 0) + plan.card.alternate_greetings.length, personaName, personaNote, notes: [...plan.notes, ...pictureNote], cast, session: current };
+        return { updated: !!old, name: character.name, entries: plan.entries.length, greetings: (plan.card.first_mes ? 1 : 0) + plan.card.alternate_greetings.length, personaName, personaNote, notes: [...await pairTipOnce(plan.notes), ...pictureNote], cast, session: current };
       }
       if (r.action === "sendLooks")
         return await sendLooks(session(), session().card?.name ?? "", Array.isArray(input.only) ? input.only.filter((n) => typeof n === "string").slice(0, 40) : undefined);
@@ -2253,6 +2326,18 @@ ${body}` }],
         const pov = current.detected.pov;
         return pov ? perspectiveRule(pov, `matches the main chat preset "${preset.name}"`) : perspectiveRule(FALLBACK_POV, `default, because "${preset.name}" doesn't say`);
       }
+      function groupFields(e) {
+        return e.group ? { group_name: e.group, group_override: e.override === true, group_weight: 100 } : {};
+      }
+      async function pairTipOnce(notes) {
+        if (!notes.includes(PAIR_NOTE))
+          return [...notes];
+        if (state.settings.pairTipShown)
+          return notes.filter((n) => n !== PAIR_NOTE);
+        state.settings = { ...state.settings, pairTipShown: true };
+        await api.userStorage.setJson(SETTINGS, state.settings, { userId }).catch(() => {});
+        return [...notes];
+      }
       async function readCard(card) {
         const entries = [];
         for (const bookId of card.world_book_ids ?? []) {
@@ -2261,7 +2346,7 @@ ${body}` }],
             if (!page)
               break;
             for (const e of page.data)
-              entries.push({ id: e.id, world_book_id: e.world_book_id, key: e.key ?? [], content: e.content ?? "", comment: e.comment ?? "", constant: !!e.constant, disabled: !!e.disabled, extensions: record(e.extensions) });
+              entries.push({ id: e.id, world_book_id: e.world_book_id, key: e.key ?? [], content: e.content ?? "", comment: e.comment ?? "", constant: !!e.constant, disabled: !!e.disabled, extensions: record(e.extensions), group_name: e.group_name ?? "" });
             if (page.data.length < 200)
               break;
           }
@@ -2296,8 +2381,8 @@ ${body}` }],
         if (!original)
           throw new Error("That card isn\u2019t in Lumiverse anymore. Tick \u201CSave as a copy\u201D to save the fixes as a new card.");
         const mark = { sessionId: current.id };
-        const notes = [...plan.notes];
-        const newEntry = (e, i) => ({ key: e.key, comment: e.comment, content: e.content, constant: e.constant, selective: false, disabled: e.disabled === true, case_sensitive: false, match_whole_words: true, order_value: 100 + i, extensions: { paige: mark } });
+        const notes = await pairTipOnce(plan.notes);
+        const newEntry = (e, i) => ({ key: e.key, comment: e.comment, content: e.content, constant: e.constant, selective: false, disabled: e.disabled === true, case_sensitive: false, match_whole_words: true, order_value: 100 + i, ...groupFields(e), extensions: { paige: mark } });
         let target = original;
         if (!asCopy) {
           for (const u of plan.updates) {
@@ -2307,7 +2392,7 @@ ${body}` }],
               plan.create.push(u.plan);
               continue;
             }
-            await api.world_books.entries.update(u.entryId, { content: u.plan.content, key: u.plan.key, comment: u.plan.comment, ...before.constant !== u.plan.constant ? { constant: u.plan.constant } : {} }, userId);
+            await api.world_books.entries.update(u.entryId, { content: u.plan.content, key: u.plan.key, comment: u.plan.comment, ...before.constant !== u.plan.constant ? { constant: u.plan.constant } : {}, ...groupFields(u.plan) }, userId);
           }
           for (const entryId of plan.disable)
             await api.world_books.entries.update(entryId, { disabled: true }, userId).catch(() => {});
@@ -2337,7 +2422,7 @@ ${body}` }],
                   continue;
                 const { id: _id, world_book_id: _book, uid: _uid, created_at: _c, updated_at: _u, vectorized: _v, ...rest } = e;
                 const fix = fixes.get(e.id);
-                await api.world_books.entries.create(book.id, { ...rest, ...fix ? { content: fix.content, key: fix.key, comment: fix.comment, constant: fix.constant } : {}, order_value: rest.order_value ?? order++ }, userId);
+                await api.world_books.entries.create(book.id, { ...rest, ...fix ? { content: fix.content, key: fix.key, comment: fix.comment, constant: fix.constant, ...groupFields(fix) } : {}, order_value: rest.order_value ?? order++ }, userId);
               }
               if (page.data.length < 200)
                 break;

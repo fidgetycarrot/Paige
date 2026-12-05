@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { castList, labelOf, looksFrom, parseBlocks, planCard, rememberLines, unfinishedPiece, upsertBlocks, type Block } from '../src/blocks';
+import { labelOf, looksFrom, parseBlocks, planCard, rememberLines, unfinishedPiece, upsertBlocks, type Block } from '../src/blocks';
 import { aboutMeText, appNotes, buildMessages, promptCleaner, roleplayText, greeting, paigeRules } from '../src/prompt';
 const allText = (ms: { content: unknown }[]) => ms.map(m => typeof m.content === 'string' ? m.content : (m.content as { text?: string }[]).map(p => p.text ?? '').join('\n')).join('\n');
 
@@ -130,8 +130,19 @@ The bell rings.
     expect(plan.card.first_mes).toBe('Fog rolls in.');
     expect(plan.card.alternate_greetings).toEqual([]);
     const byComment = Object.fromEntries(plan.entries.map(e => [e.comment, e]));
-    expect(byComment['Side character · Mara Venn'].key).toEqual(['Mara Venn', 'Red', 'the Widow']);
-    expect(byComment['Location · The Rusty Gear'].key).toEqual(['Rusty Gear', 'the Gear']);
+    expect(byComment['Mara Venn (Long)'].key).toEqual(['Mara Venn', 'Red', 'the Widow']);
+    expect(byComment['The Rusty Gear (Long)'].key).toEqual(['Rusty Gear', 'the Gear']);
+    // People and places come in Short/Long pairs: the short one always on, the long one replaces it when they come up.
+    for (const name of ['Mara Venn', 'The Rusty Gear']) {
+      const short = byComment[`${name} (Short)`], long = byComment[`${name} (Long)`];
+      expect(short).toMatchObject({ constant: true, key: [], group: name, override: false });
+      expect(short.content).toStartWith('[Short]\n');
+      expect(long).toMatchObject({ constant: false, group: name, override: true });
+      expect(plan.entries.indexOf(short) + 1).toBe(plan.entries.indexOf(long));
+    }
+    // Other lore stays keyword-only, ungrouped.
+    expect(byComment['Concept · Tide Debt'].group).toBeUndefined();
+    expect(plan.notes.join(' ')).toContain('Max Activated Entries');
     // Blank trigger words key on the name.
     expect(byComment['Concept · Tide Debt'].key).toEqual(['Tide Debt']);
     expect(plan.persona?.name).toBe('Wes');
@@ -304,19 +315,20 @@ describe('narrator cards', () => {
     b('Side character', 'Ash', '## Identity\nRole: bounty hunter'),
     b('Main character', 'Jory', '## Identity\nOccupation: harbor pilot'),
   ];
-  test('the narrator is the description, everyone is in the lorebook, and the cast list is always on', () => {
+  test('the narrator is the description, and everyone is a Short/Long pair instead of a cast list', () => {
     const plan = planCard(blocks);
     expect(plan.card.name).toBe('The Long Road');
     expect(plan.card.description.startsWith('[Narrator]\nName: The Long Road')).toBe(true);
-    const cast = plan.entries.find(e => e.comment === 'Cast list')!;
-    expect(cast.constant).toBe(true);
-    expect(cast.content).toBe(castList(blocks));
-    expect(cast.content).toContain('- Mara: ferry captain. she owns the only boat.');
-    expect(cast.content).toContain('- Jory: harbor pilot.');
-    // On a narrator card, leads load when they come up; the cast list keeps them known.
-    const jory = plan.entries.find(e => e.comment === 'Main character · Jory')!;
-    expect(jory.constant).toBe(false);
+    expect(plan.entries.some(e => e.comment === 'Cast list')).toBe(false);
+    const mara = plan.entries.find(e => e.comment === 'Mara (Short)')!;
+    expect(mara.constant).toBe(true);
+    expect(mara.content).toBe('[Short]\nMara: ferry captain. She owns the only boat.');
+    expect(plan.entries.find(e => e.comment === 'Jory (Short)')!.content).toBe('[Short]\nJory: harbor pilot.');
+    // On a narrator card, leads load when they come up, in place of their short entry.
+    const jory = plan.entries.find(e => e.comment === 'Jory (Long)')!;
+    expect(jory).toMatchObject({ constant: false, group: 'Jory', override: true });
     expect(jory.key).toContain('Jory');
+    expect(jory.content).toStartWith('[Main character]\n');
   });
   test('Paige knows how to build one, and keeps her voice', () => {
     const system = String(buildMessages({ mode: 'full', blocks: [], turns: [] })[0].content);

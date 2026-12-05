@@ -1,5 +1,5 @@
 /** Bringing a card back to Paige: card → notebook pieces, and the notebook's changes → back to the card. No host calls here. */
-import { CAST_LABEL, castList, fieldOf, LOOKS_LABEL, looksEntry, LORE_TYPES, listOf, personaName, PLAYER_RULE, readLooksEntry, storyText, withAppearance, withoutAddedName, type Block, type BlockType, type CardField, type EntryPlan } from './blocks';
+import { asLong, CAST_LABEL, fieldOf, PAIR_NOTE, paired, SHORT_LABEL, shortEntry, LOOKS_LABEL, looksEntry, LORE_TYPES, listOf, personaName, PLAYER_RULE, readLooksEntry, storyText, withAppearance, withoutAddedName, type Block, type BlockType, type CardField, type EntryPlan } from './blocks';
 import { uuid } from './safe-id';
 
 /** The card fields Paige can fix besides the description and scenario, with the names she uses for them. */
@@ -13,7 +13,7 @@ export interface CardIn {
   id: string; name: string; description: string; personality: string; scenario: string; first_mes: string; mes_example: string;
   system_prompt: string; post_history_instructions: string; alternate_greetings: string[]; world_book_ids: string[];
 }
-export interface EntryIn { id: string; world_book_id: string; key: string[]; content: string; comment: string; constant: boolean; disabled: boolean; extensions: Record<string, unknown> }
+export interface EntryIn { id: string; world_book_id: string; key: string[]; content: string; comment: string; constant: boolean; disabled: boolean; extensions: Record<string, unknown>; group_name?: string }
 
 /** What the notebook remembers about the card it came from. */
 export interface CardSource {
@@ -22,6 +22,8 @@ export interface CardSource {
   paigeBookId?: string;
   /** A narrator card's cast list entry, which Paige keeps up to date herself, and its text when it was brought. */
   castEntryId?: string; cast?: string;
+  /** Short halves of Short/Long pairs, by group: Paige rebuilds them from the notebook like the cast list. */
+  shorts?: { id: string; group: string; content: string }[];
   /** The switched-off entry with everyone's full look, and its text when it was brought. */
   looksEntryId?: string; looks?: string;
   /** Entries left out because the lorebook was very big; they stay as they are. */
@@ -53,14 +55,16 @@ export function cardToBlocks(card: CardIn, entries: EntryIn[], id: () => string 
   // The full looks live in a switched-off entry; they go back into each person's piece so Paige (and LumiCast) see them whole.
   const looksStore = entries.find(e => !!e.extensions?.paige && e.content.startsWith(LOOKS_LABEL));
   const fullLooks = readLooksEntry(looksStore?.content ?? '');
-  const live = entries.filter(e => !e.disabled && e !== castEntry && !(!!e.extensions?.paige && e.content.startsWith(LOOKS_LABEL)));
+  // Short halves of pairs aren't pieces either: they're rebuilt from the full piece.
+  const shortEntries = entries.filter(e => !e.disabled && !!e.extensions?.paige && e.content.startsWith(SHORT_LABEL));
+  const live = entries.filter(e => !e.disabled && e !== castEntry && !shortEntries.includes(e) && !(!!e.extensions?.paige && e.content.startsWith(LOOKS_LABEL)));
   const used = live.slice(0, MAX_ENTRIES);
   for (const entry of used) {
     const mine = !!entry.extensions?.paige && PAIGE_LABEL.test(entry.content);
     if (mine) {
       const type = PAIGE_LABEL.exec(entry.content)![1] as BlockType;
       const body = entry.content.replace(PAIGE_LABEL, '');
-      const name = fieldOf(body, 'Name') || entry.comment.replace(/^.*?·\s*/, '') || entry.key[0] || type;
+      const name = fieldOf(body, 'Name') || entry.comment.replace(/^.*?·\s*/, '').replace(/\s*\((?:Long|Short)\)\s*$/i, '') || entry.key[0] || type;
       add(type, name, body, { source: { entryId: entry.id, bookId: entry.world_book_id } });
     } else {
       const name = entry.comment.trim() || entry.key[0] || 'Entry';
@@ -74,12 +78,16 @@ export function cardToBlocks(card: CardIn, entries: EntryIn[], id: () => string 
   const paigeBook = entries.find(e => e.extensions?.paige)?.world_book_id;
   return {
     blocks,
-    source: { characterId: card.id, name: card.name, bookIds: [...card.world_book_ids], entryIds: used.map(e => e.id), greetings, skipped: live.length - used.length, broughtAt: now, ...(paigeBook ? { paigeBookId: paigeBook } : {}), ...(castEntry ? { castEntryId: castEntry.id, cast: castEntry.content } : {}), ...(looksStore ? { looksEntryId: looksStore.id, looks: looksStore.content } : {}) },
+    source: { characterId: card.id, name: card.name, bookIds: [...card.world_book_ids], entryIds: used.map(e => e.id), greetings, skipped: live.length - used.length, broughtAt: now, ...(paigeBook ? { paigeBookId: paigeBook } : {}), ...(castEntry ? { castEntryId: castEntry.id, cast: castEntry.content } : {}), ...(shortEntries.length ? { shorts: shortEntries.map(e => ({ id: e.id, group: e.group_name || e.comment.replace(/\s*\(Short\)\s*$/i, ''), content: e.content })) } : {}), ...(looksStore ? { looksEntryId: looksStore.id, looks: looksStore.content } : {}) },
   };
 }
 
 /** A notebook piece as a lorebook entry, in Paige's usual layout, or back in the original layout for someone else's entry. */
 export function entryFor(block: Block, narratorCard = false): EntryPlan & { foreign: boolean } {
+  const entry = plainEntry(block, narratorCard);
+  return !entry.foreign && paired(block, narratorCard) ? { ...asLong(entry, block), foreign: false } : entry;
+}
+function plainEntry(block: Block, narratorCard: boolean): EntryPlan & { foreign: boolean } {
   if (block.type === 'Lore' || block.source?.foreign) {
     let body = block.body.replace(/\r/g, '');
     const triggers = fieldOf(body, 'Trigger words');
@@ -161,13 +169,23 @@ export function planFix(blocks: Block[], source: CardSource): FixPlan {
     if (changed(block)) { updates.push({ entryId, plan: entryFor(block, narratorCard) }); summary.push(`lorebook entry: ${block.name}`); }
   }
   const disable = source.entryIds.filter(id => !present.has(id));
-  // A narrator card's cast list follows the people in the notebook.
-  if (blocks.some(b => b.type === 'Narrator')) {
-    const cast = castList(blocks);
-    const plan: EntryPlan = { comment: 'Cast list', key: [], content: cast, constant: true };
-    if (source.castEntryId) { if (cast && cast !== source.cast) { updates.push({ entryId: source.castEntryId, plan }); summary.push('cast list'); } }
-    else if (cast) { create.push(plan); summary.push('new lorebook entry: cast list'); }
+  // Short halves follow their full pieces: made when missing, rewritten when they'd say something else, switched off when the piece is gone.
+  // A piece from before pairs (no short yet) gets its entry rewritten too, so it becomes the long half.
+  const shorts = new Map((source.shorts ?? []).map(s => [s.group.toLowerCase(), s]));
+  const kept = new Set<string>();
+  let pairsMade = false;
+  for (const block of blocks) {
+    if (!paired(block, narratorCard) || block.source?.foreign) continue;
+    const plan = shortEntry(block), had = shorts.get(plan.group!.toLowerCase());
+    if (had) { kept.add(had.id); if (had.content !== plan.content) { updates.push({ entryId: had.id, plan }); summary.push(`short entry: ${block.name}`); } continue; }
+    create.push(plan); pairsMade = true; summary.push(`new short entry: ${block.name}`);
+    const entryId = block.source?.entryId;
+    if (entryId && !changed(block)) { updates.push({ entryId, plan: entryFor(block, narratorCard) }); summary.push(`lorebook entry: ${block.name} (now the long one)`); }
   }
+  for (const s of source.shorts ?? []) if (!kept.has(s.id)) disable.push(s.id);
+  if (pairsMade) notes.push(PAIR_NOTE);
+  // The old always-on cast list is replaced by the people's short entries.
+  if (source.castEntryId) { disable.push(source.castEntryId); summary.push('cast list switched off (the short entries replace it)'); }
   const looks = looksEntry(blocks);
   const looksPlan: EntryPlan = { comment: 'Looks for pictures (switched off)', key: [], content: looks, constant: false, disabled: true };
   if (source.looksEntryId) { if (looks && looks !== source.looks) { updates.push({ entryId: source.looksEntryId, plan: looksPlan }); summary.push('looks for pictures'); } }

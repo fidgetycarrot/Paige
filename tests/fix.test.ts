@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { castList, lookHash, looksFrom, lookStatus, parseBlocks, upsertBlocks } from '../src/blocks';
+import { lookHash, looksFrom, lookStatus, parseBlocks, upsertBlocks } from '../src/blocks';
 import { cardToBlocks, entryFor, planFix, type CardIn, type EntryIn } from '../src/fix';
 import { buildMessages, roleplayText } from '../src/prompt';
 import { thinkingFor } from '../src/backend';
@@ -13,7 +13,8 @@ const card: CardIn = {
 const entries: EntryIn[] = [
   { id: 'e1', world_book_id: 'book1', key: ['Rusty Gear', 'the Gear'], content: 'A tavern by the docks.', comment: 'Rusty Gear', constant: false, disabled: false, extensions: {} },
   { id: 'e2', world_book_id: 'book1', key: [], content: 'Magic is outlawed.', comment: 'Law', constant: true, disabled: false, extensions: {} },
-  { id: 'e3', world_book_id: 'book2', key: ['Mara'], content: '[Side character]\nName: Mara Venn\n## Look\nRed hair.', comment: 'Side character · Mara Venn', constant: false, disabled: false, extensions: { paige: { sessionId: 's' } } },
+  { id: 'e3', world_book_id: 'book2', key: ['Mara Venn'], content: '[Side character]\nName: Mara Venn\n## Look\nRed hair.', comment: 'Mara Venn (Long)', constant: false, disabled: false, extensions: { paige: { sessionId: 's' } }, group_name: 'Mara Venn' },
+  { id: 'e3s', world_book_id: 'book2', key: [], content: '[Short]\nMara Venn.\nLook: Red hair.', comment: 'Mara Venn (Short)', constant: true, disabled: false, extensions: { paige: { sessionId: 's' } }, group_name: 'Mara Venn' },
   { id: 'e4', world_book_id: 'book1', key: ['old'], content: 'Switched off.', comment: 'Old', constant: false, disabled: true, extensions: {} },
 ];
 
@@ -33,6 +34,25 @@ describe('bringing a card back', () => {
     const plan = planFix(blocks, source);
     expect(plan.patch).toEqual({}); expect(plan.updates).toEqual([]); expect(plan.disable).toEqual([]); expect(plan.create).toEqual([]);
   });
+  test('the short half of a pair is not a piece; Paige keeps it in step with the full one', () => {
+    expect(blocks.some(b => b.body.includes('[Short]'))).toBe(false);
+    expect(source.shorts).toEqual([{ id: 'e3s', group: 'Mara Venn', content: '[Short]\nMara Venn.\nLook: Red hair.' }]);
+    const redder = blocks.map(b => b.name === 'Mara Venn' ? { ...b, body: b.body.replace('Red hair.', 'Red hair, one gold earring.') } : b);
+    const plan = planFix(redder, source);
+    expect(plan.updates.map(u => u.entryId).sort()).toEqual(['e3', 'e3s']);
+    expect(plan.updates.find(u => u.entryId === 'e3s')!.plan.content).toBe('[Short]\nMara Venn.\nLook: Red hair, one gold earring.');
+    expect(plan.updates.find(u => u.entryId === 'e3')!.plan).toMatchObject({ comment: 'Mara Venn (Long)', group: 'Mara Venn', override: true });
+    // Gone from the notebook: both halves are switched off.
+    expect(planFix(blocks.filter(b => b.name !== 'Mara Venn'), source).disable.sort()).toEqual(['e3', 'e3s']);
+  });
+  test('a side character from before pairs gets a short entry, and its entry becomes the long one', () => {
+    const oldStyle = entries.filter(e => e.id !== 'e3s').map(e => e.id === 'e3' ? { ...e, comment: 'Side character · Mara Venn', group_name: '' } : e);
+    const { blocks: ob, source: os } = cardToBlocks(card, oldStyle, id, 1);
+    const plan = planFix(ob, os);
+    expect(plan.create).toEqual([expect.objectContaining({ comment: 'Mara Venn (Short)', constant: true, group: 'Mara Venn', override: false })]);
+    expect(plan.updates).toEqual([{ entryId: 'e3', plan: expect.objectContaining({ comment: 'Mara Venn (Long)', group: 'Mara Venn', override: true }) }]);
+    expect(plan.notes.join(' ')).toContain('Max Activated Entries');
+  });
   test('someone else’s entry goes back in its own layout', () => {
     const law = blocks.find(b => b.name === 'Law')!;
     expect(entryFor(law)).toMatchObject({ comment: 'Law', key: [], content: 'Magic is outlawed.', constant: true });
@@ -51,7 +71,7 @@ describe('bringing a card back', () => {
     expect(plan.patch.scenario).toBeUndefined();
     expect(plan.updates).toEqual([{ entryId: 'e1', plan: expect.objectContaining({ key: ['Rusty Gear', 'the Gear', 'tavern'], content: 'A tavern by the docks. Loud.' }) }]);
     expect(plan.disable).toEqual(['e2']);
-    expect(plan.create.map(e => e.comment)).toEqual(['Side character · Ash']);
+    expect(plan.create.map(e => e.comment)).toEqual(['Ash (Long)', 'Ash (Short)']);
     expect(plan.summary).toContain('greetings');
   });
 });
@@ -154,26 +174,27 @@ describe('bringing back a narrator card', () => {
     expect(source.castEntryId).toBe('cast');
     expect(source.entryIds).not.toContain('cast');
   });
-  test('nothing changed: the cast list and description are left alone', () => {
-    const plan = planFix(blocks, { ...source, cast: castList(blocks) });
+  test('the old cast list is switched off: the short entries take its place', () => {
+    const plan = planFix(blocks, source);
     expect(plan.patch.description).toBeUndefined();
     expect(plan.updates).toEqual([]);
-    expect(plan.disable).toEqual([]);
+    expect(plan.disable).toEqual(['cast']);
   });
-  test('a new side character updates the cast list; an edited narrator keeps its label', () => {
+  test('a new side character gets a pair; an edited narrator keeps its label', () => {
     const more = [...blocks.map(b => b.type === 'Narrator' ? { ...b, body: b.body + '\nScenes keep moving.' } : b), { id: 'n1', type: 'Side character' as const, name: 'Ash', body: 'Name: Ash\n## Identity\nRole: bounty hunter', updatedAt: 2 }];
     const plan = planFix(more, source);
     expect(plan.patch.description!.startsWith('[Narrator]\nName: The Long Road')).toBe(true);
-    const cast = plan.updates.find(u => u.entryId === 'cast')!;
-    expect(cast.plan.content).toContain('- Ash: bounty hunter.');
-    expect(cast.plan.constant).toBe(true);
+    const short = plan.create.find(e => e.comment === 'Ash (Short)')!;
+    expect(short.content).toBe('[Short]\nAsh: bounty hunter.');
+    expect(short.constant).toBe(true);
+    expect(plan.create.find(e => e.comment === 'Ash (Long)')).toMatchObject({ constant: false, group: 'Ash', override: true });
   });
   test('turning a character card into a narrator card moves the main character into the lorebook', () => {
     const { blocks: cb, source: cs } = cardToBlocks(card, entries, id, 1);
     const plan = planFix([...cb, { id: 'n2', type: 'Narrator' as const, name: 'Port Hesk', body: 'Name: Port Hesk\n## Role\nThe narrator.', updatedAt: 2 }], cs);
     expect(plan.patch.description!.startsWith('[Narrator]\nName: Port Hesk')).toBe(true);
-    expect(plan.create.some(e => e.comment === 'Main character · Vesper' && !e.constant)).toBe(true);
-    expect(plan.create.some(e => e.comment === 'Cast list')).toBe(true);
+    expect(plan.create.some(e => e.comment === 'Vesper (Long)' && !e.constant && e.override)).toBe(true);
+    expect(plan.create.some(e => e.comment === 'Vesper (Short)' && e.constant)).toBe(true);
   });
 });
 

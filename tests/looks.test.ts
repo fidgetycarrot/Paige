@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { appearanceOf, cardSize, looksFrom, LOOKS_LABEL, planCard, sizeLine, storyText, type Block } from '../src/blocks';
+import { appearanceOf, cardSize, looksFrom, LOOKS_LABEL, planCard, shortText, sizeLine, storyText, type Block } from '../src/blocks';
 import { cardToBlocks, planFix, type EntryIn } from '../src/fix';
 import { buildMessages, paigeRules } from '../src/prompt';
 const allText = (ms: { content: unknown }[]) => ms.map(m => typeof m.content === 'string' ? m.content : (m.content as { text?: string }[]).map(p => p.text ?? '').join('\n')).join('\n');
@@ -60,7 +60,10 @@ test('bringing the card back puts the full looks back, and an untouched card sav
 
 test('card size counts what the story reads, not the full looks', () => {
   const size = cardSize(blocks);
-  expect(size.always).toBe(Math.round(storyText('Main character', mainBody).length / 4));
+  // The side characters' short entries are always on too; their full entries count when they come up.
+  const shorts = blocks.filter(b => b.type === 'Side character').reduce((n, b) => n + Math.round(shortText(b).length / 4), 0);
+  expect(size.always).toBe(Math.round(storyText('Main character', mainBody).length / 4) + shorts);
+  expect(shortText(blocks[1])).toBe('[Short]\nMarta Lindner: runs the bathhouse.\nLook: A broad, grey-haired woman in her fifties with a burn scar across her left hand, in a brown wool dress and stained leather apron.');
   expect(size.people).toBeGreaterThan(0);
   expect(sizeLine({ always: 3200, people: 4000, lore: 0 })).toBe('about 3.2k tokens always on, 4k more when the people come up');
   const sys = allText(buildMessages({ mode: 'full', blocks, turns: [{ role: 'user', content: 'hi' }] }));

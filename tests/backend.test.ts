@@ -125,8 +125,13 @@ describe('Paige backend', () => {
     expect(second.reasoning).toEqual({ source: 'off' });
     await host.call('send', { text: 'persona and first messages' });
 
-    const made = await host.call<{ name: string; entries: number; greetings: number; personaName: string; cast: { state: string }; updated: boolean }>('makeCard', { name: '', sendLooks: true });
-    expect(made).toMatchObject({ name: 'Jory Kett', entries: 1, greetings: 1, personaName: 'Wes', updated: false });
+    const made = await host.call<{ name: string; entries: number; greetings: number; personaName: string; cast: { state: string }; updated: boolean; notes: string[] }>('makeCard', { name: '', sendLooks: true });
+    expect(made).toMatchObject({ name: 'Jory Kett', entries: 2, greetings: 1, personaName: 'Wes', updated: false });
+    // Mara is a Short/Long pair in one group; only the long one overrides.
+    const byComment = Object.fromEntries([...host.entries.values()].map(e => [e.comment, e]));
+    expect(byComment['Mara (Short)']).toMatchObject({ constant: true, group_name: 'Mara', group_override: false });
+    expect(byComment['Mara (Long)']).toMatchObject({ constant: false, group_name: 'Mara', group_override: true, key: ['Mara', 'Red'] });
+    expect(made.notes.join(' ')).toContain('Max Activated Entries');
     expect(made.cast.state).toBe('started');
     expect((host.pool.get('paige.cast') as { characters: { name: string }[] }).characters.map(c => c.name)).toEqual(['Jory Kett', 'Mara', 'Wes']);
     const sent = host.pool.get('paige.cast') as { story: { cardId: string; cardName: string }; characters: { name: string; story: { cardId: string; cardName: string; role?: string } }[] };
@@ -137,8 +142,10 @@ describe('Paige backend', () => {
     ]);
     // Making it again with nothing new: nobody goes to LumiCast twice.
     host.pool.delete('paige.cast');
-    const repeat = await host.call<{ cast: { state: string; message: string } }>('makeCard', { name: '', sendLooks: true });
+    const repeat = await host.call<{ cast: { state: string; message: string }; notes: string[] }>('makeCard', { name: '', sendLooks: true });
     expect(repeat.cast.state).toBe('skipped');
+    // The Max Activated Entries tip comes only once.
+    expect(repeat.notes.join(' ')).not.toContain('Max Activated Entries');
     expect(host.pool.has('paige.cast')).toBe(false);
     const card = [...host.characters.values()][0];
     expect(card.description).toContain('Hair: black');
@@ -152,7 +159,7 @@ describe('Paige backend', () => {
     expect(again.updated).toBe(true);
     expect(host.characters.size).toBe(1);
     expect([...host.characters.values()][0].name).toBe('Port Hesk');
-    expect([...host.entries.values()].map(e => e.content)).toEqual(['[Side character]\nName: Mara\n## Look\nShaved head now.']);
+    expect([...host.entries.values()].map(e => e.content)).toEqual(['[Short]\nMara.\nLook: Shaved head now.', '[Side character]\nName: Mara\n## Look\nShaved head now.']);
     expect(host.personas.size).toBe(1);
   });
 
@@ -389,7 +396,8 @@ describe('Paige backend', () => {
     expect(v.scenario).toBe('Fog.');
     expect(host.entries.get('e1')).toMatchObject({ content: 'A loud tavern.', key: ['Rusty Gear', 'tavern'], position: 2 });
     expect((v.world_book_ids as string[]).length).toBe(2);
-    expect([...host.entries.values()].some(e => e.comment === 'Side character · Ash')).toBe(true);
+    expect([...host.entries.values()].some(e => e.comment === 'Ash (Long)' && e.group_override === true)).toBe(true);
+    expect([...host.entries.values()].some(e => e.comment === 'Ash (Short)' && e.constant === true)).toBe(true);
     // Saving again with no changes changes nothing.
     const again = await host.call<{ changes: string[] }>('makeCard', { asCopy: false });
     expect(again.changes).toEqual([]);
@@ -401,7 +409,8 @@ describe('Paige backend', () => {
     const made = [...host.characters.values()].find(c => c.name === 'Vesper (fixed)')!;
     expect((made.world_book_ids as string[]).length).toBe(1);
     const copied = [...host.entries.values()].filter(e => e.bookId === (made.world_book_ids as string[])[0]);
-    expect(copied.map(e => e.comment).sort()).toEqual(['Rusty Gear', 'Side character · Ash']);
+    expect(copied.map(e => e.comment).sort()).toEqual(['Ash (Long)', 'Ash (Short)', 'Rusty Gear']);
+    expect(copied.find(e => e.comment === 'Ash (Long)')).toMatchObject({ group_name: 'Ash', group_override: true });
     expect(copied.find(e => e.comment === 'Rusty Gear')).toMatchObject({ position: 2, depth: 4 });
     expect(host.characters.get('v')!.name).toBe('Vesper');
   });

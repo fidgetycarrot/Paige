@@ -273,8 +273,9 @@ function cardSize(blocks) {
     } else if (LORE_TYPES.includes(b.type))
       size.lore += t;
   }
-  if (narratorCard)
-    size.always += tokens(castList(blocks));
+  for (const b of blocks)
+    if (paired(b, narratorCard))
+      size.always += tokens(shortText(b));
   return size;
 }
 function sizeLine(size) {
@@ -314,19 +315,50 @@ function castLine(check) {
   const names = check.cut.length > 1 ? `${check.cut.slice(0, -1).join(", ")} and ${check.cut[check.cut.length - 1]}` : check.cut[0];
   return check.cut.length ? `${why} Cut or fold into someone else first: ${names} (fewest ties to the rest).` : why;
 }
-var CAST_LABEL = "[Cast]";
-function castList(blocks) {
-  const people = blocks.filter((b) => b.type === "Main character" || b.type === "Side character");
-  if (!people.length)
+var SHORT_LABEL = "[Short]";
+function paired(b, narratorCard) {
+  return b.type === "Side character" || b.type === "Location" || narratorCard && b.type === "Main character";
+}
+var sentence = (text) => {
+  const t = text.replace(/\s+/g, " ").trim();
+  if (!t)
     return "";
-  const line = (b) => {
-    const what = b.type === "Main character" ? fieldOf(b.body, "Occupation") || fieldOf(b.body, "Goal") : fieldOf(b.body, "Role");
-    const why = b.type === "Side character" ? fieldOf(b.body, "Why they show up") : "";
-    return `- ${b.name}${what ? `: ${what.replace(/\.$/, "")}` : ""}${why ? `. ${why.replace(/\.$/, "")}` : ""}.`;
+  const m = /^.+?[.!?](?=\s|$)/.exec(t);
+  return (m ? m[0] : t).replace(/[.!?]?$/, ".");
+};
+var clause = (text) => {
+  const t = text.replace(/\s+/g, " ").trim().replace(/[.;,]+$/, "");
+  return t ? `${t[0].toUpperCase()}${t.slice(1)}.` : "";
+};
+function shortText(b) {
+  const all = sections(b.body);
+  const section = (...titles) => {
+    const key = [...all.keys()].find((k) => titles.some((t) => k === t || k.startsWith(t)));
+    return key ? all.get(key).trim() : "";
   };
-  return `${CAST_LABEL}
-Everyone in this story. Each person's full entry loads when they come up.
-${people.map(line).join(`
+  const lines = [];
+  if (b.type === "Location") {
+    const what = [fieldOf(b.body, "Type"), fieldOf(b.body, "Part of") && `part of ${fieldOf(b.body, "Part of")}`].filter(Boolean).join(", ");
+    lines.push(`${b.name}${what ? `: ${what.replace(/\.$/, "")}` : ""}.`);
+    const vibe = sentence(section("overall vibe"));
+    if (vibe)
+      lines.push(vibe);
+    const people = section("notable people").split(`
+`).map((l) => l.replace(/^[ \t]*[-*•][ \t]*/, "").split(/[:–—]/)[0].trim()).filter(Boolean).slice(0, 6);
+    if (people.length)
+      lines.push(`People here: ${people.join(", ")}.`);
+  } else {
+    const what = b.type === "Main character" ? fieldOf(b.body, "Occupation") || fieldOf(b.body, "Role") || fieldOf(b.body, "Goal") : fieldOf(b.body, "Role");
+    lines.push(`${b.name}${what ? `: ${what.replace(/\.$/, "")}` : ""}.${fieldOf(b.body, "Why they show up") ? ` ${clause(fieldOf(b.body, "Why they show up"))}` : ""}`);
+    const withUser = fieldOf(b.body, "With {{user}}");
+    if (withUser)
+      lines.push(`With {{user}}: ${clause(withUser)}`);
+    const look = section("look").replace(/\s+/g, " ").trim();
+    if (look)
+      lines.push(`Look: ${look}`);
+  }
+  return `${SHORT_LABEL}
+${lines.join(`
 `)}`;
 }
 

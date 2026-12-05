@@ -1,5 +1,5 @@
 import type { SpindleAPI, GenerationRequestDTO } from 'lumiverse-spindle-types';
-import { BLOCK_TYPES, lookHash, looksFrom, lookStatus, parseBlocks, planCard, rememberLines, unfinishedPiece, upsertBlocks, type Block, type BlockType, type Mode } from './blocks';
+import { BLOCK_TYPES, lookHash, PAIR_NOTE, type EntryPlan, looksFrom, lookStatus, parseBlocks, planCard, rememberLines, unfinishedPiece, upsertBlocks, type Block, type BlockType, type Mode } from './blocks';
 import { buildMessages, fixGreeting, greeting, roleplayText } from './prompt';
 import { cardToBlocks, planFix, type CardIn, type CardSource, type EntryIn } from './fix';
 import { generationError, ModelRequestError } from './errors';
@@ -152,6 +152,7 @@ export function setupBackend(api: SpindleAPI) {
           perspective: POV_SETTINGS.includes(saved.perspective as PovSetting) ? saved.perspective as PovSetting : 'preset',
           presetId: typeof saved.presetId === 'string' ? saved.presetId.slice(0, 100) : '',
           aboutMe: typeof saved.aboutMe === 'string' ? saved.aboutMe.slice(0, ABOUT_MAX) : '',
+          ...(saved.pairTipShown === true ? { pairTipShown: true } : {}),
           ...(typeof found.presetId === 'string' ? { detected: { presetId: found.presetId, presetName: String(found.presetName ?? ''), presetUpdatedAt: Number(found.presetUpdatedAt) || 0, pov: POVS.includes(found.pov as Pov) ? found.pov as Pov : null, quote: String(found.quote ?? '').slice(0, 200) } } : {}),
         };
         const session = await api.userStorage.getJson(SESSION, { fallback: null, userId }).catch(() => null);
@@ -464,7 +465,7 @@ export function setupBackend(api: SpindleAPI) {
           }
         }
         for (const [index, entry] of plan.entries.entries()) {
-          await api.world_books.entries.create(book.id, { key: entry.key, comment: entry.comment, content: entry.content, constant: entry.constant, selective: false, disabled: entry.disabled === true, case_sensitive: false, match_whole_words: true, order_value: 100 + index, extensions: { paige: { sessionId: current.id } } }, userId);
+          await api.world_books.entries.create(book.id, { key: entry.key, comment: entry.comment, content: entry.content, constant: entry.constant, selective: false, disabled: entry.disabled === true, case_sensitive: false, match_whole_words: true, order_value: 100 + index, ...groupFields(entry), extensions: { paige: { sessionId: current.id } } }, userId);
         }
         const fields = { ...plan.card, world_book_ids: [...new Set([...(old?.world_book_ids ?? []), book.id])] };
         const character = old ? await api.characters.update(old.id, fields, userId) : await api.characters.create({ ...fields, extensions: mark }, userId);
@@ -479,7 +480,7 @@ export function setupBackend(api: SpindleAPI) {
         await persist(); broadcast();
         let cast: CastStatus | null = null;
         if (input.sendLooks === true) cast = await sendNewLooks(current, plan.card.name, input.sendChanged === true);
-        return { updated: !!old, name: character.name, entries: plan.entries.length, greetings: (plan.card.first_mes ? 1 : 0) + plan.card.alternate_greetings.length, personaName, personaNote, notes: [...plan.notes, ...pictureNote], cast, session: current } satisfies CardResult;
+        return { updated: !!old, name: character.name, entries: plan.entries.length, greetings: (plan.card.first_mes ? 1 : 0) + plan.card.alternate_greetings.length, personaName, personaNote, notes: [...await pairTipOnce(plan.notes), ...pictureNote], cast, session: current } satisfies CardResult;
       }
 
       if (r.action === 'sendLooks') return await sendLooks(session(), session().card?.name ?? '', Array.isArray(input.only) ? input.only.filter((n): n is string => typeof n === 'string').slice(0, 40) : undefined);
@@ -593,6 +594,19 @@ export function setupBackend(api: SpindleAPI) {
         return pov ? perspectiveRule(pov, `matches the main chat preset "${preset.name}"`) : perspectiveRule(FALLBACK_POV, `default, because "${preset.name}" doesn't say`);
       }
 
+      /** Short/Long pairs share a Lumiverse group; only the long half has override on. Other entries are left as they are. */
+      function groupFields(e: EntryPlan) {
+        return e.group ? { group_name: e.group, group_override: e.override === true, group_weight: 100 } : {};
+      }
+      /** The Max Activated Entries tip comes once, the first time Paige makes pairs. */
+      async function pairTipOnce(notes: string[]): Promise<string[]> {
+        if (!notes.includes(PAIR_NOTE)) return [...notes];
+        if (state.settings!.pairTipShown) return notes.filter(n => n !== PAIR_NOTE);
+        state.settings = { ...state.settings!, pairTipShown: true };
+        await api.userStorage.setJson(SETTINGS, state.settings, { userId }).catch(() => {});
+        return [...notes];
+      }
+
       /** A card and its lorebooks as notebook pieces. */
       async function readCard(card: CardIn): Promise<{ blocks: Block[]; source: CardSource }> {
         const entries: EntryIn[] = [];
@@ -600,7 +614,7 @@ export function setupBackend(api: SpindleAPI) {
           for (let offset = 0; offset < 5000; offset += 200) {
             const page = await api.world_books.entries.list(bookId, { offset, limit: 200, userId }).catch(() => null);
             if (!page) break;
-            for (const e of page.data) entries.push({ id: e.id, world_book_id: e.world_book_id, key: e.key ?? [], content: e.content ?? '', comment: e.comment ?? '', constant: !!e.constant, disabled: !!e.disabled, extensions: record(e.extensions) });
+            for (const e of page.data) entries.push({ id: e.id, world_book_id: e.world_book_id, key: e.key ?? [], content: e.content ?? '', comment: e.comment ?? '', constant: !!e.constant, disabled: !!e.disabled, extensions: record(e.extensions), group_name: e.group_name ?? '' });
             if (page.data.length < 200) break;
           }
         }
@@ -634,15 +648,15 @@ export function setupBackend(api: SpindleAPI) {
         const original = await api.characters.get(source.characterId, userId);
         if (!original) throw new Error('That card isn’t in Lumiverse anymore. Tick “Save as a copy” to save the fixes as a new card.');
         const mark = { sessionId: current.id };
-        const notes = [...plan.notes];
-        const newEntry = (e: { comment: string; key: string[]; content: string; constant: boolean; disabled?: boolean }, i: number) =>
-          ({ key: e.key, comment: e.comment, content: e.content, constant: e.constant, selective: false, disabled: e.disabled === true, case_sensitive: false, match_whole_words: true, order_value: 100 + i, extensions: { paige: mark } });
+        const notes = await pairTipOnce(plan.notes);
+        const newEntry = (e: EntryPlan, i: number) =>
+          ({ key: e.key, comment: e.comment, content: e.content, constant: e.constant, selective: false, disabled: e.disabled === true, case_sensitive: false, match_whole_words: true, order_value: 100 + i, ...groupFields(e), extensions: { paige: mark } });
         let target = original;
         if (!asCopy) {
           for (const u of plan.updates) {
             const before = await api.world_books.entries.get(u.entryId, userId).catch(() => null);
             if (!before) { notes.push(`The lorebook entry “${u.plan.comment}” was gone, so it was added again.`); plan.create.push(u.plan); continue; }
-            await api.world_books.entries.update(u.entryId, { content: u.plan.content, key: u.plan.key, comment: u.plan.comment, ...(before.constant !== u.plan.constant ? { constant: u.plan.constant } : {}) }, userId);
+            await api.world_books.entries.update(u.entryId, { content: u.plan.content, key: u.plan.key, comment: u.plan.comment, ...(before.constant !== u.plan.constant ? { constant: u.plan.constant } : {}), ...groupFields(u.plan) }, userId);
           }
           for (const entryId of plan.disable) await api.world_books.entries.update(entryId, { disabled: true }, userId).catch(() => {});
           let bookIds = [...original.world_book_ids];
@@ -666,7 +680,7 @@ export function setupBackend(api: SpindleAPI) {
                 if (gone.has(e.id)) continue;
                 const { id: _id, world_book_id: _book, uid: _uid, created_at: _c, updated_at: _u, vectorized: _v, ...rest } = e;
                 const fix = fixes.get(e.id);
-                await api.world_books.entries.create(book.id, { ...rest, ...(fix ? { content: fix.content, key: fix.key, comment: fix.comment, constant: fix.constant } : {}), order_value: rest.order_value ?? order++ } as never, userId);
+                await api.world_books.entries.create(book.id, { ...rest, ...(fix ? { content: fix.content, key: fix.key, comment: fix.comment, constant: fix.constant, ...groupFields(fix) } : {}), order_value: rest.order_value ?? order++ } as never, userId);
               }
               if (page.data.length < 200) break;
             }
