@@ -114,3 +114,12 @@ test('a pasted plan is saved, built from, and its NSFW side dug into before any 
   expect(rules).toContain('fresh every time: riff on this card');
   expect(rules).toContain('https://deiomo.github.io/');
 });
+
+test("a pasted plan whose Pitch names a mystery goes straight to Grimoire's setup and flags slipped clues", () => {
+  const sys = allText(buildMessages({ mode: 'full', blocks: [], turns: [{ role: 'user', content: 'PLAN FOR PAIGE\nPitch: a mystery at a seaside inn.' }] }));
+  expect(sys).toContain("A plan whose Pitch line names a mystery");
+  expect(sys).toContain("go straight to the Grimoire setup under Mysteries");
+  expect(sys).toContain("a line that clears or convicts someone");
+  expect(sys).toContain("take it out of The plan before saving");
+  expect(sys).toContain("or a pasted plan's Pitch line names the mystery, don't ask");
+});
