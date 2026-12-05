@@ -107,4 +107,10 @@ test('a pasted plan is saved, built from, and its NSFW side dug into before any 
   expect(sys).toContain('Notes piece named "The plan"');
   expect(sys).toContain("the plan's sexual side hasn't been touched");
   expect(sys).toContain('once, not every message');
+  expect(sys).toContain('different every time');
+  expect(sys).not.toContain('buttoned-up planning buddy');
+  const rules = paigeRules();
+  expect(rules).toContain('Make it fresh every time');
+  expect(rules).toContain('fresh every time: riff on this card');
+  expect(rules).toContain('https://deiomo.github.io/');
 });
