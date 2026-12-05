@@ -7,6 +7,7 @@ import { FALLBACK_POV, POV_NAMES, POVS, type PovSetting } from './perspective';
 import { MARKER_WOFF2 } from './font';
 import { changed } from './fix';
 import { uuid } from './safe-id';
+import { planningBrief } from './planning';
 
 export function createRpc(ctx: Pick<SpindleFrontendContext, 'sendToBackend' | 'onBackendMessage'>, onSession: (session: Session, busy: boolean) => void, timeout = 320_000) {
   let closed = false;
@@ -785,6 +786,19 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     backupNotify('Loaded. You’re back where that backup left off.');
     renderLog(true); renderSheet(); show('chat');
   }));
+  // ── Planning in another chat: the brief to paste there, so its plan comes back as "PLAN FOR PAIGE" ──
+  const copyBrief = el('button', 'Copy planning brief', 'pg-btn'); copyBrief.type = 'button';
+  copyBrief.title = 'Copies where the card gets played and the plan format Paige reads, ready to paste into a planning chat';
+  const briefStatus = el('div', undefined, 'pg-status'); briefStatus.setAttribute('role', 'status');
+  const briefText = el('textarea', undefined, 'pg-about'); briefText.readOnly = true; briefText.rows = 8; briefText.hidden = true;
+  briefText.setAttribute('aria-label', 'Planning brief');
+  copyBrief.addEventListener('click', () => {
+    const brief = planningBrief(aboutMe.value);
+    const done = () => { if (closed) return; briefText.hidden = true; briefStatus.dataset.error = 'false'; briefStatus.textContent = 'Copied. Paste it into your planning chat, and paste the plan it gives you back here.'; };
+    // No clipboard (an older browser, or permission refused): show the brief selected, to copy by hand.
+    const fallback = () => { if (closed) return; briefText.value = brief; briefText.hidden = false; briefText.focus(); briefText.select(); briefStatus.dataset.error = 'false'; briefStatus.textContent = 'Couldn’t copy on its own. It’s selected below: copy it from there.'; };
+    try { void navigator.clipboard.writeText(brief).then(done, fallback); } catch { fallback(); }
+  });
   let armed: ReturnType<typeof setTimeout> | null = null;
   startOver.addEventListener('click', () => {
     if (busy || remoteBusy) return;
@@ -797,10 +811,12 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     field('Thinking', thinking, 'How long the model thinks before each reply. Light keeps Paige quick.'),
     aboutField,
     el('div', undefined, 'pg-row'), settingsStatus,
+    el('hr'), el('p', 'Planning a card in a cheaper chat first? Copy this brief into it. It says where the card gets played and asks for the plan in the shape Paige reads. Paste the plan back here, starting “PLAN FOR PAIGE”.', 'pg-note'), el('div', undefined, 'pg-row pg-brief'), briefText, briefStatus,
     el('hr'), el('p', 'Save the whole chat and notebook as a file, so a long session is never lost, even if you reinstall Paige. Load it back in any time to pick up where you left off.', 'pg-note'), el('div', undefined, 'pg-row pg-backup'), confirmRow, backupStatus, picker,
     el('p', 'Paige and her interview are by Deiomo (deiomo.github.io), used with permission.', 'pg-note pg-credit'),
   );
   settingsScroll.children[2].append(saveSettings);
+  settingsScroll.querySelector('.pg-brief')?.append(copyBrief);
   // First message perspective: match the main chat preset, or a fixed choice.
   const pov = el('select');
   { const o = el('option', 'Match my main chat preset'); o.value = 'preset'; pov.append(o); }

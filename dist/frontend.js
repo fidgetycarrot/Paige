@@ -353,6 +353,65 @@ var MARKER_WOFF2 = "d09GMgABAAAAAHN8AA4AAAABFIQAAHMhAAEAAAAAAAAAAAAAAAAAAAAAAAAA
 var ENTRY_TYPES = ["Side character", "Lore", ...LORE_TYPES];
 var changed = (b) => b.origin === undefined || withoutAddedName(b) !== withoutAddedName({ ...b, body: b.origin });
 
+// src/planning.ts
+var PLAN_HEADER = "PLAN FOR PAIGE";
+var PLAN_FORMAT = `${PLAN_HEADER}
+Pitch: two or three sentences: who, where, what's going on. If there's a mystery, say "Mystery:" and the question, with no answer or clues.
+Card: character card (the story is about one person) or narrator card (a world, a group or a journey, and the card is the narrator)
+NSFW: on or off
+My character: who I play and why they're in this, in a line or two. Never what they do.
+
+Lead
+Name:
+Who: role, age, one line
+Signature detail: the one thing a picture should always show
+Wants: their one main want, why now, and what's in the way
+Won't give up: the one thing they keep, even for me
+Where they stand with me: right now, at the start
+
+Side characters (two at most, unless we agreed more)
+- Name: role. Wants: what they want from me. Signature detail: ...
+
+Places and lore (only what scenes need)
+- Name: one line
+
+How they fit
+- Each person: their one main want, because ...
+- Collisions: who wants the same thing, who stands in whose way, who needs me for what
+- Where I sit: the two or more wants that pull on me
+
+Threads in motion (two or three)
+- The pressure, and the visible steps it takes if nobody steps in. No endings.
+
+Ways in: one or two places the first scene could start (optional)
+Open questions: what we didn't settle`;
+var RULES = `Where the card gets played
+- I play in Lumiverse (it's like SillyTavern). The main character goes in the card; side characters, places and lore are lorebook entries that load when their names come up. On a narrator card every person is an entry and loads most turns, so a big cast gets heavy. My best cards were small: one lead and a couple of side characters. If the plan grows past that, say what you'd cut.
+- My chat preset coins its own lore as we play. Keep invented terms few and plainly named. No glossaries, no lore dumps.
+- My story extension, Grimoire, does the plotting during play: it tracks threads, keeps secrets, paces reveals, and can run a mystery with a locked answer. So plan pressures and who wants what, not a plot outline or a reveal script, and don't decide how anything ends. If there's a mystery, say so in the Pitch line.
+- Pictures get made of everyone who recurs. Give each person a distinct look with one signature detail; Paige fills in the full look.
+- I switch models and presets often, so nothing in the plan should depend on one.`;
+function planningBrief(aboutMe = "") {
+  const tastes = aboutMe.split(`
+`).map((l) => l.trim()).filter(Boolean);
+  return [
+    "I'm planning a roleplay character card with you. When we're done, I'll paste your plan into Paige, a card-building assistant that writes the actual card, lorebook and first messages from it. Your job is the plan, not the card: talk it through with me a few questions at a time, push back when something's weak or generic, and keep it short.",
+    RULES,
+    ...tastes.length ? [`What I like
+${tastes.map((l) => l.startsWith("-") ? l : `- ${l}`).join(`
+`)}`] : [],
+    `When the plan is settled
+Write it out once, in one code block, in exactly this shape. The first line must be ${PLAN_HEADER}. Keep each line short, since Paige drafts the full pieces, and leave out any section with nothing in it.
+If NSFW is on, keep the sexual side to the dynamics (who's drawn to whom, and what makes it complicated). Paige works out the details with me, so put [detail for Paige] where they'd go.
+
+\`\`\`
+${PLAN_FORMAT}
+\`\`\``
+  ].join(`
+
+`);
+}
+
 // src/frontend.ts
 function createRpc(ctx, onSession, timeout = 320000) {
   let closed = false;
@@ -1525,6 +1584,41 @@ function setup(ctx, options = {}) {
     renderSheet();
     show("chat");
   }));
+  const copyBrief = el("button", "Copy planning brief", "pg-btn");
+  copyBrief.type = "button";
+  copyBrief.title = "Copies where the card gets played and the plan format Paige reads, ready to paste into a planning chat";
+  const briefStatus = el("div", undefined, "pg-status");
+  briefStatus.setAttribute("role", "status");
+  const briefText = el("textarea", undefined, "pg-about");
+  briefText.readOnly = true;
+  briefText.rows = 8;
+  briefText.hidden = true;
+  briefText.setAttribute("aria-label", "Planning brief");
+  copyBrief.addEventListener("click", () => {
+    const brief = planningBrief(aboutMe.value);
+    const done = () => {
+      if (closed)
+        return;
+      briefText.hidden = true;
+      briefStatus.dataset.error = "false";
+      briefStatus.textContent = "Copied. Paste it into your planning chat, and paste the plan it gives you back here.";
+    };
+    const fallback = () => {
+      if (closed)
+        return;
+      briefText.value = brief;
+      briefText.hidden = false;
+      briefText.focus();
+      briefText.select();
+      briefStatus.dataset.error = "false";
+      briefStatus.textContent = "Couldn’t copy on its own. It’s selected below: copy it from there.";
+    };
+    try {
+      navigator.clipboard.writeText(brief).then(done, fallback);
+    } catch {
+      fallback();
+    }
+  });
   let armed = null;
   startOver.addEventListener("click", () => {
     if (busy || remoteBusy)
@@ -1551,8 +1645,9 @@ function setup(ctx, options = {}) {
       notify("Started over. The old chat is kept in Paige’s storage, and cards you already made are still in Lumiverse.");
     }));
   });
-  settingsScroll.append(field("Model connection", connection, "The model Paige talks with. It doesn’t have to be your story model."), field("Thinking", thinking, "How long the model thinks before each reply. Light keeps Paige quick."), aboutField, el("div", undefined, "pg-row"), settingsStatus, el("hr"), el("p", "Save the whole chat and notebook as a file, so a long session is never lost, even if you reinstall Paige. Load it back in any time to pick up where you left off.", "pg-note"), el("div", undefined, "pg-row pg-backup"), confirmRow, backupStatus, picker, el("p", "Paige and her interview are by Deiomo (deiomo.github.io), used with permission.", "pg-note pg-credit"));
+  settingsScroll.append(field("Model connection", connection, "The model Paige talks with. It doesn’t have to be your story model."), field("Thinking", thinking, "How long the model thinks before each reply. Light keeps Paige quick."), aboutField, el("div", undefined, "pg-row"), settingsStatus, el("hr"), el("p", "Planning a card in a cheaper chat first? Copy this brief into it. It says where the card gets played and asks for the plan in the shape Paige reads. Paste the plan back here, starting “PLAN FOR PAIGE”.", "pg-note"), el("div", undefined, "pg-row pg-brief"), briefText, briefStatus, el("hr"), el("p", "Save the whole chat and notebook as a file, so a long session is never lost, even if you reinstall Paige. Load it back in any time to pick up where you left off.", "pg-note"), el("div", undefined, "pg-row pg-backup"), confirmRow, backupStatus, picker, el("p", "Paige and her interview are by Deiomo (deiomo.github.io), used with permission.", "pg-note pg-credit"));
   settingsScroll.children[2].append(saveSettings);
+  settingsScroll.querySelector(".pg-brief")?.append(copyBrief);
   const pov = el("select");
   {
     const o = el("option", "Match my main chat preset");
