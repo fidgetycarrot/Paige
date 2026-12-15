@@ -1,12 +1,13 @@
+import { REVIEWS, type Review } from './review';
 import type { SpindleFrontendContext } from 'lumiverse-spindle-types';
-import { BLOCK_TYPES, fieldOf, isRemember, labelOf, lookStatus, NOTE_TYPES, looksFrom, paired, sections, type Block, type BlockType, type Mode } from './blocks';
+import { isDecisions, keepsCast, shortText, storyText, tokens, BLOCK_TYPES, fieldOf, isRemember, labelOf, lookStatus, NOTE_TYPES, looksFrom, paired, sections, type Block, type BlockType, type Mode } from './blocks';
 import { extractSignature, extractSwatches, parseDrive, parseThreads } from './board';
 import { createBoardView, renderWeightMeter, trimWords } from './board-view';
 import { ABOUT_MAX, REACH_NAMES, REACHES } from './contracts';
 import type { PictureMime } from './contracts';
 import type { CardListItem, CardResult, CastStatus, ChatListItem, LumiCastStatus, Session, Settings, Snapshot } from './contracts';
 import { FALLBACK_POV, POV_NAMES, POVS, type PovSetting } from './perspective';
-import { changed } from './fix';
+import { changed, entryFor } from './fix';
 import { uuid } from './safe-id';
 import { planningBrief } from './planning';
 
@@ -472,7 +473,7 @@ const STYLES = `
 .pg-color-dot{width:8.5px;height:8.5px;border-radius:50%;border:1px solid #ffffff4d;display:inline-block}
 .pg-card-tag{margin-left:auto;font:500 10.5px/1.2 var(--pg-mono);color:var(--pg-pencil);white-space:nowrap;flex-shrink:0}
 .pg-card summary::after{content:'›';color:var(--pg-pencil);font-size:16px;margin-left:2px;flex-shrink:0;transition:transform .15s}
-.pg-card[open] summary::after{transform:rotate(90deg)}
+.pg-card[open]>summary::after,.pg-preview[open]>summary::after{transform:rotate(90deg)}
 .pg-card .pg-inner{padding:0 15px 15px;border-top:1px solid var(--pg-edge)}
 
 /* Dossier Inner Typography & Enriched Sections */
@@ -682,6 +683,27 @@ const STYLES = `
 .pg-make{margin-top:28px;padding-top:22px;border-top:1px solid var(--pg-edge-hi);position:relative}
 .pg-make h3{font:650 20px/1.2 var(--pg-serif);color:#f5f6fb;margin:0 0 6px}
 .pg-make-meter{margin:14px 0}
+.pg-checks{margin-bottom:20px;padding:12px 14px;border-radius:10px;background:var(--pg-card);border:1px solid var(--pg-edge)}
+.pg-checks h3{font:650 18px/1.2 var(--pg-serif);margin:0}
+.pg-checks .pg-note{margin:6px 0 10px}
+.pg-checks .pg-row{align-items:center;gap:6px}
+.pg-checks .pg-row button{flex:auto;min-height:34px}
+.pg-decisions{border-top:1px solid var(--pg-edge-hi);margin-top:12px;padding-top:10px}
+.pg-decisions summary,.pg-app .pg-preview summary{color:var(--pg-violet);cursor:pointer;font-weight:600;font-size:13px;padding:4px 0}
+.pg-decisions textarea{min-height:115px;margin:10px 0}
+.pg-decisions label{font-size:13px;display:flex;gap:6px;align-items:center}
+.pg-decisions .pg-row{margin-top:10px}
+.pg-scenes{display:flex;border:1px solid var(--pg-edge);border-radius:8px;background:var(--pg-paper)}
+.pg-scenes>div{flex:1;text-align:center;padding:9px 3px;display:grid;gap:3px}
+.pg-scenes>div+div{border-left:1px solid var(--pg-edge)}
+.pg-scenes strong{font:600 14px var(--pg-mono);color:var(--pg-ink)}
+.pg-scenes span{color:var(--pg-pencil);font-size:12px}
+.pg-preview{border-top:1px solid var(--pg-edge);padding-top:9px;margin-top:8px}
+.pg-preview pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--pg-desk);padding:10px;border-radius:7px;font:12px/1.5 var(--pg-mono);max-height:300px;overflow-y:auto}
+.pg-preview p{overflow-wrap:anywhere}
+.pg-app .pg-meter-mark::after{display:none}
+.pg-meter-bar-wrap::after{content:'';position:absolute;top:14px;bottom:-2px;left:var(--pg-cap);border-left:1px solid #ffffff75}
+
 .pg-new{margin-left:auto}.pg-new~.pg-bring{margin-left:6px}.pg-new[data-armed=true]{color:#ffc9b8;border-color:#ff9a7a99}
 .pg-bring~.pg-full-btn,.pg-bring~.pg-layout{margin-left:6px}
 
@@ -1200,7 +1222,53 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     }
     cardPics.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String((b.dataset.id ?? '') === cardPicture)));
   }
-  sheetScroll.append(pieces, make);
+  const checks = el('section', undefined, 'pg-checks');
+  const reviewRow = el('div', undefined, 'pg-row');
+  const reviewButtons = new Map<Review, HTMLButtonElement>();
+  for (const kind of ['play', 'cast', 'slim', 'learn'] as Review[]) {
+    const button = el('button', REVIEWS[kind], 'pg-btn pg-btn-sm' + (kind === 'play' ? ' pg-primary' : ''));
+    button.type = 'button';
+    button.addEventListener('click', () => {
+      if (!snapshot?.settings.connectionId) { show('settings'); settingsNotify('Pick a model connection for Paige first.', true); return; }
+      show('chat');
+      void talk('send', REVIEWS[kind], false, kind);
+    });
+    reviewRow.append(button);
+    reviewButtons.set(kind, button);
+  }
+  const decisions = el('details', undefined, 'pg-decisions');
+  const decisionLabel = el('summary', 'Decisions');
+  const choices = el('textarea'); choices.placeholder = 'One choice per line. Paige keeps these with this notebook only.';
+  choices.setAttribute('aria-label', 'Decisions for this card'); choices.maxLength = 10000;
+  const keepCast = el('input'); keepCast.type = 'checkbox';
+  const keepLabel = el('label'); keepLabel.append(keepCast, 'Keep the full cast when trimming');
+  const saveChoices = el('button', 'Save decisions', 'pg-btn pg-btn-sm');
+  const cancelChoices = el('button', 'Cancel', 'pg-btn pg-btn-sm');
+  const choiceActions = el('div', undefined, 'pg-row'); choiceActions.append(saveChoices, cancelChoices);
+  let previous = '', editingId = '', dirty = false;
+  function loadChoices() {
+    const note = session?.blocks.find(isDecisions);
+    decisionLabel.textContent = note ? 'Decisions for this card' : 'Add decisions for this card';
+    if (editingId !== session?.id) { decisions.open = false; dirty = false; }
+    if (dirty) return;
+    decisionStatus.textContent = '';
+    editingId = session?.id ?? '';
+    previous = note?.body ?? '';
+    choices.value = previous.replace(/^Name: Decisions[ \t]*$/im, '').replace(/^Keep full cast:.*$/gim, '').trim();
+    keepCast.checked = keepsCast(session?.blocks ?? []);
+  }
+  choices.oninput = keepCast.onchange = () => { dirty = true; update(); };
+  cancelChoices.onclick = () => { dirty = false; loadChoices(); decisions.open = false; update(); };
+  const decisionStatus = el('div', '', 'pg-note'); decisionStatus.setAttribute('role', 'status');
+  saveChoices.onclick = () => void act(async () => {
+    try {
+      session = await rpc.request<Session>('saveDecisions', { sessionId: editingId, previous, body: choices.value, keep: keepCast.checked });
+      dirty = false; decisions.open = false; decisionStatus.textContent = '';
+    } catch (e) { decisionStatus.textContent = e instanceof Error ? e.message : 'Unable to save decisions.'; }
+  });
+  decisions.append(decisionLabel, choices, keepLabel, choiceActions, decisionStatus);
+  checks.append(el('h3', 'Review with Paige'), el('p', 'Suggestions only. Playtest uses two calls to Paige’s model. Other checks use one each.', 'pg-note'), reviewRow, decisions);
+  sheetScroll.append(checks, pieces, make);
   views.sheet.append(sheetScroll);
 
   makeButton.addEventListener('click', () => void act(async () => {
@@ -1396,20 +1464,20 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     return sendText(typed || ask || 'Here’s what my main model sees for this chat. Work out what’s coming from the card, the preset, or an extension.', true);
   }
 
-  async function talk(action: 'send' | 'retry', text?: string, dryRun = false) {
+  async function talk(action: 'send' | 'retry', text?: string, dryRun = false, review?: Review) {
     if (busy || closed || remoteBusy) return;
     busy = true;
-    const picture = action === 'send' ? pendingPicture : null;
+    const picture = action === 'send' && !review ? pendingPicture : null;
     if (action === 'send' && session) {
       const local = picture ? { id: `local-${Date.now()}`, mime: picture.mime } : undefined;
       if (local && picture) pictureUrls.set(local.id, picture.url);
       session.turns.push({ role: 'user', content: text!.trim(), at: Date.now(), ...(local ? { picture: local } : {}), ...(dryRun ? { dryRun: { id: 'local', tokens: 0, chatName: session.roleplay?.chatName ?? '' } } : {}) });
-      box.value = ''; grow(); pendingPicture = null; showPending();
+      if (!review) { box.value = ''; grow(); pendingPicture = null; showPending(); }
     }
     if (action === 'retry' && session && session.turns[session.turns.length - 1]?.role === 'assistant' && session.turns.length > 1) session.turns.pop();
     renderLog();
     const node = el('div', undefined, 'pg-msg pg-paige');
-    const working = el('p', 'Paige is writing…', 'pg-working');
+    const working = el('p', review === 'play' ? 'Trying three responses to the opening…' : 'Paige is writing…', 'pg-working');
     working.insertAdjacentHTML('afterbegin', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20l1-4L16 5l3 3L8 19z"/><path d="M14 7l3 3"/></svg>');
     node.append(working);
     const room = el('div'); room.style.height = `${log.clientHeight}px`; room.setAttribute('aria-hidden', 'true');
@@ -1419,7 +1487,7 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     if (matchMedia?.('(pointer: coarse)').matches) box.blur();
     update(); notify('');
     try {
-      const result = await rpc.request<{ session: Session; stopped: boolean; cutOff: boolean }>(action, action === 'send' ? { text, ...(picture ? { picture: { data: picture.data, mime: picture.mime } } : {}), ...(dryRun ? { dryRun: true } : {}) } : {}, partial => {
+      const result = await rpc.request<{ session: Session; stopped: boolean; cutOff: boolean }>(action, action === 'send' ? { text, review, ...(picture ? { picture: { data: picture.data, mime: picture.mime } } : {}), ...(dryRun ? { dryRun: true } : {}) } : {}, partial => {
         if (!streaming) return;
         const keep = log.scrollTop;
         streaming.text = partial; streaming.node.replaceChildren(); message(streaming.node, partial, true);
@@ -1507,6 +1575,7 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
         if (turn.dryRun) node.append(el('div', turn.dryRun.tokens ? `What the model sees: “${turn.dryRun.chatName}”, about ${turn.dryRun.tokens.toLocaleString()} tokens` : 'What the model sees: building it…', 'pg-dry-chip'));
         if (turn.content) node.append(document.createTextNode(turn.content));
       } else {
+        if (turn.review) node.append(el('div', turn.review === 'play' ? 'Simulation · estimated opening · no live preset' : 'Review · notebook unchanged', 'pg-dry-chip'));
         message(node, turn.content);
         if (turn.saved?.length) node.append(el('div', turn.saved.join(', ') + (session!.card && turn.at > session!.card.savedAt ? '. Saved to notebook — not on the card yet.' : '. Saved to notebook.'), 'pg-saved'));
         if (turn.usage) node.append(el('div', usageLine(turn.usage), 'pg-usage'));
@@ -1615,7 +1684,23 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
       keep.addEventListener('change', () => void act(() => rpc.request<Session>('keepFirst', { id: block.id, keep: keep.checked }).then(s => { session = s; })));
       actions.prepend(keepRow);
     }
-    inner.append(pre, actions);
+    inner.append(pre);
+    if (paired(block, narratorCard) || block.type === 'Main character') {
+      const preview = el('details', undefined, 'pg-preview');
+      preview.append(el('summary', 'Story text preview'));
+      preview.addEventListener('toggle', () => {
+        if (!preview.open || preview.childElementCount > 1) return;
+        const part = (heading: string, body: string) => preview.append(el('p', `${heading} · ~${tokens(body)} tokens`, 'pg-note'), el('pre', body));
+        if (paired(block, narratorCard)) {
+          const full = entryFor(block, narratorCard, session?.blocks);
+          part('Short · quiet scene', shortText(block));
+          preview.append(el('p', 'Triggers · ' + full.key.join(' · '), 'pg-note'));
+          part('Long · replaces Short', full.content);
+        } else part('Always on', storyText(block.type, block.body));
+      });
+      inner.append(preview);
+    }
+    inner.append(actions);
     let armedDelete: ReturnType<typeof setTimeout> | null = null;
     del.addEventListener('click', () => {
       if (!armedDelete) { del.textContent = 'Press again to delete'; armedDelete = setTimeout(() => { armedDelete = null; del.textContent = 'Delete'; }, 4000); return; }
@@ -1731,9 +1816,10 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     pieces.replaceChildren();
     const blocks = session?.blocks ?? [];
     const narratorCard = blocks.some(b => b.type === 'Narrator');
-    if (!blocks.length) pieces.append(el('p', 'No dossiers pinned yet. Every piece Paige finishes lands here ready to inspect or edit.', 'pg-empty'));
+    loadChoices();
+    if (!blocks.some(b => !isDecisions(b))) pieces.append(el('p', 'No dossiers pinned yet. Every piece Paige finishes lands here ready to inspect or edit.', 'pg-empty'));
     for (const type of TYPE_ORDER) {
-      const group = blocks.filter(b => b.type === type);
+      const group = blocks.filter(b => b.type === type && !isDecisions(b));
       if (!group.length) continue;
       const section = el('div', undefined, 'pg-group');
       section.append(el('h3', type === 'First message' ? 'First messages' : type === 'History' ? 'History' : type === 'Persona' ? 'Your persona' : `${type}${group.length > 1 && type !== 'Notes' ? 's' : ''}`));
@@ -1791,12 +1877,18 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
 
   function update() {
     const working = busy || remoteBusy;
+    saveChoices.disabled = working || !dirty;
+    cancelChoices.disabled = working; choices.disabled = working; keepCast.disabled = working;
+    for (const [kind, button] of reviewButtons) {
+      button.hidden = kind === 'learn' && !session?.roleplay?.on;
+      button.disabled = working || dirty || !session?.blocks.some(b => b.type !== 'Notes');
+    }
     sendButton.hidden = working && !!streaming; stopButton.hidden = !(working && (streaming || remoteBusy));
     sendButton.disabled = working; box.disabled = false;
     for (const b of chips.querySelectorAll('button')) (b as HTMLButtonElement).disabled = working;
     retryButton.disabled = working || !session || session.turns.length < 2;
     modeButtons.forEach((b, i) => b.setAttribute('aria-pressed', String((session?.mode ?? 'full') === (['full', 'quick'] as Mode[])[i])));
-    makeButton.disabled = working || (!session?.source && !session?.blocks.some(b => b.type !== 'First message'));
+    makeButton.disabled = working || (!session?.source && !session?.blocks.some(b => b.type !== 'First message' && b.type !== 'Notes'));
     bringButton.disabled = working; readBox.disabled = working; chatPick.disabled = working;
     resendButton.disabled = working || !!castTimer; saveSettings.disabled = working; startOver.disabled = working; saveBackup.disabled = working; loadBackup.disabled = working; confirmLoad.disabled = working;
   }

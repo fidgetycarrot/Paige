@@ -658,7 +658,7 @@ function clientToSvg(svg: SVGSVGElement, clientX: number, clientY: number): { x:
 export function renderWeightMeter(blocks: Block[]): HTMLElement {
   const box = htmlEl('div', undefined, 'pg-meter-card');
   const size = cardSize(blocks);
-  const total = size.always + size.people + size.lore;
+  const total = size.always + Math.max(0, size.people) + Math.max(0, size.lore);
   const budgetCap = Math.max(6000, total);
   const pct = (n: number) => `${Math.min(100, Math.max(n > 0 ? 3 : 0, (n / budgetCap) * 100)).toFixed(1)}%`;
   const fmt = (n: number) => n >= 1000 ? `${(n / 1000).toFixed(1).replace(/\.0$/, '')}k` : String(n);
@@ -672,7 +672,9 @@ export function renderWeightMeter(blocks: Block[]): HTMLElement {
 
   const markPct = Math.min(98, (6000 / budgetCap) * 100);
   const marker = htmlEl('div', '6k comfort line', 'pg-meter-mark');
+  marker.style.transform = markPct > 80 ? 'translateX(-100%)' : markPct < 20 ? 'none' : 'translateX(-50%)';
   marker.style.left = `${markPct.toFixed(1)}%`;
+  barWrap.style.setProperty('--pg-cap', marker.style.left);
   barWrap.append(marker);
   box.append(barWrap);
 
@@ -684,30 +686,44 @@ export function renderWeightMeter(blocks: Block[]): HTMLElement {
   };
   stats.append(
     stat('pg-st-always', 'always on', `~${fmt(size.always)}`),
-    stat('pg-st-people', 'when people come up', `+${fmt(size.people)}`),
-    stat('pg-st-lore', 'lore on trigger', `+${fmt(size.lore)}`),
+    stat('pg-st-people', 'when people come up', `${size.people < 0 ? "" : "+"}${fmt(size.people)}`),
+    stat('pg-st-lore', 'lore on trigger', `${size.lore < 0 ? "" : "+"}${fmt(size.lore)}`),
   );
   box.append(stats);
+  if (size.pairs) {
+    const examples = htmlEl('div', undefined, 'pg-scenes');
+    const scene = (label: string, n: number) => {
+      const cell = htmlEl('div');
+      cell.append(htmlEl('strong', '~' + fmt(n)), htmlEl('span', label));
+      examples.append(cell);
+    };
+    scene('Quiet', size.always);
+    if (size.pairs > 2) scene('Two largest', size.two!);
+    scene('Full cast', size.always + size.people);
+    box.append(examples, htmlEl('div', 'Estimated card tokens, before extra lore. Each active Long replaces its Short.', 'pg-note'));
+  }
 
-  const leads = blocks.filter(b => b.type === 'Main character' || b.type === 'Narrator').length;
+  const leads = blocks.filter(b => b.type === 'Main character').length;
   const sides = blocks.filter(b => b.type === 'Side character').length;
   const loreCount = blocks.filter(b => LORE_TYPES.includes(b.type) || b.type === 'Lore').length;
   const greetings = blocks.filter(b => b.type === 'First message' && b.keep !== false).length;
 
   const roster = htmlEl('div', undefined, 'pg-roster-pills');
   for (const [count, one, many] of [
+    [blocks.filter(b => b.type === 'Narrator').length, 'narrator', 'narrators'],
     [leads, 'lead', 'leads'],
     [sides, 'side character', 'side cast'],
     [loreCount, 'world piece', 'world pieces'],
     [greetings, 'greeting', 'greetings'],
   ] as [number, string, string][]) {
+    if (!count) continue;
     roster.append(htmlEl('span', `${count} ${count === 1 ? one : many}`, 'pg-roster-pill'));
   }
   box.append(roster);
 
   const check = castCheck(blocks);
   if (check) {
-    const warn = htmlEl('div', castLine(check), 'pg-meter-warn');
+    const warn = htmlEl('div', castLine(check), check.keep && !check.heavy ? 'pg-note' : 'pg-meter-warn');
     box.append(warn);
   }
   return box;

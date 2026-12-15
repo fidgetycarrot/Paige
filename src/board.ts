@@ -1,4 +1,4 @@
-import { fieldOf, listOf, personaName, sections, type Block } from './blocks';
+import { characterWant, fieldOf, listOf, personaName, sections, type Block } from './blocks';
 
 export type NodeKind = 'you' | 'lead' | 'side' | 'faction' | 'location' | 'other';
 export type EdgeKind = 'want' | 'clash' | 'ally' | 'secret' | 'tie';
@@ -81,7 +81,7 @@ export function extractSwatches(body: string): Swatch[] {
   ];
   const found: Swatch[] = [];
   for (const [part, re] of targets) {
-    const line = re.exec(app)?.[1] ?? (part !== 'Outfit' ? app : '');
+    const line = re.exec(app)?.[1] ?? '';
     if (!line) continue;
     COLOR_RE.lastIndex = 0;
     const m = COLOR_RE.exec(line);
@@ -276,9 +276,6 @@ export function buildBoardGraph(blocks: Block[]): BoardGraph {
 
   for (const b of blocks) {
     if (b.type === 'Main character' || b.type === 'Side character') {
-      const drive = parseDrive(b.body);
-      const sideWant = fieldOf(b.body, 'What they want from {{user}}') || fieldOf(b.body, 'What they want') || (sections(b.body).get('what they want from {{user}}') ?? sections(b.body).get('what they want') ?? '');
-      const goal = fieldOf(b.body, 'Goal');
       const role = fieldOf(b.body, 'Occupation') || fieldOf(b.body, 'Role') || (b.type === 'Main character' ? 'Lead' : 'Side character');
       const id = slug(b.name);
       if (!id || id === 'you') continue;
@@ -287,7 +284,7 @@ export function buildBoardGraph(blocks: Block[]): BoardGraph {
         label: b.name,
         kind: b.type === 'Main character' ? 'lead' : 'side',
         role: firstSentence(role, 52).replace(/\.$/, ''),
-        want: firstSentence(drive?.wants || sideWant || goal, 100),
+        want: firstSentence(characterWant(b.body), 100),
         look: firstSentence(sections(b.body).get('look') ?? '', 150),
         signature: extractSignature(b.body),
         swatches: extractSwatches(b.body),

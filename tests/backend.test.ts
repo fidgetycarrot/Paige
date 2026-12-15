@@ -36,7 +36,7 @@ function fakeHost(replies: string[], lumicast = true, denied: string[] = []) {
     },
     connections: { list: async () => [{ id: 'c1', name: 'Cheap', provider: 'openrouter', model: 'deepseek', is_default: true, preset_id: 'p1' }], get: async (id: string) => id === 'c1' ? { id: 'c1', name: 'Cheap', provider: 'openrouter', model: 'deepseek' } : null },
     generate: {
-      raw: async (request: { messages: { content: string }[] }) => { raws.push(request); return { content: '{"pov": "3rd-limited", "quote": "Never reveal {{char}}’s thoughts"}' }; },
+      raw: async (request: { messages: { content: string }[] }) => { raws.push(request); if (request.messages[0].content.includes('Roleplay the cast')) return { content: 'SIM_ONLY' }; return { content: '{"pov": "3rd-limited", "quote": "Never reveal {{char}}’s thoughts"}' }; },
       dryRun: async (input: { chatId: string }) => ({
         model: 'gemini', provider: 'openrouter', parameters: {},
         messages: [{ role: 'system', content: 'Preset says: coin new terms.' }, { role: 'system', content: 'GRIMOIRE NOTE: steer toward the vault.' }, { role: 'user', content: 'hi' }],
@@ -423,4 +423,53 @@ describe('Paige backend', () => {
     await host.call('bringCard', { characterId: 'v' });
     await expect(host.call('setRoleplay', { on: true, chatId: 'ch1' })).rejects.toThrow('chat_mutation');
   });
+});
+
+type ReviewSession = import('../src/contracts').Session;
+type Reviewed = { session: ReviewSession };
+test('reviews and retries cannot rewrite the notebook or persist the simulation, even with an unexpected fenced reply', async () => {
+  const wrong = 'One finding.\n```\nMain character\nName: Tilda\nOVERWRITTEN\n```\n```\nRemember\nUnapproved\n```';
+  const host = fakeHost(['```\nMain character\nName: Tilda\n## Intimacy & vulnerability\nKEEP_ME\n```', wrong, wrong, wrong, wrong], true, ['presets']);
+  await host.call('saveSettings', { connectionId: 'c1' });
+  const { session } = await host.call<Reviewed>('send', { text: 'Create Tilda' });
+  const before = structuredClone(session.blocks);
+  for (const action of ['play', 'retry', 'cast', 'slim']) {
+    const out = action === 'retry' ? await host.call<Reviewed>('retry') : await host.call<Reviewed>('send', { text: 'Review', review: action });
+    const result = out.session.turns.at(-1)!;
+    expect(out.session.blocks).toEqual(before);
+    expect(result.content).toBe('One finding.');
+    expect(result.saved).toBeUndefined();
+    expect(result.remember).toBeUndefined();
+    expect(JSON.stringify(host.store.get('session.json'))).not.toContain('SIM_ONLY');
+  }
+  expect(host.raws).toHaveLength(2);
+  expect(host.raws[0].messages[1].content).toContain('KEEP_ME');
+  expect(JSON.stringify(host.requests[1])).toContain('SIM_ONLY');
+  expect(JSON.stringify(host.requests.at(-1))).not.toContain('SIM_ONLY');
+});
+
+test('learning needs opt-in, leaves About me alone until Add, and saving a fix retains private decisions', async () => {
+  const host = fakeHost(['A possible pattern.\n```\nRemember\nLikes slow reconciliation.\n```']);
+  await host.call('saveSettings', { connectionId: 'c1' });
+  host.characters.set('v', { id: 'v', name: 'Vesper', description: 'A courier.', scenario: 'Fog.', first_mes: 'Morning.', alternate_greetings: [], world_book_ids: [] });
+  host.chats.push({ id: 'ch1', character_id: 'v', name: 'Night', updated_at: 1 });
+  const { session } = await host.call<Reviewed>('bringCard', { characterId: 'v' });
+  const choices = { sessionId: session.id, previous: '', keep: true, body: '- PRIVATE_DECISION' };
+  await host.call('saveDecisions', choices);
+  await expect(host.call('saveDecisions', choices)).rejects.toThrow('changed elsewhere');
+  const review = { review: 'learn', text: 'Learn' };
+  await expect(host.call('send', review)).rejects.toThrow('enable roleplay');
+  await host.call('setRoleplay', { on: true, chatId: 'ch1' });
+  const result = await host.call<Reviewed>('send', review);
+  expect(JSON.stringify(host.requests.at(-1))).toContain('Sorry I lied.');
+  const last = result.session.turns.at(-1)!;
+  expect(last.remember?.[0].state).toBe('open');
+  expect((await host.call<{ settings: { aboutMe: string } }>('snapshot')).settings.aboutMe).toBe('');
+  const add = await host.call<{ settings: { aboutMe: string } }>('remember', { at: last.at, index: 0, add: true });
+  expect(add.settings.aboutMe).toContain('Likes slow reconciliation.');
+  const saved = await host.call<Reviewed>('makeCard');
+  expect(saved.session.blocks.find(b => b.name === 'Decisions')?.body).toContain('PRIVATE_DECISION');
+  expect(JSON.stringify(host.characters.get('v'))).not.toContain('PRIVATE_DECISION');
+  await host.call('setRoleplay', { on: false });
+  await expect(host.call('retry')).rejects.toThrow('enable roleplay');
 });

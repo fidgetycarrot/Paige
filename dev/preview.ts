@@ -200,9 +200,16 @@ const api = {
   },
   connections: { list: async () => [{ id: 'c1', name: 'Claude Sonnet', provider: 'openrouter', model: 'anthropic/claude-sonnet-4', is_default: true, preset_id: 'p1' }], get: async () => ({ id: 'c1', name: 'Claude Sonnet', provider: 'openrouter', model: 'anthropic/claude-sonnet-4' }) },
   generate: {
-    raw: async () => { await new Promise(r => setTimeout(r, 200)); return { content: '{"pov": "3rd-limited", "quote": "Third person limited. Never reveal {{char}}’s inner thoughts."}' }; },
-    rawStream: async function* () {
-      const text = replies.shift() ?? '"Pinned and updated."';
+    raw: async (request: { messages: { content: string }[] }) => {
+      if (request.messages[0].content.includes('Roleplay the cast')) return { content: 'Sample replies for the preview.' };
+      await new Promise(r => setTimeout(r, 200)); return { content: '{"pov": "3rd-limited", "quote": "Third person limited. Never reveal {{char}}’s inner thoughts."}' }; },
+    rawStream: async function* (request: { messages: { content: string }[] }) {
+      const rules = String(request.messages.at(-1)?.content);
+      const text = rules.includes('three independent simulated replies') ? 'In this simulation, Jory changes his offer when the clerk refuses. The scene keeps moving.'
+        : rules.includes('What would play lose') ? 'Mara wants a different signature from Jory. That gives the clerk a choice.'
+        : rules.includes('Largest story pieces') ? 'I’d trim repeated descriptions of Pier Nine first.'
+        : rules.includes('the shared roleplay excerpt') ? 'Was that apology too easy?'
+        : replies.shift() ?? '"Pinned and updated."';
       for (const part of text.match(/[\s\S]{1,30}/g)!) { await new Promise(r => setTimeout(r, 5)); yield { type: 'token', token: part }; }
       yield { type: 'done', content: text, finish_reason: 'stop', usage: { prompt_tokens: 43120, completion_tokens: 1240, total_tokens: 44360, prompt_tokens_details: { cached_tokens: 39800 } } };
     },

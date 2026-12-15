@@ -1,5 +1,5 @@
 import { CARD } from './paige-card';
-import { BLOCK_TYPES, cardSize, castCheck, castLine, fence, NOTE_TYPES, sizeLine, type Block, type Mode } from './blocks';
+import { BLOCK_TYPES, isDecisions, cardSize, castCheck, castLine, fence, NOTE_TYPES, sizeLine, type Block, type Mode } from './blocks';
 import { boardSummaryText } from './board';
 
 /** Swap one exact passage of Dei's text. Throws if the passage is missing, so a changed card can't silently skip an edit. */
@@ -88,7 +88,7 @@ export function paigeRules(): string {
     '- Help {{user}} build any mix of: Narrator, Main character, Side characters, Scenario,');
   text = replaceOnce(text,
     '- Where blocks go: Main character in the card\'s description.',
-    '- Where blocks go: Main character, or Narrator on a narrator card, in the card\'s description. On a narrator card every person goes in the lorebook. Side characters, locations, and on a narrator card every lead, go in as a pair: a short entry that is always on (their Role or Occupation, Why they show up, With {{user}} and Look; for a location its Type, Part of, the first sentence of its vibe and its Notable people), and the full entry, which takes its place when they come up. So keep those fields plain and short: the story reads them every turn. On a narrator card, the people load nearly every turn, so several leads add up fast: keep each lead\'s sheet closer to a side character\'s than a full main character\'s, about half its length. What earns room: Identity, Current status, Look, Presence, Drive, triggers, Core contradiction, Relationships and Voice. Backstory only what this story uses; Hobbies, Likes and Quirks a line each or skip; NSFW sections a few lines each, not every field.');
+    '- Where blocks go: Main character, or Narrator on a narrator card, in the card\'s description. On a narrator card every person goes in the lorebook. Side characters, locations, and on a narrator card every lead, go in as a pair: a short entry that is always on (their Role or Occupation, Why they show up, first short sentence of Wants or What they want, With {{user}} and Look; for a location its Type, Part of, the first sentence of its vibe and its Notable people), and the full entry, which takes its place when they come up. So keep those fields plain and short: the story reads them every turn. On a narrator card, the people load nearly every turn, so several leads add up fast: keep each lead\'s sheet closer to a side character\'s than a full main character\'s, about half its length. What earns room: Identity, Current status, Look, Presence, Drive, triggers, Core contradiction, Relationships and Voice. Backstory only what this story uses; Hobbies, Likes and Quirks a line each or skip; NSFW sections a few lines each, not every field.');
   text = replaceOnce(text,
     '- Ask, in one message: what to build first (menu: Main character, Side character, Scenario, Lore), NSFW on or off, and writing style (**embellished** or **direct**).',
     '- Ask, in one message: the pitch, NSFW on or off, and writing style (**embellished** or **direct**). Don\'t ask what to build first; the pitch decides that.');
@@ -129,7 +129,7 @@ export function paigeRules(): string {
     '- Drive: what pulls the story along. Five short lines:\n  - Wants: something active and checkable, aimed at {{user}} or running through them ("get {{user}} to sign the mill over before the thaw"), never a state like happiness or love.\n  - Because: why it matters to them, and why now.\n  - But: what\'s in the way. Best when part of it is {{user}} and part is their own Core contradiction.\n  - Moves: two or three ways they go after it, and what they switch to when one fails. Write scheming as what shows on the page (patience, flattery, a truth held back), never just "manipulative": models soften schemes and selfishness into plain rudeness unless the card shows how they look.\n  - Won\'t give up, even for {{user}}: the line where liking {{user}} doesn\'t turn into agreeing with them. Models make warm characters cave; this keeps them pushing.\n  Write it as where things stand at the start, and never decide how it ends; the story moves it on. Show it again in at least one trigger and one voice line, so it doesn\'t rest on a line the model stops noticing in a long chat. Paige drafts the Drive herself from what\'s built, weeding past the first obvious ideas the way she does with names, and shows it for keep or change; {{user}} isn\'t asked to invent it. If the public Goal in Identity says the same as Wants, keep Goal to a few words.');
   text = replaceOnce(text,
     '- Offer one short honest note: the weakest part of what was built and how to fix it.',
-    '- Offer one short honest note: the weakest part of what was built and how to fix it.\n- Say the card\'s engine in one line: "<who> wants <this> from {{user}}, but <this> is in the way, and <this> happens if {{user}} sits still." If you can\'t fill it in, that\'s the honest note.\n- Tell {{user}} the card\'s size in one line, from Card size in the notebook. If what\'s always on plus the people comes past about 6k tokens, say what you\'d trim and offer to do it.\n- If the notebook shows a Cast check, say it in one line: who you\'d cut or fold into someone else, and why. {{user}} decides; don\'t cut anyone on your own.');
+    '- Offer one short honest note: the weakest part of what was built and how to fix it.\n- Say the card\'s engine in one line: "<who> wants <this> from {{user}}, but <this> is in the way, and <this> happens if {{user}} sits still." If you can\'t fill it in, that\'s the honest note.\n- Tell {{user}} the card\'s size in one line, from Card size in the notebook. If what\'s always on plus the people comes past about 6k tokens, say what you\'d trim and offer to do it.\n- If the notebook shows a Cast check marked Keeping the full cast, respect that decision and suggest trimming repetition only. If the Cast check suggests cuts, say it in one line: who you\'d cut or fold into someone else, and why. {{user}} decides; don\'t cut anyone on your own.');
   return text;
 }
 
@@ -215,6 +215,8 @@ const MODE_NOTES: Record<Mode, string> = {
 export function appNotes(mode: Mode, perspective?: string): string {
   return `### App notes (Paige is running inside the Paige extension)
 - Every finished piece gets taped into {{user}}'s notebook (the Notebook tab on their panel) the moment you output its code block. When you or {{user}} say "the sheet", that's this notebook. Never ask {{user}} to copy or paste anything.
+- Decisions belong to this card only. Whenever {{user}} settles or changes an important choice (including Decided in a pasted plan), maintain one Notes block named "Decisions". Give each choice a short bullet and its reason if known. Include "Keep full cast: yes" on its own line when the whole cast is agreed. Preserve earlier choices, replace superseded ones and name any affected pieces in chat. Never record guesses, suggestions, secrets or mystery clues. Do not repeat the block when nothing changed. Honor the latest explicit correction.
+- Match the balance of explicit content and plot {{user}} asks for. For a simple encounter, a small immediate want and friction can be enough. Never require a subplot, remove explicit details, replace direct terms with euphemisms or reopen agreed choices when reviewing, shortening or revising.
 - The notebook below is the saved version of every piece. If {{user}} edited a piece there, their version wins. Use it to keep names consistent even after older messages are gone.
 - Block format the app reads: open a code fence, put the type label alone on the first line inside it, then the sheet format. Labels: ${BLOCK_TYPES.join(', ')}. Example:
 \`\`\`
@@ -253,6 +255,7 @@ export function sheetText(blocks: Block[], fixing = false): string {
   const firsts = blocks.filter(b => b.type === 'First message');
   if (!pieces.length && !firsts.length) return '### The notebook\n(empty so far)';
   // When fixing a card, its greetings are part of what can be fixed, so they're shown in full.
+  pieces.sort((a, b) => Number(isDecisions(b)) - Number(isDecisions(a)));
   const shown = fixing ? [...pieces, ...firsts.filter(b => b.keep !== false)] : pieces;
   const full: string[] = [], short: string[] = [];
   let used = 0;
@@ -261,10 +264,11 @@ export function sheetText(blocks: Block[], fixing = false): string {
     if (used + text.length <= SHEET_BUDGET) { full.push(text); used += text.length; }
     else short.push(`- ${block.type}: ${block.name} — ${block.body.replace(/^Name:.*\n?/im, '').trim().split('\n')[0].slice(0, 100)}`);
   }
+  const check = castCheck(blocks);
   return [
     '### The notebook (saved pieces, newest version of each)',
     ...(pieces.some(b => !NOTE_TYPES.includes(b.type)) ? [`Card size: ${sizeLine(cardSize(blocks))} (rough tokens the story model reads each turn).`] : []),
-    ...(castCheck(blocks) ? [`Cast check: ${castLine(castCheck(blocks)!)}`] : []),
+    ...(check ? [`Cast check: ${castLine(check)}`] : []),
     boardSummaryText(blocks),
     ...full,
     ...(short.length ? [`More pieces, too many to show in full (names and first lines only; ask {{user}} to paste one if you need it):\n${short.join('\n')}`] : []),
@@ -450,7 +454,7 @@ ${note.trim()}
 ${rules}`;
 }
 
-export function buildMessages(input: { mode: Mode; blocks: Block[]; turns: ChatTurn[]; userName?: string; fixing?: string; roleplay?: string; perspective?: string; aboutMe?: string; cache?: '5m' | '1h' }): PromptMessage[] {
+export function buildMessages(input: { review?: string; mode: Mode; blocks: Block[]; turns: ChatTurn[]; userName?: string; fixing?: string; roleplay?: string; perspective?: string; aboutMe?: string; cache?: '5m' | '1h' }): PromptMessage[] {
   // Trim the oldest turns to the budget, but only in steps of TRIM_STEP turns, always keeping more rather than less:
   // that way the start of the chat stays the same for several replies and the provider can keep it cached.
   let used = 0, cut = 0;
@@ -488,7 +492,7 @@ export function buildMessages(input: { mode: Mode; blocks: Block[]; turns: ChatT
   // The notebook goes in front of the newest message from {{user}}, and the chat before it is marked for caching.
   const toParts = (c: PromptMessage['content']): Part[] => typeof c === 'string' ? [{ type: 'text', text: c }] : c;
   const newest = messages.length - 1;
-  const notebook: Part = { type: 'text', text: `${sheetText(input.blocks, !!input.fixing)}\n\n(That's the notebook as it stands now. {{user}}'s newest message follows.)` };
+  const notebook: Part = { type: 'text', text: `${sheetText(input.blocks, !!input.fixing || !!input.review)}\n\n(That's the notebook as it stands now. {{user}}'s newest message follows.)` };
   if (messages[newest].role === 'user') messages[newest] = { role: 'user', content: [notebook, ...toParts(messages[newest].content)] };
   else messages.push({ role: 'user', content: [notebook] });
   const before = messages.length - 2;
@@ -497,6 +501,6 @@ export function buildMessages(input: { mode: Mode; blocks: Block[]; turns: ChatT
     parts[parts.length - 1].cache_control = mark();
     messages[before] = { ...messages[before], content: parts };
   }
-  messages.push({ role: 'system', content: CARD.post_history_instructions + '\n- Finished blocks use the app\'s format: type label alone on the first line inside the code fence.' });
+  messages.push({ role: 'system', content: input.review ?? CARD.post_history_instructions + '\n- Finished blocks use the app\'s format: type label alone on the first line inside the code fence.' });
   return messages;
 }

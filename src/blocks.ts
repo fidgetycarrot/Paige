@@ -25,7 +25,7 @@ export interface Block {
   origin?: string;
 }
 export type CardField = 'description' | 'scenario' | 'personality' | 'mes_example' | 'system_prompt' | 'post_history_instructions';
-export interface BlockSource { field?: CardField; entryId?: string; bookId?: string; foreign?: boolean }
+export interface BlockSource { field?: CardField; entryId?: string; bookId?: string; foreign?: boolean; keys?: string[] }
 
 const LABELS: Record<string, BlockType> = {
   'main character': 'Main character', 'main': 'Main character', 'character': 'Main character',
@@ -300,38 +300,43 @@ export function readLooksEntry(text: string): Map<string, string> {
 
 /** Rough tokens (characters / 4, as Lumiverse's own rough count does). */
 export const tokens = (text: string) => Math.round(text.length / 4);
-export interface CardSize { always: number; people: number; lore: number }
-/**
- * About how much of the card the story model reads each turn, from the notebook: what's always on, the people's entries
- * (on a narrator card they come up nearly every turn), and the other lore when it comes up. Notes and first messages don't count.
- */
+export interface CardSize { always: number; people: number; lore: number; two?: number; pairs?: number }
+/** Quiet scene, then the extra cost of replacing Shorts. Use the two largest
+ * differences for a conservative two-person example, never a measured average. */
 export function cardSize(blocks: Block[]): CardSize {
   const size: CardSize = { always: 0, people: 0, lore: 0 };
   const narratorCard = blocks.some(b => b.type === 'Narrator');
-  const mains = blocks.filter(b => b.type === 'Main character');
+  const people: number[] = [];
   for (const b of blocks) {
-    const t = tokens(storyText(b.type, b.body));
-    if (b.type === 'Narrator' || b.type === 'Scenario' || b.type === 'Card field' || b.type === 'Persona') size.always += t;
-    else if (b.type === 'Main character') { if (!narratorCard && (b.source?.field === 'description' || mains.length === 1 || b === mains[0])) size.always += t; else if (narratorCard) size.people += t; else size.always += t; }
-    else if (b.type === 'Side character') size.people += t;
-    else if (b.type === 'Lore') { if (fieldOf(b.body, 'Trigger words').trim().toLowerCase() === '(always on)') size.always += t; else size.lore += t; }
-    else if (LORE_TYPES.includes(b.type)) size.lore += t;
+    if (b.type === 'Notes' || b.type === 'First message') continue;
+    if (paired(b, narratorCard)) {
+      const short = tokens(shortText(b));
+      const extra = tokens(longContent(b)) - short;
+      size.always += short;
+      if (b.type === 'Location') size.lore += extra;
+      else { size.people += extra; people.push(extra); }
+    } else {
+      const t = tokens(storyText(b.type, b.body));
+      if (LORE_TYPES.includes(b.type) || (b.type === 'Lore' && fieldOf(b.body, 'Trigger words').trim().toLowerCase() !== '(always on)')) size.lore += t;
+      else size.always += t;
+    }
   }
-  // Each paired person or place also has a short entry that's always on; the full one stands in for it when they come up.
-  for (const b of blocks) if (paired(b, narratorCard)) size.always += tokens(shortText(b));
+  size.pairs = people.length;
+  size.two = size.always + people.sort((a, b) => b - a).slice(0, 2).reduce((a, b) => a + b, 0);
   return size;
 }
 export function sizeLine(size: CardSize): string {
   const k = (n: number) => n >= 1000 ? `${(n / 1000).toFixed(1).replace(/\.0$/, '')}k` : String(n);
   const parts = [`about ${k(size.always)} tokens always on`];
-  if (size.people) parts.push(`${k(size.people)} more when the people come up`);
-  if (size.lore) parts.push(`${k(size.lore)} more lore when it comes up`);
+  if (size.people) parts.push(`${k(Math.abs(size.people))} ${size.people < 0 ? 'fewer' : 'more'} when the people come up`);
+  if (size.lore) parts.push(`${k(Math.abs(size.lore))} ${size.lore < 0 ? 'fewer' : 'more'} lore when it comes up`);
+  if (size.pairs && size.pairs > 2) parts.push(`about ${k(size.two!)} total with the two largest people active`);
   return parts.join(', ');
 }
 
 /** Cards play best with one lead and a couple of side characters; past that, or past this much always on plus people, the cast is heavy. */
 export const CAST_LIMIT = { leads: 1, sides: 2, tokens: 6000 };
-export interface CastCheck { leads: number; sides: number; heavy: boolean; /** People with the fewest ties to the rest of the notebook, best to cut or fold into someone else first. */ cut: string[] }
+export interface CastCheck { leads: number; sides: number; heavy: boolean; keep?: boolean; /** People with the fewest ties to the rest of the notebook, best to cut or fold into someone else first. */ cut: string[] }
 /**
  * Whether the cast has grown past one lead and a couple of side characters, or (on a narrator card, where everyone loads
  * most turns) past about 6k tokens with what's always on. Suggests cuts: the people other pieces mention least, biggest first on a tie.
@@ -344,6 +349,7 @@ export function castCheck(blocks: Block[]): CastCheck | null {
   const tooMany = mains.length > CAST_LIMIT.leads || sides.length > CAST_LIMIT.sides;
   const heavy = narratorCard && size.always + size.people > CAST_LIMIT.tokens;
   if (!tooMany && !heavy) return null;
+  if (keepsCast(blocks)) return { leads: mains.length, sides: sides.length, heavy, keep: true, cut: [] };
   // The first lead stays; everyone else can be cut. A second lead is weighed like a side character.
   const others = [...mains.slice(1), ...sides];
   const pieces = blocks.filter(b => b.type !== 'First message' && !NOTE_TYPES.includes(b.type));
@@ -361,6 +367,7 @@ export function castCheck(blocks: Block[]): CastCheck | null {
 export function castLine(check: CastCheck): string {
   const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
   const who = `${count(check.leads, 'lead', 'leads')} and ${count(check.sides, 'side character', 'side characters')}`;
+  if (check.keep) return `Keeping the full cast (${who}).${check.heavy ? ' Over 6k with everyone active. Trim repetition first.' : ''}`;
   const why = check.leads > CAST_LIMIT.leads || check.sides > CAST_LIMIT.sides
     ? `Big cast: ${who}. Cards play best with one lead and a couple of side characters.`
     : `Heavy cast: on a narrator card everyone loads most turns, and this cast comes past about 6k tokens.`;
@@ -407,7 +414,37 @@ export function paired(b: Block, narratorCard: boolean): boolean {
 }
 const sentence = (text: string) => { const t = text.replace(/\s+/g, ' ').trim(); if (!t) return ''; const m = /^.+?[.!?](?=\s|$)/.exec(t); return (m ? m[0] : t).replace(/[.!?]?$/, '.'); };
 const clause = (text: string) => { const t = text.replace(/\s+/g, ' ').trim().replace(/[.;,]+$/, ''); return t ? `${t[0].toUpperCase()}${t.slice(1)}.` : ''; };
-/** The always-on text for a paired piece: one or two plain lines, the same words its full piece uses. */
+export const isDecisions = (b: Block) => b.type === 'Notes' && /^decisions$/i.test(b.name.trim());
+export const keepsCast = (blocks: Block[]) => blocks.some(b => isDecisions(b) && /^Keep full cast:[ \t]*yes[ \t]*$/im.test(b.body));
+
+/** Read the same want on the Board and in the always-on entry, including bullets. */
+export function characterWant(body: string): string {
+  const fields = body.replace(/^[ \t]*[-*•][ \t]+/gm, '');
+  const sec = sections(fields);
+  const drive = sec.get('drive') ?? '';
+  return fieldOf(drive, 'Wants') || fieldOf(drive, 'Want') ||
+    fieldOf(fields, 'What they want from {{user}}') || fieldOf(fields, 'What they want') ||
+    sec.get('what they want from {{user}}') || sec.get('what they want') || fieldOf(fields, 'Goal');
+}
+export const longContent = (b: Block) => `[${b.type}]\n${storyText(b.type, b.body)}`;
+
+/** Only infer a first name actually used on its own in play. Don't promote
+ * titles, shared names or planning-only mentions into broad lore triggers. */
+export function personKeys(b: Block, blocks: Block[]): string[] {
+  const keys = [b.name, ...listOf(fieldOf(b.body, 'Aliases'))];
+  const [first, next] = b.name.trim().split(/\s+/);
+  const same = (s: string) => s.toLowerCase() === first.toLowerCase();
+  if (next && /^\p{Lu}[\p{L}’'-]{2,}$/u.test(first) && /^\p{Lu}/u.test(next) &&
+      !/^(?:The|Lady|Lord|Captain|King|Queen|Doctor|Sir|Dame|Inquisitor|Prince|Princess|Master|Father|Mother|Miss|Madam|Professor|General|Commander|Duke|Count|Saint|Sister|Brother)$/i.test(first) &&
+      !keys.some(same) && !blocks.some(x => x.id !== b.id && x.type !== 'Notes' &&
+        [x.name.split(/\s+/)[0], ...listOf(fieldOf(x.body, 'Aliases')), ...listOf(fieldOf(x.body, 'Trigger words')), ...(x.source?.keys ?? [])].some(same))) {
+    const pattern = new RegExp(`(?<![\\p{L}\\p{N}])${first}(?![\\p{L}\\p{N}])`, 'u');
+    if (blocks.some(x => x.type !== 'Notes' && x.keep !== false &&
+      pattern.test(storyText(x.type, x.body).split(b.name).join(' ')))) keys.push(first);
+  }
+  return b.type === 'Side character' ? keys.slice(0, 12) : keys;
+}
+
 export function shortText(b: Block): string {
   const all = sections(b.body);
   const section = (...titles: string[]) => { const key = [...all.keys()].find(k => titles.some(t => k === t || k.startsWith(t))); return key ? all.get(key)!.trim() : ''; };
@@ -422,6 +459,8 @@ export function shortText(b: Block): string {
   } else {
     const what = b.type === 'Main character' ? fieldOf(b.body, 'Occupation') || fieldOf(b.body, 'Role') || fieldOf(b.body, 'Goal') : fieldOf(b.body, 'Role');
     lines.push(`${b.name}${what ? `: ${what.replace(/\.$/, '')}` : ''}.${fieldOf(b.body, 'Why they show up') ? ` ${clause(fieldOf(b.body, 'Why they show up'))}` : ''}`);
+    const want = sentence(characterWant(b.body).split(/[;\n]/)[0].replace(/^wants?[: \t]+/i, ''));
+    if (want && want.length <= 160 && !/secret \(not known yet\)/i.test(want) && !lines[0].toLowerCase().includes(want.toLowerCase())) lines.push(`Wants: ${want}`);
     const withUser = fieldOf(b.body, 'With {{user}}');
     if (withUser) lines.push(`With {{user}}: ${clause(withUser)}`);
     const look = section('look').replace(/\s+/g, ' ').trim();
@@ -450,15 +489,15 @@ export function planCard(blocks: Block[], options: { name?: string } = {}): Card
   // People and places go in as Short/Long pairs, the short one always on, so the story always knows who and where they are.
   const add = (b: Block, entry: EntryPlan) => { if (paired(b, narratorCard)) entries.push(shortEntry(b), asLong(entry, b)); else entries.push(entry); };
   // On a narrator card every lead is a pair; a second lead on a character card stays always on.
-  for (const extra of narratorCard ? mains : mains.slice(1)) add(extra, { comment: `Main character · ${extra.name}`, key: [extra.name, ...listOf(fieldOf(extra.body, 'Aliases'))], content: `[Main character]\n${storyText('Main character', extra.body)}`, constant: !narratorCard });
+  for (const extra of narratorCard ? mains : mains.slice(1)) add(extra, { comment: `Main character · ${extra.name}`, key: personKeys(extra, blocks), content: longContent(extra), constant: !narratorCard });
   for (const extra of scenarios.slice(1)) entries.push({ comment: 'Scenario (more)', key: [], content: `[Scenario]\n${extra.body}`, constant: true });
   for (const side of of('Side character')) {
-    add(side, { comment: `Side character · ${side.name}`, key: [side.name, ...listOf(fieldOf(side.body, 'Aliases'))].slice(0, 12), content: `[Side character]\n${storyText('Side character', side.body)}`, constant: false });
+    add(side, { comment: `Side character · ${side.name}`, key: personKeys(side, blocks), content: longContent(side), constant: false });
   }
   for (const type of LORE_TYPES) for (const lore of of(type)) {
     const triggers = listOf(fieldOf(lore.body, 'Trigger words'));
     // Blank trigger words key on the name, as the section notes say.
-    add(lore, { comment: `${type} · ${lore.name}`, key: (triggers.length ? triggers : [lore.name]).slice(0, 16), content: `[${type}]\n${lore.body}`, constant: false });
+    add(lore, { comment: `${type} · ${lore.name}`, key: (triggers.length ? triggers : [lore.name]).slice(0, 16), content: longContent(lore), constant: false });
   }
   if (entries.some(e => e.group)) notes.push(PAIR_NOTE);
   const looks = looksEntry(blocks);

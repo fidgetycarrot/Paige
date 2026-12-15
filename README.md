@@ -75,6 +75,23 @@ If a reply ends before Paige finishes (it hits the length limit, or breaks off i
 
 **Retry** takes back Paige's last reply (and anything it put in the notebook) and asks again.
 
+## Review with Paige
+
+Open **Notebook** and choose a check. Paige replies in Chat. These buttons leave your dossiers and card alone, even if the model returns a replacement piece. Ask Paige to apply any edits you like in a normal message.
+
+- **Playtest the opening** uses two calls on Paige’s connection. The first tries waiting, refusing and focusing on someone or asking for context. The second reports what worked and where the scene stalled. It starts with the first kept greeting or falls back to the scenario. Paige estimates active entries from literal whole-word matches. Live lorebook settings, recursion, the story preset and Grimoire can change the result. The simulated replies go to the review call only. Paige saves the review in Chat.
+- **Check the cast** looks for people who react alike, conflicts that never lead to action and characters who drop their goals too easily.
+- **Slim this card down** proposes specific cuts to repetition and estimates the savings. Paige is instructed to keep your cast, explicit details, language, limits and mechanics intact. She uses your chosen balance of plot and intimacy.
+- **Learn from this chat** appears after you bring a card back and enable **Let Paige read the roleplay**. It uses the selected chat and reading range. Paige can suggest one lasting preference. **Add** puts it in About me for future cards. **No thanks** leaves it out.
+
+Each check except Playtest uses one model call. Retry repeats the check, including both calls for a playtest.
+
+Open **Decisions for this card** to review or edit choices Paige records during the interview. **Keep the full cast when trimming** replaces suggestions to cut people with a reminder to keep them. Decisions stay in this session and its backup. Saving a card or a fix leaves them out of the story.
+
+Open **Story text preview** in a character or place dossier to see what Paige prepares for the story. A paired character’s Short can include a brief want. Paige adds a first-name trigger when the name appears on its own in playable text and passes checks for titles and collisions. Check the trigger list for ambiguous names. Explicit aliases still work.
+
+The Board and Notebook estimate a quiet scene, a scene with the two largest increases when there are more than two paired people, and the full cast. Each active Long replaces its Short. These are rough text estimates before extra lore, chat history and preset costs. Use **What the model sees** on an existing chat to inspect a Lumiverse dry run.
+
 ## Fixing a card you've played
 
 **Bring a card** (top of the panel) lists your cards. Pick one, any card, not just ones Paige made, and she reads the whole card and its lorebook into a fresh notebook. What was open before is kept in her storage. She starts by asking what you wanted from playing it and what happened instead. Then she finds the causes, says honestly how big the fix is (a tweak, a reworked piece, or rethinking the premise), tests her own ideas before offering them, and rebuilds pieces with her normal section-by-section flow when they need it. While fixing, Light thinking steps up to Medium, since diagnosing a whole card takes more thought than building one section.

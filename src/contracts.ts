@@ -21,6 +21,7 @@ export interface Settings {
 export const ABOUT_MAX = 4000;
 
 export interface Turn {
+  review?: import('./review').Review;
   role: 'user' | 'assistant'; content: string; at: number; /** What this reply put on the Sheet, for the little note under it. */ saved?: string[];
   /** Tokens this reply cost, as the provider reported them: in (of which cached, when it says) and out. */
   usage?: { in: number; out: number; cached?: number };
