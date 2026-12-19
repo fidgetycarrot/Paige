@@ -35,7 +35,7 @@ If a reply ends before Paige finishes (it hits the length limit, or breaks off i
 
 **Character card or narrator card.** Give Paige your pitch and she says what shape it wants: a character card about one person, or a narrator card where the card is the voice running a whole world and cast. On a narrator card the Narrator piece is the description and every person is in the lorebook. Bring a narrator card back to fix it like any other.
 
-**Short and long lorebook entries.** Side characters, locations, and every lead on a narrator card go in the lorebook as a pair in one group: "Name (Short)", always on, with who or what they are, their place in the story and their Look, and "Name (Long)", the full piece, keyed on their name with Group Override on, so it takes the short one's place whenever they come up. The story always knows who and where everyone is, and only reads the full piece when it matters. Items, factions, history and concepts stay keyword-only. Bringing a card back reads each pair as one piece and keeps the short half in step; an older card gets its pairs on the next save (a narrator card's old cast list is switched off). Lumiverse can send grouped entries out of order while Max Activated Entries is 0, so set it to a big number, like 500, in the lorebook menu's Activation Settings. Paige says so the first time she makes pairs.
+**Short and long lorebook entries.** Side characters, locations, and every lead on a narrator card go in the lorebook as a pair in one group: "Name (Short)", always on, with who or what they are, their place in the story and their Look, and "Name (Long)", the full piece, keyed on their name with Group Override on, so it takes the short one's place whenever they come up. A group override can remove Short before Lumi drops Long for lack of room. Check the actual prompt if someone seems to disappear. Items, factions, history and concepts stay keyword-only. Bringing a card back reads each pair as one piece and keeps the short half in step; an older card gets its pairs on the next save (a narrator card's old cast list is switched off). Lumiverse can send grouped entries out of order while Max Activated Entries is 0, so set it to a big number, like 500, in the lorebook menu's Activation Settings. Paige says so the first time she makes pairs.
 
 **What the model sees.** When fixing a card with roleplay reading on, **What the model sees** sends Paige the full prompt your main model gets for that chat, built by Lumiverse without calling the model: the preset's blocks, the card, the lorebook entries that fired, and what extensions add, with sizes. She reads it once, keeps what matters in a Notes piece (never saved to the card), and sorts each problem by where it comes from: the card, the preset, an extension, or the model, with a cheap test to confirm. She never repeats Grimoire's plans to you. If her notes aren't enough, she asks for another look and you get a button.
 
@@ -94,17 +94,33 @@ Cast, slimming and learning use one model call apiece. Retry repeats the whole c
 
 ### Test this character
 
-Open a lead or side character in **Notebook**. **Test this character** uses three calls. Two separate story requests get the same preset settings and five situations, once with just the Short profile and once with the full story profile. The situations cover a costly favor, refusal, a challenge to a boundary, unexpected affection and time alone. Paige compares the responses in a third call. Only her review and a settings label stay in Chat. No live chat, other cast or Grimoire is supplied to the simulations. A character who always gets a full description has a hypothetical Short for this test.
+Open a lead or side character in **Notebook**. **Test this character** uses three calls. Two separate story requests get the same preset settings and five situations, once with just the Short profile and once with the full story profile. The situations cover a costly favor, refusal, a challenge to a boundary, unexpected affection and time alone. Paige compares the responses in a third call. The report separates story and review calls, token counts where provided, and how many numbered replies came back. Those counts measure coverage, not character quality. No live chat, other cast or Grimoire is supplied to the simulations. A character who always gets a full description has a hypothetical Short for this test.
 
-Paige is asked to give characters three public cues in an **In play** section. Voice describes how they speak, Boundary describes a line they hold, and Fallback gives them a move of their own when refused. Each labeled value is one line of up to 120 characters. Longer values stay in the full profile. **Story text preview** shows the actual Short. Keep private facts out of these lines.
+Paige is asked to give characters three public cues in an **In play** section. Voice describes how they speak, Boundary describes a priority or limit and any defining exception. Fallback captures their characteristic response to refusal. Each labeled value is one line of up to 120 characters. Longer values stay in the full profile. **Story text preview** shows the actual Short. Keep private facts out of these lines.
 
 An existing draft stays as written. For someone without an In play section, open **Review suggested cues** if the comparison offers all three. Check the wording before choosing **Add cues**. This appends the lines to the notebook only. You can edit them there, test again and save the card when ready.
+
+**What would they do?** lets you set expectations for either test before the run. Only Paige’s reviewer sees that note. For example, one character might leave someone alone when asked. An obsessive character might follow them or try to block the door. Paige checks both against the written motives, circumstances and exceptions, including what could change their minds. The player controls their own reaction. Creator limits and out-of-character stops still apply. Adult detail, intensity and plot balance remain author choices.
+
+### Test a sequence
+
+Expand **Test a sequence** in the same dossier. Choose **Privacy and departure**, **After intimacy**, **Renewed interest** or **Pressure and affection**, or write your own. Add an optional recap and 2–4 player turns, one per line. Each turn is a separate story call capped at 600 output tokens or the preset’s lower limit. Previous replies carry forward within that version only. A single preset snapshot is shared across versions.
+
+| Profiles | Story calls | Paige reviews |
+| --- | ---: | ---: |
+| Full only | 2–4 | 1 |
+| Short vs Full | 4–8 | 1 |
+| Full vs temporary change | 4–8 | 1 |
+
+The temporary change is appended to the second Full profile for the test. It never edits the dossier. **Retry** repeats the whole test with the current saved settings and dossier. The script, expected behavior, temporary change, report and review stay in Paige’s chat and session backups. Paige discards the simulated replies after review. Tests send the relevant text to your selected providers.
+
+An empty, filtered or cut-off reply stops that branch. If no replies can be evaluated, Paige skips the review. Incomplete comparisons cannot offer **Add cues**. For a mismatch, look for the specific behavior, a possible cause and a suggested follow-up test. Try changing one thing at a time.
 
 ### Testing with your Lumi preset
 
 1. In Lumi, open the chat you play in, select your preset and save your choices in **Configure Prompt Variables**. Keep that chat open for chat or character profiles. Grant Paige **presets** and **chats** access to read those settings.
 2. In Paige → **Settings** → **Opening playtest**, choose **Follow the active Lumi preset** or **Use story preset** to pin a specific preset. Follow uses the default connection’s preset if Lumi has no active selection. Existing explicit preset selections carry over. **Quick** skips presets and uses Paige’s connection for all calls.
-3. Pick a **Playtest connection** if the story model differs from Paige’s. **View active settings** shows the connection, preset, profile source, variable choices, enabled blocks and warnings without a model call. Save settings, then run **Playtest the opening** in Notebook.
+3. Pick a **Playtest connection** if the story model differs from Paige’s. **View active settings** shows the connection, preset, profile source, variable choices, enabled blocks and warnings without a model call. Save settings, then run an opening, character or sequence test in Notebook.
 
 Each playtest and retry reads fresh saved settings. Paige uses Lumi’s same-origin profile API to check for matching overrides. If profile lookup fails or the profile belongs to a different preset, the result flags that Paige used the preset’s own values. If the selected preset itself is unreadable, the test stops. Paige never changes your preset, profile or chat.
 
@@ -115,6 +131,8 @@ Open **Decisions for this card** to review or edit choices Paige records during 
 Open **Story text preview** in a character or place dossier to see what Paige prepares for the story. A paired character’s Short can include a brief want and public behavior cues. Paige adds a first-name trigger when the name appears on its own in playable text and passes checks for titles and collisions. Check the trigger list for ambiguous names. Explicit aliases still work.
 
 The Board and Notebook estimate a quiet scene, a scene with the two largest increases when there are more than two paired people, and the full cast. Each active Long replaces its Short. These are rough text estimates before extra lore, chat history and preset costs. Use **What the model sees** on an existing chat to inspect a Lumiverse dry run.
+
+**Check lore** is available after **Bring a card** → **Let Paige read the roleplay**. Select the matching chat and press **Check lore**. Lumi builds a dry run without a model call. Paige checks saved character pairs against the lore breakdown and assembled prompt. She reports Short, Long, both, neither found or unverified. Unsaved edits, custom macros, ambiguous labels and role placement can limit matching. Budget drop counts are global. A missing match alone cannot establish why an entry disappeared. This check returns the summary only. **What the model sees** includes the summary with its full report.
 
 ## Fixing a card you've played
 

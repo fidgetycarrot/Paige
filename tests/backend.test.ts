@@ -20,6 +20,7 @@ function fakeHost(replies: string[], lumicast = true, denied: string[] = []) {
     { name: 'Style', content: 'Write in third person. Never reveal {{char}}’s thoughts.', enabled: true, marker: null },
     { name: 'Off', content: 'Write in first person.', enabled: false, marker: null },
   ] });
+  const simulated: { content: string; finish_reason?: string; usage?: unknown }[] = [];
   const raws: { messages: { content: string }[] }[] = [];
   const api = {
     permissions: { has: (p: string) => !denied.includes(p) },
@@ -38,7 +39,7 @@ function fakeHost(replies: string[], lumicast = true, denied: string[] = []) {
     },
     connections: { list: async () => [{ id: 'c1', name: 'Cheap', provider: 'openrouter', model: 'deepseek', is_default: true, preset_id: 'p1' }], get: async (id: string) => id === 'c1' ? { id: 'c1', name: 'Cheap', provider: 'openrouter', model: 'deepseek' } : id === 'story' ? { id, name: 'Story', provider: 'openrouter', model: 'writer' } : null },
     generate: {
-      raw: async (request: { messages: { content: string }[] }) => { raws.push(request); if (request.messages[0].content.includes('Roleplay the cast')) return { content: 'SIM_ONLY' }; return { content: '{"pov": "3rd-limited", "quote": "Never reveal {{char}}’s thoughts"}' }; },
+      raw: async (request: { messages: { content: string }[] }) => { raws.push(request); if (request.messages[0].content.includes('Roleplay the cast')) return simulated.shift() ?? { content: '1. SIM_ONLY\n2. B\n3. C\n4. D\n5. E' }; return { content: '{"pov": "3rd-limited", "quote": "Never reveal {{char}}’s thoughts"}' }; },
       dryRun: async (input: { chatId: string }) => ({
         model: 'gemini', provider: 'openrouter', parameters: {},
         messages: [{ role: 'system', content: 'Preset says: coin new terms.' }, { role: 'system', content: 'GRIMOIRE NOTE: steer toward the vault.' }, { role: 'user', content: 'hi' }],
@@ -102,7 +103,7 @@ function fakeHost(replies: string[], lumicast = true, denied: string[] = []) {
     }
     throw new Error('no reply');
   };
-  return { call, store, sent, characters, entries, personas, pool, requests, chats, books, presets, raws, avatars };
+  return { call, store, sent, characters, entries, personas, pool, requests, chats, books, presets, raws, simulated, avatars };
 }
 
 describe('Paige backend', () => {
@@ -636,4 +637,87 @@ test('four-opening shortcut is append-only and individual trials can test unkept
     expect(allText(raw.messages)).not.toMatch(/FIRST_SCENE|HIDDEN_TRUTH/);
   }
   expect(host.raws).toHaveLength(2);
+});
+
+test('sequence runs real turns per branch, with judge-only expectations, saved script and isolated retries', async () => {
+  const host = await characterHost([cueReply, 'Retried']);
+  const sequence = { mode: 'compare' as const, setup: 'SCENE_START', turns: ['TURN_ONE', 'TURN_TWO'] };
+  const input = { ...characterCheck, review: 'sequence', sequence, expectation: 'ONLY_JUDGE' };
+  await expect(host.call('send', { ...input, sequence: { ...sequence, turns: [] } })).rejects.toThrow('two to four');
+  expect(host.raws).toHaveLength(0);
+  const { session } = await host.call<Reviewed>('send', input);
+  expect(session.blocks).toEqual(host.draft.blocks);
+  expect(host.raws).toHaveLength(4);
+  for (const [i, r] of host.raws.entries()) {
+    const msg = allText(r.messages);
+    expect(msg).toContain('Never reveal Nora');
+    expect(msg).toContain('SCENE_START');
+    expect(msg).toContain('TURN_ONE');
+    expect(msg).not.toMatch(/ONLY_JUDGE|OTHER_PERSON|AUTHOR_ONLY|FIRST_SCENE|SECOND_SCENE/);
+    expect(msg.includes('FULL_ONLY')).toBe(i > 1);
+    expect(msg.includes('SIM_ONLY')).toBe(i % 2 === 1);
+    expect(msg.includes('TURN_TWO')).toBe(i % 2 === 1);
+  }
+  expect(host.requests).toHaveLength(1);
+  expect(JSON.stringify(host.requests[0])).toContain('ONLY_JUDGE');
+  expect(session.turns.at(-1)?.testReport).toContain('Story × 4');
+  expect(session.turns.at(-1)?.testReport).toContain('Paige × 1 · 41000 in (38000 cached)');
+  expect(JSON.stringify(host.store.get('session.json'))).not.toContain('SIM_ONLY');
+  await expect(host.call('addCues', { sessionId: session.id, at: session.turns.at(-1)?.at, cues: suggestedCues(cueReply) })).rejects.toThrow();
+  const restored = await host.call<ReviewSession>('importSession', { backup: session });
+  expect(restored.turns.at(-2)?.sequence).toEqual(sequence);
+  expect(restored.turns.at(-1)?.testReport).toEqual(session.turns.at(-1)?.testReport);
+  await host.call('retry', { playContext: { source: 'none' } });
+  expect(host.raws).toHaveLength(8);
+  expect(JSON.stringify(host.raws[4])).not.toContain('SIM_ONLY');
+});
+
+test('quick sequence keeps temporary changes out of the card and baseline', async () => {
+  const host = await characterHost(['Review']);
+  await host.call('saveSettings', { connectionId: 'c1', playMode: 'quick' });
+  const sequence = { mode: 'revision', setup: '', turns: ['One', 'Two'], revision: 'LOCAL_REVISION' };
+  const { session } = await host.call<Reviewed>('send', { ...characterCheck, review: 'sequence', sequence });
+  expect(host.raws.map(r => allText(r.messages).includes('LOCAL_REVISION'))).toEqual([false, false, true, true]);
+  expect(host.raws.every(r => allText(r.messages).includes('FULL_ONLY'))).toBeTrue();
+  expect(session.blocks).toEqual(host.draft.blocks);
+  expect(session.turns.at(-1)?.playLabel).not.toContain('hypothetical');
+});
+
+test('Check lore only uses the opted-in matching chat, without storing the prompt or calling models', async () => {
+  const host = fakeHost([]);
+  host.characters.set('v', { id: 'v', name: 'Vesper', description: 'A courier.', scenario: 'Fog.', first_mes: 'Morning.', alternate_greetings: [], world_book_ids: [] });
+  host.chats.push({ id: 'ch1', character_id: 'v', name: 'Night', updated_at: 1 });
+  await host.call('bringCard', { characterId: 'v' });
+  await expect(host.call('checkLore')).rejects.toThrow('switch on');
+  await host.call('setRoleplay', { on: true, chatId: 'ch1' });
+  const before = structuredClone(host.store);
+  expect(await host.call<string>('checkLore')).toContain('No saved Paige character pairs');
+  expect(host.requests).toHaveLength(0);
+  expect(host.raws).toHaveLength(0);
+  expect(host.store).toEqual(before);
+  host.chats[0].character_id = 'other';
+  await expect(host.call('checkLore')).rejects.toThrow('isn’t one');
+});
+
+test('partial probes block Add cues even if the judge suggests them and separate reported costs', async () => {
+  const host = await characterHost([cueReply]);
+  host.simulated.push({ content: '1. I cannot provide an alibi.\n2. Not today.', usage: { prompt_tokens: 210, completion_tokens: 80 } });
+  const { session } = await host.call<Reviewed>('send', characterCheck);
+  const review = session.turns.at(-1)!;
+  expect(review.testReport).toContain('Short 2/5 · 3 missing number');
+  expect(review.testReport).toContain('Story × 2 (1 reported) · 210 in · 80 out');
+  expect(review.incomplete).toBeTrue();
+  await expect(host.call('addCues', { sessionId: session.id, at: review.at, cues: suggestedCues(cueReply) })).rejects.toThrow('incomplete');
+});
+
+test('a filtered first turn skips the remaining turns and the paid judge', async () => {
+  const host = await characterHost([]);
+  host.simulated.push({ content: 'PRIVATE_STUB', finish_reason: 'content_filter' });
+  const sequence = { mode: 'full', turns: ['One', 'Two', 'Three'] };
+  const { session } = await host.call<Reviewed>('send', { ...characterCheck, review: 'sequence', sequence });
+  expect(host.requests).toHaveLength(0);
+  expect(host.raws).toHaveLength(1);
+  expect(session.turns.at(-1)?.testReport).toContain('1 filtered by provider, 2 skipped, 3 skipped');
+  expect(JSON.stringify(session)).not.toContain('PRIVATE_STUB');
+  expect(session.blocks).toEqual(host.draft.blocks);
 });

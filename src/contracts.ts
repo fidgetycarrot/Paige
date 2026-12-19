@@ -24,6 +24,10 @@ export const ABOUT_MAX = 4000;
 
 export interface Turn {
   playLabel?: string;
+  sequence?: import('./evaluation').Sequence;
+  expectation?: string;
+  testReport?: string;
+  incomplete?: boolean;
   targetId?: string;
   targetUpdatedAt?: number;
   review?: import('./review').Review;

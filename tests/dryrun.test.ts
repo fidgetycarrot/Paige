@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { dryRunText } from '../src/dryrun';
+import { dryRunText, loreCoverage } from '../src/dryrun';
 
 describe('what the model sees', () => {
   const run = {
@@ -31,4 +31,30 @@ describe('what the model sees', () => {
     expect(text.length).toBeLessThan(2200);
     expect(text).toContain('hit its size limit');
   });
+});
+
+test('lore coverage verifies saved pairs against both assembly and prompt, separate from unsaved changes and chat', () => {
+  const origin = 'Name: Val\nWith {{user}}: Watching the door.';
+  const short = '[Short]\nVal. Watches the door.';
+  const long = '[Side character]\n' + origin;
+  const block = { id: 'a', name: 'Val', type: 'Side character' as const, updatedAt: 1, body: 'UNSAVED', origin, source: { entryId: 'l' } };
+  const source = { characterId: 'x', name: 'X', bookIds: [], entryIds: [], greetings: [], skipped: 0, broughtAt: 1,
+    shorts: [{ group: 'Val', id: 's', content: short }] };
+  const report = (pieces: string[], content: string, role = 'system') => loreCoverage({
+    breakdown: pieces.map(s => ({ type: 'world_info', name: 'World Info Before: Val (' + (s === short ? 'Short' : 'Long') + ')', content: s })),
+    messages: [{ role, content }], worldInfoStats: { activatedAfterBudget: pieces.length, evictedByBudget: 1 },
+  }, { blocks: [block], source });
+  expect(report([short], short)).toContain('Val — Short');
+  expect(report([long], long.replace('{{user}}', 'Lee'))).toContain('Val — Long (full)');
+  const resolved = long.replace('{{user}}', 'Jules');
+  expect(report([resolved], resolved)).toContain('Val — Long (full)');
+  expect(report([short, long], short + '\n' + long)).toContain('Both Short and Long');
+  expect(report([long], short)).toContain('Unverified');
+  expect(report([short], short, 'user')).toContain('Unverified');
+  expect(report([short, short], short)).toContain('Unverified');
+  const missing = report([], 'Val said something about a door.', 'assistant');
+  expect(missing).toContain('Neither found');
+  expect(missing).toContain('Individual causes are unknown');
+  expect(missing).not.toMatch(/UNSAVED|door|Watching/);
+  expect(loreCoverage({ messages: [], breakdown: [] }, { blocks: [block], source })).toContain('Unverified');
 });

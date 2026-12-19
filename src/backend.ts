@@ -1,13 +1,14 @@
-import { CHARACTER_SYSTEM, PROBES, OPENINGS, OPENING_RULES, characterInput, type CharacterTest } from './creative';
+import { evaluatePerson, sequenceOf, usageLine } from './evaluation';
+import { CHARACTER_SYSTEM, SEQUENCE_SYSTEM, PROBES, OPENINGS, OPENING_RULES, type CharacterTest } from './creative';
 import { presetTrial, type PlayPreview } from './playtest';
 import { isReview, opening, PLAY_SYSTEM, reviewRules, reviewText } from './review';
 import type { SpindleAPI, GenerationRequestDTO } from 'lumiverse-spindle-types';
-import { shortText, longContent, paired, suggestedCues, sections, isDecisions, BLOCK_TYPES, lookHash, PAIR_NOTE, type EntryPlan, looksFrom, lookStatus, parseBlocks, planCard, rememberLines, unfinishedPiece, upsertBlocks, type Block, type BlockType, type Mode } from './blocks';
+import { longContent, paired, suggestedCues, sections, isDecisions, BLOCK_TYPES, lookHash, PAIR_NOTE, type EntryPlan, looksFrom, lookStatus, parseBlocks, planCard, rememberLines, unfinishedPiece, upsertBlocks, type Block, type BlockType, type Mode } from './blocks';
 import { buildMessages, fixGreeting, greeting, roleplayText } from './prompt';
 import { cardToBlocks, planFix, type CardIn, type CardSource, type EntryIn } from './fix';
 import { generationError, ModelRequestError } from './errors';
 import { promptCleaner } from './prompt';
-import { dryRunText, type DryRunIn } from './dryrun';
+import { dryRunText, loreCoverage, type DryRunIn } from './dryrun';
 import { REACH_BUDGET, REACHES, type Reach } from './contracts';
 import { ABOUT_MAX, PICTURE_MAX_BYTES, PICTURE_MIMES, record, type PictureMime, text, THINKING, type CardListItem, type CardResult, type CastStatus, type ChatListItem, type Session, type Settings, type Snapshot, type Thinking, type Turn } from './contracts';
 import { uuid } from './safe-id';
@@ -107,7 +108,16 @@ function readSession(value: unknown): Session | null {
   };
   const turns: Turn[] = v.turns.filter(t => record(t).role === 'user' || record(t).role === 'assistant').map(t => {
     const r = record(t);
-    return { role: r.role as Turn['role'], ...(typeof r.targetId === 'string' ? { targetId: r.targetId.slice(0, 128) } : {}), ...(typeof r.targetUpdatedAt === 'number' ? { targetUpdatedAt: r.targetUpdatedAt } : {}), ...(typeof r.playLabel === 'string' ? { playLabel: r.playLabel.slice(0, 650) } : {}), ...(isReview(r.review) ? { review: r.review } : {}), content: String(r.content ?? ''), at: Number(r.at) || 0, ...(Array.isArray(r.saved) ? { saved: r.saved.map(String).slice(0, 40) } : {}), ...cutOf(r.cut), ...rememberOf(r.remember), ...pictureOf(r.picture), ...dryRunOf(r.dryRun) };
+    let sequence: Turn['sequence'];
+    if (r.role === 'user' && r.review === 'sequence') {
+      try { sequence = sequenceOf(r.sequence); } catch { /* Keep the conversation readable, retry will require a valid script. */ }
+    }
+    return { role: r.role as Turn['role'],
+      ...(sequence ? { sequence } : {}),
+      ...(typeof r.expectation === 'string' ? { expectation: r.expectation.slice(0, 1000) } : {}),
+      ...(typeof r.testReport === 'string' ? { testReport: r.testReport.slice(0, 900) } : {}),
+      ...(r.incomplete === true ? { incomplete: true } : {}),
+      ...(typeof r.targetId === 'string' ? { targetId: r.targetId.slice(0, 128) } : {}), ...(typeof r.targetUpdatedAt === 'number' ? { targetUpdatedAt: r.targetUpdatedAt } : {}), ...(typeof r.playLabel === 'string' ? { playLabel: r.playLabel.slice(0, 650) } : {}), ...(isReview(r.review) ? { review: r.review } : {}), content: String(r.content ?? ''), at: Number(r.at) || 0, ...(Array.isArray(r.saved) ? { saved: r.saved.map(String).slice(0, 40) } : {}), ...cutOf(r.cut), ...rememberOf(r.remember), ...pictureOf(r.picture), ...dryRunOf(r.dryRun) };
   });
   const blocks: Block[] = v.blocks.map(b => record(b)).filter(b => typeof b.id === 'string' && (BLOCK_TYPES as readonly string[]).includes(String(b.type))).map(b => ({
     id: String(b.id), type: b.type as BlockType, name: String(b.name ?? ''), body: String(b.body ?? ''), updatedAt: Number(b.updatedAt) || 0,
@@ -200,6 +210,10 @@ export function setupBackend(api: SpindleAPI) {
         if (!story) throw new Error('That story connection is gone. Pick another one under Settings.');
         if (quick) {
           const preview: PlayPreview = { label: 'Quick · ' + story.name, blocks: [], variables: [], warnings: [] };
+          if (test?.turnSlot) return { story, preview, messages: [
+            { role: 'system' as const, content: SEQUENCE_SYSTEM + '\n\n' + test.slot },
+            { role: 'user' as const, content: test.turnSlot },
+          ], parameters: { max_tokens: 1800 } };
           return { story, preview, messages: [{ role: 'system' as const, content: test ? CHARACTER_SYSTEM : PLAY_SYSTEM }, { role: 'user' as const, content: test ? test.slot + '\n\n' + PROBES : opening(blocks) }], parameters: { max_tokens: 1800 } };
         }
         if (!api.permissions.has('presets')) throw new Error('Grant Paige the presets permission in Extensions or choose Quick.');
@@ -336,6 +350,7 @@ export function setupBackend(api: SpindleAPI) {
         const current = session();
         const turn = current.turns.find(t => t.at === input.at && t.role === 'assistant' && t.review === 'character');
         const block = current.blocks.find(b => b.id === turn?.targetId && (b.type === 'Main character' || b.type === 'Side character'));
+        if (turn?.incomplete || turn?.cut) throw new Error('That test was incomplete. Test again before adding cues.');
         if (!turn || !block || input.sessionId !== current.id || block.updatedAt !== turn.targetUpdatedAt || sections(block.body).has('in play')) throw new Error('That character changed. Test them again or edit their cues directly.');
         const cues = suggestedCues(turn.content);
         if (!cues || cues !== input.cues) throw new Error('The suggested cues changed. Run the test again.');
@@ -397,6 +412,21 @@ export function setupBackend(api: SpindleAPI) {
         await persist(); broadcast();
         return { session: fresh, skipped: source.skipped };
       }
+      async function chatPrompt(current: Session) {
+        const rp = current.roleplay;
+        if (!current.source || !rp?.on || !rp.chatId) throw new Error('Bring a card back and switch on “Let Paige read the roleplay” first.');
+        if (!api.permissions.has('chats')) throw new Error('Grant Paige the chats permission in Extensions.');
+        const chat = await api.chats.get(rp.chatId, userId);
+        if (!chat || chat.character_id !== current.source.characterId) throw new Error('That chat isn’t one of this card’s chats.');
+        const run = await api.generate.dryRun({ chatId: rp.chatId }, userId).catch(() => {
+          throw new Error('Paige couldn’t build the prompt. Check this chat and its active preset in Lumi.');
+        }) as unknown as DryRunIn;
+        return { run, rp, coverage: loreCoverage(run, current) };
+      }
+      if (r.action === 'checkLore') {
+        if (!api.permissions.has('generation')) throw new Error('Grant Paige the generation permission in Extensions.');
+        return (await chatPrompt(session())).coverage;
+      }
       if (r.action === 'listChats') {
         const current = session();
         if (!current.source) throw new Error('Bring a card to Paige first.');
@@ -433,9 +463,13 @@ export function setupBackend(api: SpindleAPI) {
         const lastUser = [...current.turns].reverse().find(t => t.role === 'user');
         const review = r.action === 'send' ? input.review : lastUser?.review;
         const targetId = r.action === 'send' ? input.targetId : lastUser?.targetId;
-        const target = review === 'character' || review === 'play' ? current.blocks.find(b => b.id === targetId) : undefined;
+        const personTest = review === 'character' || review === 'sequence';
+        const args = r.action === 'send' ? input : lastUser;
+        const sequence = review === 'sequence' ? sequenceOf(args?.sequence) : undefined;
+        const expectation = personTest ? text(args?.expectation ?? '', 'expected behavior', 1000) : '';
+        const target = personTest || review === 'play' ? current.blocks.find(b => b.id === targetId) : undefined;
         const four = !review && (r.action === 'send' ? input.text : lastUser?.content) === OPENINGS;
-        if (review === 'character' && (!target || !['Main character', 'Side character'].includes(target.type))) throw new Error('Pick a character in the notebook to test.');
+        if (personTest && (!target || !['Main character', 'Side character'].includes(target.type))) throw new Error('Pick a character in the notebook to test.');
         if (review === 'play' && targetId && target?.type !== 'First message') throw new Error('That opening is gone. Pick another one.');
         const selected = target ? { targetId: target.id, targetUpdatedAt: target.updatedAt } : {};
         if (review !== undefined && !isReview(review)) throw new Error('Unknown Paige review.');
@@ -457,16 +491,15 @@ export function setupBackend(api: SpindleAPI) {
           let dryRun: Turn['dryRun'];
           if (input.dryRun === true) {
             // The full prompt the main model gets for the roleplay chat, built without calling the model.
-            const rp = current.roleplay;
-            if (!current.source || !rp?.chatId) throw new Error('Bring a card back and switch on “Let Paige read the roleplay” first, so Paige knows which chat to look at.');
-            const run = await api.generate.dryRun({ chatId: rp.chatId }, userId).catch((e: unknown) => { throw new Error(`Lumiverse couldn’t build the prompt for that chat: ${e instanceof Error ? e.message.slice(0, 200) : 'unknown error'}`); });
-            const report = dryRunText(run as unknown as DryRunIn, rp.chatName);
+            const { run, rp, coverage } = await chatPrompt(current);
+            const report = dryRunText(run, rp.chatName);
+            report.text = coverage + '\n\n' + report.text;
             dryRun = { id: uuid(), tokens: report.tokens, chatName: rp.chatName };
             await api.userStorage.setJson(`dryruns/${dryRun.id}.json`, { text: report.text, at: Date.now() }, { userId });
           }
           if (!message && !picture && !dryRun) throw new Error('Type something first.');
           if (current.turns.length >= MAX_TURNS) throw new Error('This session is very long. Make the card, then use Start over for the next one.');
-          current.turns.push({ role: 'user', ...selected, content: message, at: Date.now(), ...(review ? { review } : {}), ...(picture ? { picture } : {}), ...(dryRun ? { dryRun } : {}) });
+          current.turns.push({ role: 'user', ...selected, ...(sequence ? { sequence } : {}), ...(expectation ? { expectation } : {}), content: message, at: Date.now(), ...(review ? { review } : {}), ...(picture ? { picture } : {}), ...(dryRun ? { dryRun } : {}) });
           current.undo = current.blocks.map(b => ({ ...b }));
         } else {
           // A retry takes back Paige's last reply and whatever it put on the Sheet.
@@ -483,10 +516,11 @@ export function setupBackend(api: SpindleAPI) {
         let written = '';
         try {
           let samples = '', playLabel = '', withPreset = false, simulationUsage: Turn['usage'];
+          let coverage = '', incomplete = false, calls = 0, reported = 0;
           let reviewBlocks = current.blocks;
-          if (review === 'play' || review === 'character') {
-            const person = review === 'character' ? target : undefined;
-            const test = person ? { name: person.name, slot: uuid() } : undefined;
+          if (review === 'play' || personTest) {
+            const person = personTest ? target : undefined;
+            const test = person ? { name: person.name, slot: uuid(), ...(sequence ? { turnSlot: uuid() } : {}) } : undefined;
             const blocks = review === 'play' && target
               ? current.blocks.map(b => b.type === 'First message' ? { ...b, keep: b.id === target.id } : b)
               : current.blocks;
@@ -495,7 +529,6 @@ export function setupBackend(api: SpindleAPI) {
             if (review === 'play' && target) reviewBlocks = blocks;
             if (person) {
               reviewBlocks = [person, ...blocks.filter(b => b.id !== person.id)];
-              samples = '[Short profile supplied]\n' + shortText(person) + '\n[Simulated answers]';
             }
             const scene = person ? longContent(person) : opening(blocks);
             if (!scene.trim()) throw new Error('The playtest needs a character, a scenario or a kept greeting.');
@@ -505,29 +538,48 @@ export function setupBackend(api: SpindleAPI) {
               if (controller.signal.aborted) throw Object.assign(new Error('Stopped.'), { name: 'AbortError' });
             };
             withPreset = preview.blocks.length > 0;
-            const hypothetical = person && !paired(person, blocks.some(b => b.type === 'Narrator'));
+            const hypothetical = person && (!sequence || sequence.mode === 'compare') && !paired(person, blocks.some(b => b.type === 'Narrator'));
             playLabel = [target?.name, hypothetical && 'hypothetical Short', preview.label, ...preview.warnings].filter(Boolean).join(' · ');
             if (test && !messages.some(m => m.content.includes(test.slot))) throw new Error('The preset omitted the character. Choose another preset or Quick.');
-            const variants = person ? [['Short', shortText(person)], ['Full', scene]] : [['', scene]];
-            for (const [label, profile] of variants) {
+            const simulate = async (prompt: typeof messages) => {
+              calls++;
               checkStop();
               const trial: GenerationRequestDTO & { provider: string; model: string } = {
                 type: 'raw', connection_id: story.id, provider: story.provider, model: story.model, userId,
-                messages: test && person ? messages.map(m => ({ ...m, content: m.content.replaceAll(test.slot, () => characterInput(person, profile)) })) : messages,
-                parameters, signal: controller.signal,
+                messages: prompt,
+                parameters: sequence ? { ...parameters, max_tokens: Math.min(600, parameters.max_tokens) } : parameters,
+                signal: controller.signal,
               };
               const simulation = record(await api.generate.raw(trial).catch((e: unknown) => {
                 checkStop(); throw generationError(e, story.provider, story.model, false);
               }));
               checkStop();
-              const sample = String(simulation.content ?? '').trim().slice(0, 10000);
-              if (!sample) throw new Error('The simulation returned no text. Retry or choose another connection.');
-              samples += label ? '\n[' + label + ']\n' + sample : sample;
               const usage = readUsage(simulation.usage);
-              if (usage) simulationUsage = { in: (simulationUsage?.in ?? 0) + usage.in, out: (simulationUsage?.out ?? 0) + usage.out, cached: (simulationUsage?.cached ?? 0) + (usage.cached ?? 0) };
+              if (usage) {
+                reported++;
+                simulationUsage = { in: (simulationUsage?.in ?? 0) + usage.in, out: (simulationUsage?.out ?? 0) + usage.out, cached: (simulationUsage?.cached ?? 0) + (usage.cached ?? 0) };
+              }
+              return { content: simulation.content, finish_reason: simulation.finish_reason };
+            };
+            if (test && person) {
+              const evaluation = await evaluatePerson(person, scene, test, messages, sequence, simulate);
+              ({ samples, coverage, incomplete } = evaluation);
+              if (!evaluation.received) {
+                const testReport = coverage + '\n' + usageLine('Story', calls, reported, simulationUsage) + '\nPaige review skipped';
+                current.turns.push({ role: 'assistant', ...selected, playLabel, testReport, incomplete, review, at: Date.now(),
+                  content: 'No usable replies to judge. Check the story model and preset before retrying. Your notebook is unchanged.' });
+                await persist();
+                return { session: current, stopped: false, cutOff: false };
+              }
+              if (expectation) samples = 'Author expectation (judge only): ' + expectation + '\n' + samples;
+            } else {
+              samples = String((await simulate(messages)).content ?? '').trim().slice(0, 10000);
+              if (!samples) throw new Error('The simulation returned no text. Retry or choose another connection.');
             }
+            checkStop();
           }
           const turns = await withPicture(current.turns);
+          if (controller.signal.aborted) throw Object.assign(new Error('Stopped.'), { name: 'AbortError' });
           // Samples go only to this review as user-level evidence, never into session history.
           if (samples) turns[turns.length - 1].content += `\n<samples>\n${samples}\n</samples>`;
           const request: GenerationRequestDTO & { provider: string; model: string } = {
@@ -565,6 +617,7 @@ export function setupBackend(api: SpindleAPI) {
             else { if (controller.signal.aborted) throw Object.assign(new Error('Stopped.'), { name: 'AbortError' }); throw generationError(error, connection.provider, connection.model, !!lastPicture(current.turns)); }
           }
           if (!written.trim()) throw new ModelRequestError(reasoning ? 'The model only thought and never answered. Set Thinking to Off or Light under Settings, or try again.' : `The model sent back an empty reply (finish reason: ${finish || 'none given'}). Try again, or pick another connection.`);
+          const testReport = calls ? [coverage, usageLine('Story', calls, reported, simulationUsage), usageLine('Paige', 1, usage ? 1 : 0, usage)].filter(Boolean).join('\n') : '';
           if (simulationUsage) usage = { in: simulationUsage.in + (usage?.in ?? 0), out: simulationUsage.out + (usage?.out ?? 0), cached: (simulationUsage.cached ?? 0) + (usage?.cached ?? 0) };
           let parsed = review ? [] : parseBlocks(written);
           // The four-opening shortcut can only append greetings. Even an
@@ -579,7 +632,7 @@ export function setupBackend(api: SpindleAPI) {
           const known = state.settings!.aboutMe.split('\n').map(l => l.replace(/^[-*•]\s*/, ''));
           const remember = (four || (review && review !== 'learn') ? [] : rememberLines(written)).filter(l => !known.some(k => sameLine(k, l))).slice(0, 1).map(text => ({ text, state: 'open' as const }));
           if (review) written = reviewText(written) || (review === 'brainstorm' ? 'No usable pitches came back. Try Retry.' : remember.length ? 'A possible preference for you to review.' : 'No review text came back. Your notebook is unchanged.');
-          current.turns.push({ role: 'assistant', ...selected, ...(playLabel ? { playLabel } : {}), ...(review ? { review } : {}), content: written.trim(), at: Date.now(), ...(saved.length ? { saved } : {}), ...(cut ? { cut } : {}), ...(remember.length ? { remember } : {}), ...(usage ? { usage } : {}) });
+          current.turns.push({ role: 'assistant', ...selected, ...(testReport ? { testReport } : {}), ...(incomplete ? { incomplete } : {}), ...(playLabel ? { playLabel } : {}), ...(review ? { review } : {}), content: written.trim(), at: Date.now(), ...(saved.length ? { saved } : {}), ...(cut ? { cut } : {}), ...(remember.length ? { remember } : {}), ...(usage ? { usage } : {}) });
           await persist();
           return { session: current, stopped: why === 'stopped', cutOff: why === 'length' || why === 'unfinished' };
         } finally {

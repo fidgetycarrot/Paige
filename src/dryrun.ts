@@ -1,3 +1,5 @@
+import { groupOf, longContent, paired } from './blocks';
+import type { Session } from './contracts';
 /** Turning a Lumiverse dry run (the full prompt the main model gets for a chat) into a report Paige can read. No host calls here. */
 
 export interface DryRunPiece { type: string; name: string; role?: string; content?: string; messageCount?: number; preCountedTokens?: number; extensionName?: string; excludeFromTotal?: boolean }
@@ -61,4 +63,60 @@ export function dryRunText(run: DryRunIn, chatName: string, budget = 60_000): { 
   }
   if (full) parts.push('\n[The report hit its size limit; some pieces aren’t shown. Ask for another look at a specific piece if you need it.]');
   return { text: parts.join('\n'), tokens };
+}
+
+/** Inspect paired characters from the saved card, never free-text mentions
+ * in conversation, scratch notes, or the unsaved notebook revision. */
+export function loreCoverage(run: DryRunIn, session: Pick<Session, 'blocks' | 'source'>): string {
+  const normalized = (s: string) => s.trim().replace(/\s+/g, ' ');
+  const lore = run.breakdown.filter(p => p.type === 'world_info')
+    .map(p => ({ name: p.name, body: normalized(p.content ?? '') }));
+  // Lumi can expand names between the saved entry, breakdown and final prompt.
+  // Compare all literal stretches in order, allowing only bounded name gaps.
+  const contains = (value: string, pattern: string, whole = false) => {
+    const parts = pattern.split(/\{\{\s*(?:user|char)\s*\}\}/i);
+    if (parts.length === 1) return whole ? value === pattern : value.includes(pattern);
+    if (parts.join('').length < 12) return false;
+    let pos = 0;
+    for (const [i, part] of parts.entries()) {
+      const at = value.indexOf(part, pos);
+      if (at < 0 || (i === 0 && whole && at !== 0) || (i > 0 && at - pos > 120)) return false;
+      pos = at + part.length;
+    }
+    return !whole || pos === value.length || (!parts.at(-1) && value.length - pos <= 120);
+  };
+  const prompts = run.messages.filter(m => m.role !== 'user' && m.role !== 'assistant').map(m => normalized(textOf(m.content)));
+  const lines: string[] = [];
+  const narrator = session.blocks.some(b => b.type === 'Narrator');
+  for (const b of session.blocks) {
+    if (!b.source?.entryId || !b.origin || !paired(b, narrator) || b.type === 'Location') continue;
+    const group = groupOf(b).toLowerCase();
+    const shorts = session.source?.shorts?.filter(s => s.group.toLowerCase() === group);
+    if (!shorts?.length) continue;
+    const match = (kind: string, content: string) => {
+      const expected = normalized(content);
+      const label = b.name + ' (' + kind + ')';
+      const pieces = lore.filter(p => p.name === label || p.name.endsWith(': ' + label) ||
+        (!!expected && p.body === expected));
+      if (pieces.length !== 1) return pieces.length ? 'uncertain' : 'absent';
+      const { body } = pieces[0];
+      // A breakdown item alone may have been trimmed before delivery.
+      return body && contains(body, expected, true) && prompts.some(m => contains(m, body)) ? 'found' : 'uncertain';
+    };
+    const short = match('Short', shorts[0].content);
+    const long = match('Long', longContent({ ...b, body: b.origin }));
+    const status = shorts.length !== 1 || [short, long].includes('uncertain') ? 'Unverified · ambiguous or changed text'
+      : short === 'found' && long === 'found' ? 'Both Short and Long · check group override'
+      : short === 'found' ? 'Short' : long === 'found' ? 'Long (full)'
+      : !run.messages.length || (!lore.length && run.worldInfoStats?.activatedAfterBudget !== 0) || lore.some(p => !p.body)
+        ? 'Unverified · incomplete breakdown' : 'Neither found · check triggers, group, entry cap and lore budget';
+    lines.push(b.name + ' — ' + status);
+  }
+  const evicted = run.worldInfoStats?.evictedByBudget;
+  return lines.length ? [
+    'Saved character pairs · current dry run',
+    ...lines,
+    evicted ? 'Lumi reports ' + evicted + ' budget drops across all entries. Individual causes are unknown.' : '',
+    'Matches require lore breakdown and prompt text. Macros, role placement or edits can prevent a match.',
+  ].filter(Boolean).join('\n') : 'No saved Paige character pairs to check. An always-on lead uses the card description.';
 }

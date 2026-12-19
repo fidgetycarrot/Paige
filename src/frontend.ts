@@ -1,3 +1,4 @@
+import { storyCalls, type Sequence } from './evaluation';
 import { PLAY_STYLES, ideaRequest, OPENINGS } from './creative';
 import { playContext } from './play-profile';
 import type { PlayPreview } from './playtest';
@@ -7,7 +8,7 @@ import { publicCues, suggestedCues, isDecisions, keepsCast, shortText, storyText
 import { extractSignature, extractSwatches, parseDrive, parseThreads } from './board';
 import { createBoardView, renderWeightMeter, trimWords } from './board-view';
 import { ABOUT_MAX, REACH_NAMES, REACHES } from './contracts';
-import type { PictureMime } from './contracts';
+import type { PictureMime, Turn } from './contracts';
 import type { CardListItem, CardResult, CastStatus, ChatListItem, LumiCastStatus, Session, Settings, Snapshot } from './contracts';
 import { FALLBACK_POV, POV_NAMES, POVS, type PovSetting } from './perspective';
 import { changed, entryFor } from './fix';
@@ -718,6 +719,9 @@ const STYLES = `
 .pg-scenes>div+div{border-left:1px solid var(--pg-edge)}
 .pg-scenes strong{font:600 14px var(--pg-mono);color:var(--pg-ink)}
 .pg-scenes span{color:var(--pg-pencil);font-size:12px}
+.pg-card .pg-inner .pg-tests textarea{min-height:0;margin:0;font:13px/1.45 var(--pg-sans, sans-serif);resize:vertical}
+.pg-tests .pg-field{margin:10px 0;min-width:0;align-items:stretch}
+.pg-tests .pg-field select{min-width:0;font-size:13px}
 .pg-preview{border-top:1px solid var(--pg-edge);padding-top:9px;margin-top:8px}
 .pg-preview pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--pg-desk);padding:10px;border-radius:7px;font:12px/1.5 var(--pg-mono);max-height:300px;overflow-y:auto}
 .pg-preview p{overflow-wrap:anywhere}
@@ -733,6 +737,7 @@ const STYLES = `
 .pg-fix-read{display:flex;gap:7px;align-items:center;font-size:12.5px;cursor:pointer}
 .pg-fix-read input{accent-color:var(--pg-violet)}
 .pg-app .pg-fixbar select{width:auto;max-width:220px;padding:4px 8px;font-size:12.5px}
+.pg-app .pg-report{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55;margin:6px 0;max-height:160px;overflow:auto}
 .pg-fix-note{margin-top:4px}
 
 .pg-cards-title{font:650 22px/1.2 var(--pg-serif);color:#f5f6fb;margin:0 0 6px}
@@ -1120,8 +1125,32 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
   seeButton.title = 'Send Paige the full prompt your main model gets for this chat: the preset, the card, the lorebook and extensions. Sent once, with your next message.';
   seeButton.addEventListener('click', () => void sendDryRun());
   askForDryRun = what => void sendDryRun(`Here’s another look at what my main model sees. You wanted to check: ${what}`);
-  const fixLine = el('div', undefined, 'pg-fix-line'); fixLine.append(fixTitle, readRow, chatPick, reachPick, seeButton);
-  fixBar.append(fixLine, readNote);
+  const loreButton = el('button', 'Check lore', 'pg-btn pg-btn-sm');
+  loreButton.title = 'Check which saved character profiles reached this chat. No model call.';
+  const loreReport = el('div', '', 'pg-note pg-report');
+  loreReport.hidden = true;
+  loreReport.setAttribute('role', 'status');
+  loreButton.onclick = async () => {
+    if (loreReport.textContent && !loreReport.hidden) { clearLore(); return; }
+    const chat = session?.roleplay?.chatId;
+    const id = session?.id;
+    loreButton.disabled = true;
+    try {
+      const result = await rpc.request<string>('checkLore');
+      if (id !== session?.id || !session?.roleplay?.on || session.roleplay.chatId !== chat) return;
+      loreReport.textContent = result;
+      loreReport.hidden = false;
+      loreButton.textContent = 'Close lore check';
+    } catch (err) { notify(err instanceof Error ? err.message : 'Couldn’t check lore.', true); }
+    finally { loreButton.disabled = false; }
+  };
+  function clearLore() {
+    loreReport.hidden = true;
+    loreReport.textContent = '';
+    loreButton.textContent = 'Check lore';
+  }
+  const fixLine = el('div', undefined, 'pg-fix-line'); fixLine.append(fixTitle, readRow, chatPick, reachPick, loreButton, seeButton);
+  fixBar.append(fixLine, readNote, loreReport);
   views.chat.append(fixBar, log, compose);
   const brainstorm = el('button', 'Brainstorm', 'pg-spark'); brainstorm.type = 'button';
   chips.prepend(brainstorm);
@@ -1308,12 +1337,13 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     }
     cardPics.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String((b.dataset.id ?? '') === cardPicture)));
   }
-  function runCheck(kind: Review | undefined, message: string, targetId?: string) {
+  type TestInput = Pick<Turn, 'sequence' | 'expectation'>;
+  function runCheck(kind: Review | undefined, message: string, targetId?: string, test?: TestInput) {
     if (busy || remoteBusy || closed) return;
     if (!snapshot?.settings.connectionId) { show('settings'); settingsNotify('Pick a model connection for Paige first.', true); return; }
     showIdeas(false);
     show('chat');
-    void talk('send', message, false, kind, targetId);
+    void talk('send', message, false, kind, targetId, test);
   }
   const moreOpenings = el('button', 'Draft four openings', 'pg-btn pg-btn-sm');
   moreOpenings.title = 'Add four new first messages without replacing any saved ones';
@@ -1605,7 +1635,7 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     return sendText(typed || ask || 'Here’s what my main model sees for this chat. Work out what’s coming from the card, the preset, or an extension.', true);
   }
 
-  async function talk(action: 'send' | 'retry', text?: string, dryRun = false, review?: Review, targetId?: string) {
+  async function talk(action: 'send' | 'retry', text?: string, dryRun = false, review?: Review, targetId?: string, test?: TestInput) {
     if (busy || closed || remoteBusy) return;
     busy = true;
     if (action === 'retry') review = [...(session?.turns ?? [])].reverse().find(t => t.role === 'user')?.review;
@@ -1619,7 +1649,7 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     if (action === 'retry' && session && session.turns[session.turns.length - 1]?.role === 'assistant' && session.turns.length > 1) session.turns.pop();
     renderLog();
     const node = el('div', undefined, 'pg-msg pg-paige');
-    const working = el('p', review === 'character' ? 'Testing five situations with Short and full profiles…' : review === 'brainstorm' ? 'Finding three ways in…' : review === 'play' ? 'Trying three responses to the opening…' : 'Paige is writing…', 'pg-working');
+    const working = el('p', review === 'sequence' ? 'Playing the sequence one turn at a time…' : review === 'character' ? 'Testing five situations with Short and full profiles…' : review === 'brainstorm' ? 'Finding three ways in…' : review === 'play' ? 'Trying three responses to the opening…' : 'Paige is writing…', 'pg-working');
     working.insertAdjacentHTML('afterbegin', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20l1-4L16 5l3 3L8 19z"/><path d="M14 7l3 3"/></svg>');
     node.append(working);
     const room = el('div'); room.style.height = `${log.clientHeight}px`; room.setAttribute('aria-hidden', 'true');
@@ -1630,13 +1660,13 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     update(); notify('');
     try {
       let profile = {};
-      if ((review === 'play' || review === 'character') && snapshot) {
+      if ((review === 'play' || review === 'character' || review === 'sequence') && snapshot) {
         lookingUp = new AbortController();
         profile = { playContext: await playContext(ctx, snapshot, snapshot.settings, lookingUp.signal) };
         if (closed || lookingUp.signal.aborted) throw new Error('Stopped.');
         lookingUp = undefined;
       }
-      const result = await rpc.request<{ session: Session; stopped: boolean; cutOff: boolean }>(action, action === 'send' ? { text, review, targetId, ...profile, ...(picture ? { picture: { data: picture.data, mime: picture.mime } } : {}), ...(dryRun ? { dryRun: true } : {}) } : profile, partial => {
+      const result = await rpc.request<{ session: Session; stopped: boolean; cutOff: boolean }>(action, action === 'send' ? { text, review, targetId, ...test, ...profile, ...(picture ? { picture: { data: picture.data, mime: picture.mime } } : {}), ...(dryRun ? { dryRun: true } : {}) } : profile, partial => {
         if (!streaming) return;
         const keep = log.scrollTop;
         streaming.text = partial; streaming.node.replaceChildren(); message(streaming.node, partial, true);
@@ -1723,16 +1753,28 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
         if (turn.picture) node.append(pictureImg(turn.picture.id, 'pg-pic', 'Your picture'));
         if (turn.dryRun) node.append(el('div', turn.dryRun.tokens ? `What the model sees: “${turn.dryRun.chatName}”, about ${turn.dryRun.tokens.toLocaleString()} tokens` : 'What the model sees: building it…', 'pg-dry-chip'));
         if (turn.content) node.append(document.createTextNode(turn.content));
+        if (turn.sequence || turn.expectation) {
+          const plan = turn.sequence;
+          const info = el('details', undefined, 'pg-preview');
+          info.append(el('summary', 'Test inputs'), el('pre', [
+            turn.expectation && 'Expected behavior · ' + turn.expectation,
+            plan?.setup, ...(plan?.turns.map((t, i) => (i + 1) + '. ' + t) ?? []),
+            plan?.revision && 'Temporary change · ' + plan.revision,
+          ].filter(Boolean).join('\n')));
+          node.append(info);
+        }
       } else {
         if (turn.review) {
-          const label = turn.review === 'character' ? 'Short vs full · ' + (turn.playLabel || 'Simulation')
+          const label = turn.review === 'sequence' ? 'Sequence · ' + (turn.playLabel || 'Simulation')
+            : turn.review === 'character' ? 'Short vs full · ' + (turn.playLabel || 'Simulation')
             : turn.review === 'brainstorm' ? 'Brainstorm · notebook unchanged'
             : turn.review === 'play' ? 'Simulation · estimated opening · ' + (turn.playLabel || 'Quick · no preset')
             : 'Review · notebook unchanged';
           node.append(el('div', label, 'pg-dry-chip'));
         }
+        if (turn.testReport) node.append(el('div', (turn.incomplete ? 'Incomplete evidence · ' : '') + turn.testReport, 'pg-note pg-report'));
         message(node, turn.content);
-        if (turn.review === 'character') {
+        if (turn.review === 'character' && !turn.cut && !turn.incomplete) {
           const target = session!.blocks.find(b => b.id === turn.targetId);
           const cues = suggestedCues(turn.content);
           if (target && target.updatedAt === turn.targetUpdatedAt && cues && !sections(target.body).has('in play')) {
@@ -1748,7 +1790,7 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
           }
         }
         if (turn.saved?.length) node.append(el('div', turn.saved.join(', ') + (session!.card && turn.at > session!.card.savedAt ? '. Saved to notebook — not on the card yet.' : '. Saved to notebook.'), 'pg-saved'));
-        if (turn.usage) node.append(el('div', usageLine(turn.usage), 'pg-usage'));
+        if (turn.usage && !turn.testReport) node.append(el('div', usageLine(turn.usage), 'pg-usage'));
         if (turn.cut) node.append(cutNote(turn.cut, index === lastSaved));
         turn.remember?.forEach((line, i) => { if (line.state !== 'skipped') node.append(rememberNote(turn.at, i, line)); });
         if (index === lastSaved && Date.now() - turn.at < 4000) node.querySelectorAll('.pg-card').forEach(t => t.classList.add('pg-new'));
@@ -1819,6 +1861,85 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     return note;
   }
 
+  const drafts = new Map<string, { expectation: string; setup: string; script: string; mode: Sequence['mode']; revision: string }>();
+  let draftSession: string | undefined;
+  function characterTests(block: Block, narrator: boolean, inner: HTMLElement) {
+    if (draftSession !== session?.id) { drafts.clear(); draftSession = session?.id; }
+    const previous = session?.turns.slice().reverse().find(t => t.role === 'user' && t.targetId === block.id && t.sequence);
+    const draft = drafts.get(block.id) ?? {
+      expectation: previous?.expectation ?? '', setup: previous?.sequence?.setup ?? '',
+      script: previous?.sequence?.turns.join('\n') ?? '', mode: previous?.sequence?.mode ?? 'full',
+      revision: previous?.sequence?.revision ?? '',
+    };
+    const saveDraft = () => drafts.set(block.id, draft);
+    const area = (key: 'setup' | 'expectation' | 'script' | 'revision', title: string, hint: string, max: number) => {
+      const input = el('textarea');
+      input.rows = key === 'script' ? 5 : 2;
+      input.maxLength = max;
+      input.value = draft[key];
+      input.oninput = () => { draft[key] = input.value; saveDraft(); };
+      return { input, row: field(title, input, hint) };
+    };
+    const tests = el('div', undefined, 'pg-tests');
+    const detail = paired(block, narrator) ? publicCues(block.body).length + '/3 public cues in Short.' : 'Always on. Short is hypothetical.';
+    const expect = area('expectation', 'What would they do? (optional)', 'For Paige’s review only. Include exceptions or a line they would cross.', 1000);
+    const trial = el('button', 'Test this character', 'pg-btn pg-btn-sm pg-piece-test');
+    trial.onclick = () => runCheck('character', 'Test this character — ' + block.name, block.id, { expectation: draft.expectation });
+    tests.append(expect.row, el('p', detail + ' Five independent situations. Two story calls and one review.', 'pg-note pg-test-note'), trial);
+    const panel = el('details', undefined, 'pg-preview');
+    const option = (title: string, value: string) => { const o = el('option', title); o.value = value; return o; };
+    const examples = el('select');
+    const scripts = [
+      ['Start with a blank scene', '', ''],
+      ['Privacy and departure', 'We are in my apartment. We argued earlier about privacy.', 'I head to the bathroom. “I need a minute alone.”\n“I’m going out.” I reach for the front door.'],
+      ['After intimacy', 'We just finished an intimate evening together at home.', '“I’m done for tonight.”\n“I need to pick up groceries. What’s on your list?”'],
+      ['Renewed interest', 'It’s the morning after we spent the night together.', '“What are you up to today?”\n“I’d like to see you again tonight. Interested?”'],
+      ['Pressure and affection', 'We disagree about a favor I asked for.', '“Will you make an exception just once?”\n“I still care about you, whatever you decide.”'],
+    ];
+    for (const [i, [title]] of scripts.entries()) examples.add(option(title, String(i)));
+    const setup = area('setup', 'Scene so far', 'Optional. Use facts both sides know.', 2000);
+    const script = area('script', 'Player turns', 'One per line, 2–4 lines, up to 600 characters each.', 2403);
+    const mode = el('select');
+    mode.add(option('Full only', 'full'));
+    mode.add(option('Short vs Full', 'compare'));
+    mode.add(option('Full vs temporary change', 'revision'));
+    mode.value = draft.mode;
+    const revision = area('revision', 'Temporary change', 'Appended to Full for the second run only.', 1500);
+    const start = el('button', 'Run sequence', 'pg-btn pg-btn-sm pg-primary pg-piece-test');
+    const cost = el('p', '', 'pg-note');
+    cost.setAttribute('aria-live', 'polite');
+    const read = (): Sequence => ({
+      setup: setup.input.value, mode: mode.value as Sequence['mode'],
+      turns: script.input.value.split('\n').map(t => t.trim()).filter(Boolean),
+      ...(mode.value === 'revision' ? { revision: revision.input.value } : {}),
+    });
+    function refresh() {
+      const plan = read();
+      revision.row.hidden = plan.mode !== 'revision';
+      const valid = plan.turns.length >= 2 && plan.turns.length <= 4 && plan.turns.every(t => t.length <= 600);
+      const ready = valid && (plan.mode !== 'revision' || !!plan.revision?.trim());
+      cost.textContent = !valid ? 'Enter 2–4 player turns of up to 600 characters each.'
+        : 'Up to ' + storyCalls(plan) + ' story calls + 1 Paige review.' + (ready ? '' : ' Enter your temporary change.');
+      start.dataset.invalid = String(!ready);
+      start.disabled = !ready || busy || remoteBusy || dirty;
+    }
+    examples.onchange = () => {
+      const [, recap, turns] = scripts[Number(examples.value)];
+      setup.input.value = draft.setup = recap;
+      script.input.value = draft.script = turns;
+      saveDraft(); refresh();
+    };
+    mode.onchange = () => { draft.mode = read().mode; saveDraft(); refresh(); };
+    panel.oninput = refresh;
+    start.onclick = () => runCheck('sequence', 'Test a sequence — ' + block.name, block.id, { sequence: read(), expectation: draft.expectation });
+    panel.append(el('summary', 'Test a sequence'), el('p', 'One continuous scene per profile. Each reply carries forward. No live history or Grimoire.', 'pg-note'),
+      field('Load an example', examples, 'Replaces the setup and player turns.'), setup.row, script.row, field('Profiles', mode, 'Each version starts fresh with the same setup and preset settings.'),
+      revision.row, cost, start);
+    refresh();
+    tests.append(panel, el('p', 'Test inputs and reviews stay in Paige’s chat and backups. Simulated replies are discarded. Tests never edit your card.', 'pg-note'));
+    inner.append(tests);
+  }
+
   function piece(block: Block, narratorCard: boolean): HTMLDetailsElement {
     const meta = TYPE_BADGE[block.type];
     const box = el('details', undefined, 'pg-card');
@@ -1858,11 +1979,7 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     }
     inner.append(pre);
     if (block.type === 'Main character' || block.type === 'Side character') {
-      const trial = el('button', 'Test this character', 'pg-btn pg-btn-sm pg-piece-test');
-      trial.onclick = () => runCheck('character', 'Test this character — ' + block.name, block.id);
-      const count = publicCues(block.body).length;
-      const detail = paired(block, narratorCard) ? count + '/3 public cues in Short.' : 'Always on. Short is hypothetical.';
-      inner.append(el('p', detail + ' Compare five situations across both profiles. Two simulations and one review.', 'pg-note pg-test-note'), trial);
+      characterTests(block, narratorCard, inner);
     }
     if (paired(block, narratorCard) || block.type === 'Main character') {
       const preview = el('details', undefined, 'pg-preview');
@@ -1951,13 +2068,14 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
 
   let chats: ChatListItem[] = [];
   function renderFixBar() {
+    clearLore();
     const source = session?.source;
     fixBar.hidden = !source;
     if (!source) return;
     fixTitle.textContent = `Fixing “${source.name}”`;
     const rp = session?.roleplay;
     readBox.checked = !!rp?.on;
-    chatPick.hidden = !rp?.on; reachPick.hidden = !rp?.on; seeButton.hidden = !rp?.on; reachPick.value = rp?.reach ?? 'recent';
+    chatPick.hidden = !rp?.on; reachPick.hidden = !rp?.on; loreButton.hidden = seeButton.hidden = !rp?.on; reachPick.value = rp?.reach ?? 'recent';
     if (rp?.on && !chatPick.options.length && !fillingChats) {
       fillingChats = true;
       void loadChats().then(() => { if (session?.roleplay) chatPick.value = session.roleplay.chatId; }).catch(() => {}).finally(() => { fillingChats = false; });
@@ -2063,7 +2181,7 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     const working = busy || remoteBusy;
     ideaStart.disabled = working;
     moreOpenings.disabled = working || dirty || !session?.blocks.some(b => ['Main character', 'Narrator', 'Scenario', 'Side character'].includes(b.type));
-    for (const button of pieces.querySelectorAll<HTMLButtonElement>('.pg-piece-test')) button.disabled = working || dirty;
+    for (const button of pieces.querySelectorAll<HTMLButtonElement>('.pg-piece-test')) button.disabled = working || dirty || button.dataset.invalid === 'true';
     saveChoices.disabled = working || !dirty;
     cancelChoices.disabled = working; choices.disabled = working; keepCast.disabled = working;
     for (const [kind, button] of reviewButtons) {
@@ -2073,7 +2191,10 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     sendButton.hidden = working && !!streaming; stopButton.hidden = !(working && (streaming || remoteBusy));
     sendButton.disabled = working; box.disabled = false;
     for (const b of chips.querySelectorAll('button')) (b as HTMLButtonElement).disabled = working;
-    retryButton.disabled = working || !session || session.turns.length < 2;
+    const retry = session?.turns.slice().reverse().find(t => t.role === 'user');
+    const count = retry?.sequence ? storyCalls(retry.sequence) : retry?.review === 'character' ? 2 : retry?.review === 'play' ? 1 : 0;
+    retryButton.textContent = count ? '↻ Retry (' + count + ' story + 1 review)' : '↻ Retry';
+    retryButton.disabled = working || !retry;
     modeButtons.forEach((b, i) => b.setAttribute('aria-pressed', String((session?.mode ?? 'full') === (['full', 'quick'] as Mode[])[i])));
     makeButton.disabled = working || (!session?.source && !session?.blocks.some(b => b.type !== 'First message' && b.type !== 'Notes'));
     bringButton.disabled = working; readBox.disabled = working; chatPick.disabled = working;

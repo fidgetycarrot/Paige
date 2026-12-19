@@ -1,4 +1,4 @@
-import { CHARACTER_SYSTEM, PROBES, type CharacterTest } from './creative';
+import { CHARACTER_SYSTEM, SEQUENCE_SYSTEM, PROBES, type CharacterTest } from './creative';
 import type { PromptBlockSnapshotDTO as Prompt, PromptVariableDefDTO, SpindleAPI, UserPresetDTO } from 'lumiverse-spindle-types';
 import type { Block } from './blocks';
 import { record } from './contracts';
@@ -179,12 +179,12 @@ export async function presetTrial(api: SpindleAPI, userId: string | undefined, p
       : block.marker && history >= 0 ? i > history : block.position === 'post_history';
     (block.role?.endsWith('_append') ? append : late ? after : before).push({ role, content });
   }
-  const messages: Message[] = [{ role: 'system', content: test ? CHARACTER_SYSTEM : PLAY_SYSTEM }, ...before];
+  const messages: Message[] = [{ role: 'system', content: test?.turnSlot ? SEQUENCE_SYSTEM : test ? CHARACTER_SYSTEM : PLAY_SYSTEM }, ...before];
   for (const [key, content] of draft) {
     if (!consumed.has(key) && key !== 'opening') messages.push({ role: 'system', content });
   }
   if (draft.has('opening') && !consumed.has('opening')) messages.push({ role: 'assistant', content: draft.get('opening')! });
-  messages.push({ role: 'user', content: test ? PROBES : 'Run the three independent opening tests now. Reset to the same opening each time.' });
+  messages.push({ role: 'user', content: test ? test.turnSlot ?? PROBES : 'Run the three independent opening tests now. Reset to the same opening each time.' });
   for (const extra of append) {
     const target = [...messages].reverse().find(m => m.role === extra.role);
     if (target) target.content += '\n\n' + extra.content;

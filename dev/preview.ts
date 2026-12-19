@@ -204,11 +204,12 @@ const api = {
   connections: { list: async () => [{ id: 'c1', name: 'Claude Sonnet', provider: 'openrouter', model: 'anthropic/claude-sonnet-4', is_default: true, preset_id: 'p1' }], get: async () => ({ id: 'c1', name: 'Claude Sonnet', provider: 'openrouter', model: 'anthropic/claude-sonnet-4' }) },
   generate: {
     raw: async (request: { messages: { content: string }[] }) => {
-      if (request.messages[0].content.includes('Roleplay the cast')) return { content: 'Sample replies for the preview.' };
+      if (request.messages[0].content.includes('Roleplay the cast')) return { content: '1. A\n2. B\n3. C\n4. D\n5. E' };
       await new Promise(r => setTimeout(r, 200)); return { content: '{"pov": "3rd-limited", "quote": "Third person limited. Never reveal {{char}}’s inner thoughts."}' }; },
     rawStream: async function* (request: { messages: { content: string }[] }) {
       const rules = String(request.messages.at(-1)?.content);
       const text = rules.includes('Compare two isolated simulations') ? 'Her refusal lands better with the full profile.\n\nVoice: Names the price before the greeting.\nBoundary: Never signs a blank manifest.\nFallback: Hires the next pilot in line.'
+        : rules.includes('Review each branch') ? 'Mara wants to keep the deal alive. On the second turn she tries a better offer, leaving the decision to you.'
         : rules.includes('Brainstorm only') ? '1. The last ferry.\n2. The vacant apartment.\n3. Three hours to make rent.'
         : rules.includes('Write four distinct playable openings') ? ['One job left.', 'An old friend waves.', 'Whose key is this?', 'Laundry day.'].map(x => '\x60\x60\x60\nFirst message\n' + x + '\n\x60\x60\x60').join('\n')
         : rules.includes('three independent simulated replies') ? 'In this simulation, Jory changes his offer when the clerk refuses. The scene keeps moving.'
