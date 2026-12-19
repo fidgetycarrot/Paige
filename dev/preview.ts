@@ -208,7 +208,10 @@ const api = {
       await new Promise(r => setTimeout(r, 200)); return { content: '{"pov": "3rd-limited", "quote": "Third person limited. Never reveal {{char}}’s inner thoughts."}' }; },
     rawStream: async function* (request: { messages: { content: string }[] }) {
       const rules = String(request.messages.at(-1)?.content);
-      const text = rules.includes('three independent simulated replies') ? 'In this simulation, Jory changes his offer when the clerk refuses. The scene keeps moving.'
+      const text = rules.includes('Compare two isolated simulations') ? 'Her refusal lands better with the full profile.\n\nVoice: Names the price before the greeting.\nBoundary: Never signs a blank manifest.\nFallback: Hires the next pilot in line.'
+        : rules.includes('Brainstorm only') ? '1. The last ferry.\n2. The vacant apartment.\n3. Three hours to make rent.'
+        : rules.includes('Write four distinct playable openings') ? ['One job left.', 'An old friend waves.', 'Whose key is this?', 'Laundry day.'].map(x => '\x60\x60\x60\nFirst message\n' + x + '\n\x60\x60\x60').join('\n')
+        : rules.includes('three independent simulated replies') ? 'In this simulation, Jory changes his offer when the clerk refuses. The scene keeps moving.'
         : rules.includes('What would play lose') ? 'Mara wants a different signature from Jory. That gives the clerk a choice.'
         : rules.includes('Largest story pieces') ? 'I’d trim repeated descriptions of Pier Nine first.'
         : rules.includes('the shared roleplay excerpt') ? 'Was that apology too easy?'

@@ -143,7 +143,13 @@ export function upsertBlocks(sheet: Block[], parsed: ParsedBlock[], now = Date.n
       }
       if (next.some(b => b.type === 'First message' && b.body.trim() === p.body.trim())) continue;
     }
-    const block: Block = { id: id(), type: p.type, name: p.name || (p.type === 'First message' ? `First message ${next.filter(b => b.type === 'First message').length + 1}` : p.type), body: p.body, updatedAt: now, ...(p.type === 'First message' ? { keep: true } : {}) };
+    let name = p.name || p.type;
+    if (p.type === 'First message' && !p.name) {
+      let index = next.filter(b => b.type === 'First message').length + 1;
+      do { name = 'First message ' + index++; }
+      while (next.some(b => b.type === 'First message' && same(b.name, name)));
+    }
+    const block: Block = { id: id(), type: p.type, name, body: p.body, updatedAt: now, ...(p.type === 'First message' ? { keep: true } : {}) };
     next.push(block);
     added.push(block);
   }
@@ -445,6 +451,25 @@ export function personKeys(b: Block, blocks: Block[]): string[] {
   return b.type === 'Side character' ? keys.slice(0, 12) : keys;
 }
 
+// Only explicitly public cues belong in Short. Private Drive lines may reveal secrets.
+export const CUE_LABELS = ['Voice', 'Boundary', 'Fallback'] as const;
+export const CUE_MAX = 120;
+function cueLines(section: string) {
+  const fields = section.replace(/^[ \t]*[-*•][ \t]+/gm, '');
+  return CUE_LABELS.flatMap(label => {
+    const s = fieldOf(fields, label);
+    if (!s || s.length > CUE_MAX || /secret \(not known yet\)|^\[?(?:secret|private|hidden)\s*[:\]]|^(?:n\/a|tbd|none)\.?$|\x60{3}|~~~/i.test(s)) return [];
+    return [label + ': ' + s];
+  });
+}
+export function publicCues(body: string) {
+  return cueLines(sections(body).get('in play') ?? '');
+}
+export function suggestedCues(reply: string) {
+  const lines = cueLines(reply);
+  return lines.length === 3 ? '## In play\n' + lines.join('\n') : '';
+}
+
 export function shortText(b: Block): string {
   const all = sections(b.body);
   const section = (...titles: string[]) => { const key = [...all.keys()].find(k => titles.some(t => k === t || k.startsWith(t))); return key ? all.get(key)!.trim() : ''; };
@@ -463,6 +488,7 @@ export function shortText(b: Block): string {
     if (want && want.length <= 160 && !/secret \(not known yet\)/i.test(want) && !lines[0].toLowerCase().includes(want.toLowerCase())) lines.push(`Wants: ${want}`);
     const withUser = fieldOf(b.body, 'With {{user}}');
     if (withUser) lines.push(`With {{user}}: ${clause(withUser)}`);
+    lines.push(...publicCues(b.body));
     const look = section('look').replace(/\s+/g, ' ').trim();
     if (look) lines.push(`Look: ${look}`);
   }

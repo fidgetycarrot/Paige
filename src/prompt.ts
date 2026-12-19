@@ -1,3 +1,4 @@
+import { CUE_RULES } from './creative';
 import { CARD } from './paige-card';
 import { BLOCK_TYPES, isDecisions, cardSize, castCheck, castLine, fence, NOTE_TYPES, sizeLine, type Block, type Mode } from './blocks';
 import { boardSummaryText } from './board';
@@ -17,6 +18,7 @@ function replaceOnce(text: string, find: string, replace: string): string {
 /** How a good first message works, so {{user}} gets footing and lanes without anyone writing for them. */
 const FIRST_MESSAGE_CRAFT = `- A first message is the most important thing on the card: the model copies its length and shape for the whole chat, and {{user}} uses it to find their feet. How Paige writes them:
   - Plan before writing. For each one, settle where it starts and what's already going on, who wants something from {{user}}'s character and what it is, and the two or three lanes it ends on. Then hold the plans side by side: each needs its own place, its own person or problem, and its own lanes. The same scene reworded doesn't count as a new one. The planning stays in Paige's head; {{user}} sees one short line per first message, in her own voice, saying which way in it is, then the blocks.
+  - Vary how the player enters the world. For a set, offer a direct opportunity, an unexpected personal encounter, something suspicious to investigate, and an ordinary day with room to wander. Honor the requested count. Keep the same canon, explicitness and perspective across alternatives. Let the first meaningful decision differ in each. For the quiet option, an ordinary errand or a familiar face is enough. A want can be small and the player can leave without a forced crisis.
   - Something is already happening when it opens. No waking up, no empty room, no weather report.
   - Someone in it wants something specific from {{user}} in this scene, something you could tell they got or didn't, taken from their Drive. The lanes grow out of that want.
   - Footing for {{user}}'s character is one or two sentences woven into the action, taken from the Persona: where they are, why they're here, and what's pressing on them ("three days in Kragmoor, and the coin's nearly gone"). Never a backstory paragraph or a recap of how everyone got here. The card already holds the history, and the story brings it out when it matters. Footing says what's true about their situation, never what {{user}} does, says, or decides.
@@ -217,6 +219,8 @@ export function appNotes(mode: Mode, perspective?: string): string {
 - Every finished piece gets taped into {{user}}'s notebook (the Notebook tab on their panel) the moment you output its code block. When you or {{user}} say "the sheet", that's this notebook. Never ask {{user}} to copy or paste anything.
 - Decisions belong to this card only. Whenever {{user}} settles or changes an important choice (including Decided in a pasted plan), maintain one Notes block named "Decisions". Give each choice a short bullet and its reason if known. Include "Keep full cast: yes" on its own line when the whole cast is agreed. Preserve earlier choices, replace superseded ones and name any affected pieces in chat. Never record guesses, suggestions, secrets or mystery clues. Do not repeat the block when nothing changed. Honor the latest explicit correction.
 - Match the balance of explicit content and plot {{user}} asks for. For a simple encounter, a small immediate want and friction can be enough. Never require a subplot, remove explicit details, replace direct terms with euphemisms or reopen agreed choices when reviewing, shortening or revising.
+- ${CUE_RULES}
+- When the player feels stuck, offer three distinct playable ideas before interviewing. They can mix ideas. Carry their chosen play style, content and plot balance forward independently. Build characters with independent plans and different stakes in the player's choices. Keep rejected and unchosen ideas out of the card. Leave live plot progression to play.
 - The notebook below is the saved version of every piece. If {{user}} edited a piece there, their version wins. Use it to keep names consistent even after older messages are gone.
 - Block format the app reads: open a code fence, put the type label alone on the first line inside it, then the sheet format. Labels: ${BLOCK_TYPES.join(', ')}. Example:
 \`\`\`

@@ -1,4 +1,6 @@
 import { describe, expect, test } from 'bun:test';
+import { OPENINGS, PROBES, ideaRequest } from '../src/creative';
+import { shortText, suggestedCues } from '../src/blocks';
 import { setupBackend } from '../src/backend';
 const allText = (ms: { content: unknown }[]) => ms.map(m => typeof m.content === 'string' ? m.content : (m.content as { text?: string }[]).map(p => p.text ?? '').join('\n')).join('\n');
 
@@ -533,4 +535,105 @@ test('Follow uses the current Lumi selection and Quick is explicit when a select
   await expect(host.call('previewPlay', { storyConnectionId: 'deleted' })).rejects.toThrow('connection is gone');
   expect(await host.call('previewPlay', { playMode: 'quick', storyConnectionId: 'story' })).toMatchObject({ label: 'Quick · Cheap' });
   expect(host.raws).toHaveLength(0);
+});
+
+const cueReply = 'Short loses the refusal.\nVoice: Bargains in questions.\nBoundary: Refuses a false log.\nFallback: Signs her own exception.';
+async function characterHost(replies: string[]) {
+  const host = fakeHost(replies);
+  await host.call('saveSettings', { connectionId: 'c1', perspective: '1st', storyConnectionId: 'story', playMode: 'preset', presetId: 'p1' });
+  const draft = await host.call<ReviewSession>('importSession', { backup: {
+    version: 1, id: 'ferry', turns: [], blocks: [
+      { id: 'lead', type: 'Main character', name: 'Mara', body: 'OTHER_PERSON' },
+      { id: 'side', type: 'Side character', name: 'Nora', body: 'Name: Nora\nRole: Dispatcher\n## Drive\nWants: Get the boat out.\nMoves: FULL_ONLY\n## Secret\nHIDDEN_TRUTH' },
+      { id: 'notes', type: 'Notes', name: 'Private', body: 'AUTHOR_ONLY' },
+      { id: 'one', type: 'First message', name: 'First message 1', body: 'Nora runs. FIRST_SCENE' },
+      { id: 'two', type: 'First message', name: 'First message 2', body: 'SECOND_SCENE', keep: false },
+    ],
+  } });
+  return { ...host, draft: structuredClone(draft) };
+}
+const characterCheck = { text: 'Test Nora', review: 'character', targetId: 'side', playContext: { source: 'none' } };
+
+test('a character comparison isolates each profile on the same preset and uses Paige only for evaluation', async () => {
+  const host = await characterHost([cueReply, cueReply]);
+  const { session } = await host.call<Reviewed>('send', characterCheck);
+  expect(session.blocks).toEqual(host.draft.blocks);
+  expect(host.raws).toHaveLength(2);
+  const both = host.raws.map(r => allText(r.messages));
+  for (const [i, msg] of both.entries()) {
+    expect(host.raws[i]).toMatchObject({ connection_id: 'story' });
+    expect(msg).toContain('Never reveal Nora');
+    expect(msg).toContain(PROBES);
+    expect(msg).not.toMatch(/OTHER_PERSON|AUTHOR_ONLY|FIRST_SCENE|SECOND_SCENE|SIM_ONLY/);
+  }
+  expect(both[0]).toContain('[Short]');
+  expect(both[0]).not.toMatch(/FULL_ONLY|HIDDEN_TRUTH/);
+  expect(both[1]).toContain('FULL_ONLY');
+  expect(host.requests[0]).toMatchObject({ connection_id: 'c1' });
+  expect(JSON.stringify(host.requests[0]).match(/SIM_ONLY/g)).toHaveLength(2);
+  expect(JSON.stringify(host.store.get('session.json'))).not.toContain('SIM_ONLY');
+  const turn = session.turns.at(-1)!;
+  const args = { sessionId: session.id, at: turn.at, cues: suggestedCues(turn.content) };
+  await expect(host.call('addCues', { ...args, cues: 'bad' })).rejects.toThrow('changed');
+  const updated = await host.call<ReviewSession>('addCues', args);
+  const side = updated.blocks.find(b => b.id === 'side')!;
+  expect(side.body).toStartWith(host.draft.blocks[1].body);
+  expect(shortText(side)).toContain('Voice: Bargains in questions.');
+  await expect(host.call('addCues', args)).rejects.toThrow('changed');
+  const again = await host.call<Reviewed>('retry', { playContext: { source: 'none' } });
+  expect(again.session.blocks).toEqual(updated.blocks);
+  expect(allText(host.raws[2].messages)).toContain('Signs her own exception.');
+  expect(host.raws).toHaveLength(4);
+});
+
+test('target validation, stale cue rejection, and a hypothetical Short for an always-on lead', async () => {
+  const host = await characterHost([cueReply, cueReply]);
+  await expect(host.call('send', { ...characterCheck, targetId: 'notes' })).rejects.toThrow('Pick a character');
+  expect(host.raws).toHaveLength(0);
+  await host.call('saveSettings', { connectionId: 'c1', playMode: 'quick' });
+  const { session } = await host.call<Reviewed>('send', { ...characterCheck, targetId: 'lead' });
+  expect(host.raws[0]).toMatchObject({ connection_id: 'c1' });
+  expect(allText(host.raws[0].messages)).toContain(PROBES);
+  expect(session.turns.at(-1)?.playLabel).toContain('hypothetical Short');
+  await host.call('editBlock', { id: 'lead', body: 'Edited manually.' });
+  await expect(host.call('addCues', { sessionId: session.id, at: session.turns.at(-1)?.at, cues: suggestedCues(cueReply) })).rejects.toThrow('changed');
+  await host.call('deleteBlock', { id: 'lead' });
+  await expect(host.call('retry')).rejects.toThrow('Pick a character');
+  expect(host.raws).toHaveLength(2);
+});
+
+test('brainstorm works before setup of a card, mixes styles, preserves a blank notebook and can reroll', async () => {
+  const host = fakeHost(['Try the harbor.\n~~~\nMain character\nName: Wrong\n~~~', 'Another option.']);
+  await host.call('saveSettings', { connectionId: 'c1', perspective: '1st' });
+  const text = ideaRequest(['Living sandbox', 'Relationship-driven'], 'Let me find my own way', 'Explicit', 'Light', 'Harbor');
+  const { session } = await host.call<Reviewed>('send', { text, review: 'brainstorm' });
+  expect(session.blocks).toEqual([]);
+  expect(session.turns.at(-1)?.content).toBe('Try the harbor.');
+  const request = JSON.stringify(host.requests[0]);
+  expect(request).toContain('Living sandbox + Relationship-driven');
+  expect(request).toContain('Content — Explicit. Plot — Light.');
+  expect(request).toContain('Brainstorm only this turn');
+  expect((await host.call<Reviewed>('retry')).session.turns.at(-1)?.content).toBe('Another option.');
+  expect(host.raws).toHaveLength(0);
+});
+
+test('four-opening shortcut is append-only and individual trials can test unkept greetings without changing selection', async () => {
+  const answers = ['Offer', 'Encounter', 'Clue', 'Ordinary', 'Extra'].map(s => '~~~\nFirst message\nName: First message 1\n' + s + '\n~~~').join('\n');
+  const host = await characterHost([answers + '\n~~~\nSide character\nName: Nora\nREPLACED\n~~~', 'Review', 'Again']);
+  const { session } = await host.call<Reviewed>('send', { text: OPENINGS });
+  expect(session.blocks.slice(0, 5)).toEqual(host.draft.blocks);
+  expect(session.blocks.slice(5).map(b => b.body)).toEqual(['Offer', 'Encounter', 'Clue', 'Ordinary']);
+  expect(JSON.stringify(host.requests[0])).toContain('Write four distinct playable openings');
+  const keptBefore = structuredClone(session.blocks);
+  const played = await host.call<Reviewed>('send', { text: 'Test alternative', review: 'play', targetId: 'two' });
+  expect(played.session.blocks).toEqual(keptBefore);
+  const judge = JSON.stringify(host.requests[1]);
+  expect(judge).toContain('SECOND_SCENE');
+  expect(judge).not.toContain('FIRST_SCENE');
+  await host.call('retry');
+  for (const raw of host.raws) {
+    expect(allText(raw.messages)).toContain('SECOND_SCENE');
+    expect(allText(raw.messages)).not.toMatch(/FIRST_SCENE|HIDDEN_TRUTH/);
+  }
+  expect(host.raws).toHaveLength(2);
 });

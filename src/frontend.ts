@@ -1,8 +1,9 @@
+import { PLAY_STYLES, ideaRequest, OPENINGS } from './creative';
 import { playContext } from './play-profile';
 import type { PlayPreview } from './playtest';
 import { REVIEWS, type Review } from './review';
 import type { SpindleFrontendContext } from 'lumiverse-spindle-types';
-import { isDecisions, keepsCast, shortText, storyText, tokens, BLOCK_TYPES, fieldOf, isRemember, labelOf, lookStatus, NOTE_TYPES, looksFrom, paired, sections, type Block, type BlockType, type Mode } from './blocks';
+import { publicCues, suggestedCues, isDecisions, keepsCast, shortText, storyText, tokens, BLOCK_TYPES, fieldOf, isRemember, labelOf, lookStatus, NOTE_TYPES, looksFrom, paired, sections, type Block, type BlockType, type Mode } from './blocks';
 import { extractSignature, extractSwatches, parseDrive, parseThreads } from './board';
 import { createBoardView, renderWeightMeter, trimWords } from './board-view';
 import { ABOUT_MAX, REACH_NAMES, REACHES } from './contracts';
@@ -630,6 +631,23 @@ const STYLES = `
 .pg-app.pg-typing .pg-compose{padding-bottom:10px}
 .pg-chips{display:flex;gap:5px;flex-wrap:wrap;margin-bottom:8px;align-items:center}
 .pg-chips button{border:1px solid var(--pg-edge);background:#161925;color:var(--pg-ink);border-radius:6px;padding:3px 9px;font:500 12px/1.3 var(--pg-sans);cursor:pointer;transition:border-color .14s}
+.pg-chips .pg-spark{color:var(--pg-violet);border-color:#b993ff66;background:#b993ff10}
+.pg-app .pg-ideas{font:13px/1.5 var(--pg-sans);width:100%;max-width:680px;align-self:center}
+.pg-ideas h2{font:650 24px/1.2 var(--pg-serif);margin:0 auto 0 0}
+.pg-ideas>.pg-row{align-items:center}
+.pg-ideas .pg-field{font-weight:600;margin:12px 0}
+.pg-ideas .pg-field select,.pg-ideas .pg-field textarea{font-weight:400;min-width:0}
+.pg-mix,.pg-idea-options{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.pg-mix{margin-top:6px}
+.pg-mix button{background:var(--pg-card);color:var(--pg-ink);border:1px solid var(--pg-edge);border-radius:9px;text-align:left;padding:10px;font:inherit;cursor:pointer}
+.pg-mix button:disabled{opacity:.45;cursor:default}
+.pg-mix button span{display:block;color:var(--pg-pencil);font:12px/1.4 var(--pg-sans);margin-top:4px}
+.pg-mix button:hover,.pg-mix button[aria-pressed=true]{border-color:var(--pg-violet);color:var(--pg-violet)}
+.pg-mix button[aria-pressed=true]{background:#b993ff19;box-shadow:inset 3px 0 var(--pg-violet)}
+.pg-idea-options+.pg-field{margin-top:0}
+.pg-ideas .pg-field{min-width:0}
+.pg-app .pg-test-note{margin:9px 0;overflow-wrap:anywhere}
+.pg-app .pg-cues{white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0;font:13px/1.5 var(--pg-sans)}
 .pg-chips button:hover:not(:disabled){border-color:var(--pg-violet)}
 .pg-mode{margin-left:auto;display:flex;border:1px solid var(--pg-edge);border-radius:7px;overflow:hidden;font-size:12px}
 .pg-app .pg-mode button{border:0;border-radius:0;padding:3px 9px;color:var(--pg-pencil);background:transparent}
@@ -1105,6 +1123,68 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
   const fixLine = el('div', undefined, 'pg-fix-line'); fixLine.append(fixTitle, readRow, chatPick, reachPick, seeButton);
   fixBar.append(fixLine, readNote);
   views.chat.append(fixBar, log, compose);
+  const brainstorm = el('button', 'Brainstorm', 'pg-spark'); brainstorm.type = 'button';
+  chips.prepend(brainstorm);
+  const ideas = el('section', undefined, 'pg-scroll pg-ideas'); ideas.hidden = true;
+  const ideasBack = el('button', 'Back to chat', 'pg-btn pg-btn-sm');
+  const ideaStart = el('button', 'Pitch three ideas', 'pg-btn pg-primary');
+  const ideasHead = el('div', undefined, 'pg-row');
+  ideasHead.append(el('h2', 'Brainstorm'), ideasBack);
+  ideas.append(ideasHead, el('p', 'Pick a mix or let Paige surprise you. Pitches stay in Chat until you decide what to build.', 'pg-note'));
+  function choice(title: string, items: string[], parent = ideas) {
+    const input = el('select');
+    input.setAttribute('aria-label', title);
+    const field = el('label', title, 'pg-field');
+    for (const item of items) input.append(el('option', item));
+    field.append(input); parent.append(field);
+    return input;
+  }
+  const agency = choice('Who takes the lead?', ['Surprise me', 'Let the world bring me a story', 'Let me find my own way', 'A bit of both']);
+  ideas.append(el('strong', 'Mix play styles'));
+  const mix = el('div', undefined, 'pg-mix');
+  const styles = PLAY_STYLES.map(([style, hook]) => {
+    const button = el('button'); button.type = 'button'; button.setAttribute('aria-pressed', 'false');
+    button.append(el('strong', style), el('span', hook));
+    button.onclick = () => button.setAttribute('aria-pressed', String(button.getAttribute('aria-pressed') !== 'true'));
+    mix.append(button);
+    return { button, style };
+  });
+  ideas.append(mix);
+  const settingsRow = el('div', undefined, 'pg-idea-options');
+  const heat = choice('Content', ['My preferences', 'Nonsexual', 'Suggestive', 'Explicit'], settingsRow);
+  const explicitStyle = styles.find(s => s.style === 'Explicit playground')!.button;
+  heat.onchange = () => {
+    explicitStyle.disabled = heat.value === 'Nonsexual' || heat.value === 'Suggestive';
+    if (explicitStyle.disabled) explicitStyle.setAttribute('aria-pressed', 'false');
+  };
+  const plot = choice('Plot', ['Any amount', 'No plot', 'Light', 'Balanced', 'Plot-heavy'], settingsRow);
+  const seed = el('textarea'); seed.rows = 2; seed.maxLength = 4000;
+  seed.placeholder = 'A place, a dynamic, a game you like…';
+  const seedField = el('label', 'Anything to start with? (optional)', 'pg-field'); seedField.append(seed);
+  const resetIdeas = el('button', 'Reset', 'pg-btn');
+  function clearIdeas() {
+    styles.forEach(({ button }) => button.setAttribute('aria-pressed', 'false'));
+    for (const input of [agency, heat, plot]) input.selectedIndex = 0;
+    explicitStyle.disabled = false; seed.value = '';
+  };
+  resetIdeas.onclick = clearIdeas;
+  const ideasFoot = el('div', undefined, 'pg-row'); ideasFoot.append(ideaStart, resetIdeas);
+  ideas.append(settingsRow, seedField, ideasFoot);
+  views.chat.append(ideas);
+  function showIdeas(on: boolean) {
+    ideas.hidden = !on;
+    log.hidden = compose.hidden = on;
+    if (on) { ideas.scrollTop = 0; ideasBack.focus(); }
+  }
+  brainstorm.onclick = () => showIdeas(true);
+  ideasBack.onclick = () => { showIdeas(false); brainstorm.focus(); };
+  ideas.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); ideasBack.click(); } });
+  ideaStart.onclick = () => {
+    const selected = styles.filter(s => s.button.getAttribute('aria-pressed') === 'true').map(s => s.style);
+    const message = ideaRequest(selected, agency.value, heat.value, plot.value, seed.value);
+    runCheck('brainstorm', message);
+  };
+
 
   const grow = () => {
     const room = Math.max(44, Math.min(180, Math.floor((app.clientHeight || 600) * 0.36)));
@@ -1228,20 +1308,28 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     }
     cardPics.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String((b.dataset.id ?? '') === cardPicture)));
   }
+  function runCheck(kind: Review | undefined, message: string, targetId?: string) {
+    if (busy || remoteBusy || closed) return;
+    if (!snapshot?.settings.connectionId) { show('settings'); settingsNotify('Pick a model connection for Paige first.', true); return; }
+    showIdeas(false);
+    show('chat');
+    void talk('send', message, false, kind, targetId);
+  }
+  const moreOpenings = el('button', 'Draft four openings', 'pg-btn pg-btn-sm');
+  moreOpenings.title = 'Add four new first messages without replacing any saved ones';
+  moreOpenings.onclick = () => runCheck(undefined, OPENINGS);
   const checks = el('section', undefined, 'pg-checks');
   const reviewRow = el('div', undefined, 'pg-row');
   const reviewButtons = new Map<Review, HTMLButtonElement>();
   for (const kind of ['play', 'cast', 'slim', 'learn'] as Review[]) {
     const button = el('button', REVIEWS[kind], 'pg-btn pg-btn-sm' + (kind === 'play' ? ' pg-primary' : ''));
     button.type = 'button';
-    button.addEventListener('click', () => {
-      if (!snapshot?.settings.connectionId) { show('settings'); settingsNotify('Pick a model connection for Paige first.', true); return; }
-      show('chat');
-      void talk('send', REVIEWS[kind], false, kind);
-    });
+    button.addEventListener('click', () => runCheck(kind, REVIEWS[kind]));
     reviewRow.append(button);
     reviewButtons.set(kind, button);
   }
+  const draftRow = el('div', undefined, 'pg-row');
+  draftRow.append(moreOpenings);
   const decisions = el('details', undefined, 'pg-decisions');
   const decisionLabel = el('summary', 'Decisions');
   const choices = el('textarea'); choices.placeholder = 'One choice per line. Paige keeps these with this notebook only.';
@@ -1273,7 +1361,7 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     } catch (e) { decisionStatus.textContent = e instanceof Error ? e.message : 'Unable to save decisions.'; }
   });
   decisions.append(decisionLabel, choices, keepLabel, choiceActions, decisionStatus);
-  checks.append(el('h3', 'Review with Paige'), el('p', 'Playtest runs the scene, then Paige reviews it. Two calls. Choose the preset and story model in Settings. Other checks use one call.', 'pg-note'), reviewRow, decisions);
+  checks.append(el('h3', 'Review with Paige'), el('p', 'Playtest uses two calls. Open a character to compare Short and full profiles in three calls.', 'pg-note'), reviewRow, decisions, el('hr'), draftRow, el('p', 'Adds new greetings for an offer, an encounter, an investigation and an ordinary day. Keeps existing openings.', 'pg-note'));
   sheetScroll.append(checks, pieces, make);
   views.sheet.append(sheetScroll);
 
@@ -1421,9 +1509,9 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
   for (const [key, label] of [['active', 'Follow the active Lumi preset'], ['preset', 'Use story preset'], ['quick', 'Quick · no preset']]) {
     const option = el('option', label); option.value = key; playMode.append(option);
   }
-  const playField = field('Opening playtest', playMode, 'Follow uses the default connection’s preset if Lumi has no active selection. Quick uses Paige’s connection.');
+  const playField = field('Opening playtest', playMode, 'Also used for character tests. Follow uses the default connection’s preset if Lumi has no active selection. Quick uses Paige’s connection.');
   const storyConnection = el('select');
-  const storyField = field('Playtest connection', storyConnection, 'Receives the draft opening and preset. Paige reviews the simulated replies on her own connection.');
+  const storyField = field('Playtest connection', storyConnection, 'Receives the draft opening or tested profile and preset. Paige reviews the simulated replies on her own connection.');
   const previewPlay = el('button', 'View active settings', 'pg-btn'); previewPlay.type = 'button';
   const previewBox = el('div', undefined, 'pg-preview'); previewBox.hidden = true;
   previewBox.setAttribute('aria-live', 'polite');
@@ -1517,21 +1605,21 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     return sendText(typed || ask || 'Here’s what my main model sees for this chat. Work out what’s coming from the card, the preset, or an extension.', true);
   }
 
-  async function talk(action: 'send' | 'retry', text?: string, dryRun = false, review?: Review) {
+  async function talk(action: 'send' | 'retry', text?: string, dryRun = false, review?: Review, targetId?: string) {
     if (busy || closed || remoteBusy) return;
     busy = true;
     if (action === 'retry') review = [...(session?.turns ?? [])].reverse().find(t => t.role === 'user')?.review;
-    const picture = action === 'send' && !review ? pendingPicture : null;
+    const picture = action === 'send' && !review && text !== OPENINGS ? pendingPicture : null;
     if (action === 'send' && session) {
       const local = picture ? { id: `local-${Date.now()}`, mime: picture.mime } : undefined;
       if (local && picture) pictureUrls.set(local.id, picture.url);
       session.turns.push({ role: 'user', content: text!.trim(), at: Date.now(), ...(local ? { picture: local } : {}), ...(dryRun ? { dryRun: { id: 'local', tokens: 0, chatName: session.roleplay?.chatName ?? '' } } : {}) });
-      if (!review) { box.value = ''; grow(); pendingPicture = null; showPending(); }
+      if (!review && text !== OPENINGS) { box.value = ''; grow(); pendingPicture = null; showPending(); }
     }
     if (action === 'retry' && session && session.turns[session.turns.length - 1]?.role === 'assistant' && session.turns.length > 1) session.turns.pop();
     renderLog();
     const node = el('div', undefined, 'pg-msg pg-paige');
-    const working = el('p', review === 'play' ? 'Trying three responses to the opening…' : 'Paige is writing…', 'pg-working');
+    const working = el('p', review === 'character' ? 'Testing five situations with Short and full profiles…' : review === 'brainstorm' ? 'Finding three ways in…' : review === 'play' ? 'Trying three responses to the opening…' : 'Paige is writing…', 'pg-working');
     working.insertAdjacentHTML('afterbegin', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20l1-4L16 5l3 3L8 19z"/><path d="M14 7l3 3"/></svg>');
     node.append(working);
     const room = el('div'); room.style.height = `${log.clientHeight}px`; room.setAttribute('aria-hidden', 'true');
@@ -1542,13 +1630,13 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     update(); notify('');
     try {
       let profile = {};
-      if (review === 'play' && snapshot) {
+      if ((review === 'play' || review === 'character') && snapshot) {
         lookingUp = new AbortController();
         profile = { playContext: await playContext(ctx, snapshot, snapshot.settings, lookingUp.signal) };
         if (closed || lookingUp.signal.aborted) throw new Error('Stopped.');
         lookingUp = undefined;
       }
-      const result = await rpc.request<{ session: Session; stopped: boolean; cutOff: boolean }>(action, action === 'send' ? { text, review, ...profile, ...(picture ? { picture: { data: picture.data, mime: picture.mime } } : {}), ...(dryRun ? { dryRun: true } : {}) } : profile, partial => {
+      const result = await rpc.request<{ session: Session; stopped: boolean; cutOff: boolean }>(action, action === 'send' ? { text, review, targetId, ...profile, ...(picture ? { picture: { data: picture.data, mime: picture.mime } } : {}), ...(dryRun ? { dryRun: true } : {}) } : profile, partial => {
         if (!streaming) return;
         const keep = log.scrollTop;
         streaming.text = partial; streaming.node.replaceChildren(); message(streaming.node, partial, true);
@@ -1636,8 +1724,29 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
         if (turn.dryRun) node.append(el('div', turn.dryRun.tokens ? `What the model sees: “${turn.dryRun.chatName}”, about ${turn.dryRun.tokens.toLocaleString()} tokens` : 'What the model sees: building it…', 'pg-dry-chip'));
         if (turn.content) node.append(document.createTextNode(turn.content));
       } else {
-        if (turn.review) node.append(el('div', turn.review === 'play' ? 'Simulation · estimated opening · ' + (turn.playLabel || 'Quick · no preset') : 'Review · notebook unchanged', 'pg-dry-chip'));
+        if (turn.review) {
+          const label = turn.review === 'character' ? 'Short vs full · ' + (turn.playLabel || 'Simulation')
+            : turn.review === 'brainstorm' ? 'Brainstorm · notebook unchanged'
+            : turn.review === 'play' ? 'Simulation · estimated opening · ' + (turn.playLabel || 'Quick · no preset')
+            : 'Review · notebook unchanged';
+          node.append(el('div', label, 'pg-dry-chip'));
+        }
         message(node, turn.content);
+        if (turn.review === 'character') {
+          const target = session!.blocks.find(b => b.id === turn.targetId);
+          const cues = suggestedCues(turn.content);
+          if (target && target.updatedAt === turn.targetUpdatedAt && cues && !sections(target.body).has('in play')) {
+            const offer = el('details', undefined, 'pg-preview');
+            const apply = el('button', 'Add cues to ' + target.name, 'pg-btn pg-btn-sm');
+            apply.disabled = busy || remoteBusy;
+            apply.onclick = () => void act(async () => {
+              session = await rpc.request<Session>('addCues', { at: turn.at, sessionId: session?.id, cues });
+              notify('Added to the notebook. Test again to compare.');
+            });
+            offer.append(el('summary', 'Review suggested cues'), el('p', 'These lines will be visible to the story model. Check for spoilers before adding them.', 'pg-note'), el('div', cues, 'pg-cues'), apply);
+            node.append(offer);
+          }
+        }
         if (turn.saved?.length) node.append(el('div', turn.saved.join(', ') + (session!.card && turn.at > session!.card.savedAt ? '. Saved to notebook — not on the card yet.' : '. Saved to notebook.'), 'pg-saved'));
         if (turn.usage) node.append(el('div', usageLine(turn.usage), 'pg-usage'));
         if (turn.cut) node.append(cutNote(turn.cut, index === lastSaved));
@@ -1743,9 +1852,18 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
       const keep = el('input'); keep.type = 'checkbox'; keep.checked = block.keep !== false;
       const keepRow = el('label'); keepRow.append(keep, el('span', 'Use on the card'));
       keep.addEventListener('change', () => void act(() => rpc.request<Session>('keepFirst', { id: block.id, keep: keep.checked }).then(s => { session = s; })));
-      actions.prepend(keepRow);
+      const trial = el('button', 'Test this opening', 'pg-btn pg-btn-sm pg-piece-test');
+      trial.onclick = () => runCheck('play', 'Playtest ' + block.name, block.id);
+      actions.prepend(keepRow, trial);
     }
     inner.append(pre);
+    if (block.type === 'Main character' || block.type === 'Side character') {
+      const trial = el('button', 'Test this character', 'pg-btn pg-btn-sm pg-piece-test');
+      trial.onclick = () => runCheck('character', 'Test this character — ' + block.name, block.id);
+      const count = publicCues(block.body).length;
+      const detail = paired(block, narratorCard) ? count + '/3 public cues in Short.' : 'Always on. Short is hypothetical.';
+      inner.append(el('p', detail + ' Compare five situations across both profiles. Two simulations and one review.', 'pg-note pg-test-note'), trial);
+    }
     if (paired(block, narratorCard) || block.type === 'Main character') {
       const preview = el('details', undefined, 'pg-preview');
       preview.append(el('summary', 'Story text preview'));
@@ -1872,7 +1990,12 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
   chatPick.addEventListener('change', () => void act(() => setReading(true, chatPick.value)));
   reachPick.addEventListener('change', () => void act(() => setReading(true, session?.roleplay?.chatId || chatPick.value)));
 
+  let ideasSession: string | undefined;
   function renderSheet() {
+    if (ideasSession !== session?.id) {
+      ideasSession = session?.id;
+      clearIdeas(); showIdeas(false);
+    }
     const open = new Set([...pieces.querySelectorAll<HTMLDetailsElement>('details[open]')].map(d => d.dataset.id));
     pieces.replaceChildren();
     const blocks = session?.blocks ?? [];
@@ -1938,6 +2061,9 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
 
   function update() {
     const working = busy || remoteBusy;
+    ideaStart.disabled = working;
+    moreOpenings.disabled = working || dirty || !session?.blocks.some(b => ['Main character', 'Narrator', 'Scenario', 'Side character'].includes(b.type));
+    for (const button of pieces.querySelectorAll<HTMLButtonElement>('.pg-piece-test')) button.disabled = working || dirty;
     saveChoices.disabled = working || !dirty;
     cancelChoices.disabled = working; choices.disabled = working; keepCast.disabled = working;
     for (const [kind, button] of reviewButtons) {

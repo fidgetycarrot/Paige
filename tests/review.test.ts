@@ -90,3 +90,47 @@ test('color in a signature accessory is not assigned to hair and eyes', async ()
   const { extractSwatches } = await import('../src/board');
   expect(extractSwatches('## Look\nA ring of brass keys.')).toEqual([]);
 });
+
+test('only the explicitly public In play lines survive in Short and the full dossier stays intact', () => {
+  const person = { ...marta, body: marta.body + '\n## Secret\nBoundary: DO_NOT_MOVE\n## In play\n- **Voice:** Leads with the price.\n- Boundary: Never signs a false log.\n- Fallback: Offers to sign an exception.\n## Drive\n- Moves: HIDDEN_PLAN' };
+  const current = [narrator, person, { ...first, body: 'The dispatcher holds a pen.' }];
+  const short = shortText(person);
+  expect(short).toContain('Voice: Leads with the price.');
+  expect(short).toContain('Boundary: Never signs a false log.');
+  expect(short).toContain('Fallback: Offers to sign an exception.');
+  expect(short).not.toMatch(/HIDDEN_PLAN|DO_NOT_MOVE|KEEP_LIMIT|KEEP_EXACT/);
+  expect(opening(current)).toContain(short);
+  const card = planCard(current);
+  expect(card.entries.find(e => e.comment.endsWith('(Short)'))?.content).toBe(short);
+  const full = card.entries.find(e => e.comment.endsWith('(Long)'))!.content;
+  expect(full).toContain('KEEP_EXACT');
+  expect(full).toContain('KEEP_LIMIT');
+  expect(full).toContain('HIDDEN_PLAN');
+  expect(full).toContain('Fallback: Offers to sign an exception.');
+  const unsafe = { ...lead, body: lead.body + '\n## In play\nVoice: Secret (not known yet) surprise\nBoundary: ' + 'x'.repeat(121) + '\nFallback: [Private] secret' };
+  expect(shortText(unsafe)).toEqual(shortText(lead));
+});
+
+test('Paige carries deliberate behavior and four distinct entrances through both writing modes', () => {
+  for (const mode of ['quick', 'full'] as const) {
+    const notes = buildMessages({ mode, turns: [{ role: 'user', content: 'Draft' }], blocks: [] })[0].content;
+    expect(notes).toContain('## In play');
+    expect(notes).toContain('Voice:, Boundary:, Fallback:');
+    expect(notes).toContain('ordinary day with room to wander');
+    expect(notes).toContain('Never require a subplot');
+  }
+});
+
+test('public behavior survives a card round trip and a fix updates both halves', () => {
+  const character = { ...marta, body: marta.body + '\n## In play\nVoice: Haggles.\nBoundary: No false logs.\nFallback: Applies for an exception.' };
+  const plan = planCard([narrator, character, scene]);
+  const card: CardIn = { ...plan.card, id: 'a', world_book_ids: ['b'], personality: '', mes_example: '', system_prompt: '', post_history_instructions: '' };
+  const entries = plan.entries.map((e, i) => ({ ...e, id: String(i), world_book_id: 'b', group_name: e.group, disabled: !!e.disabled, extensions: { paige: {} } }));
+  const { blocks, source } = cardToBlocks(card, entries);
+  const restored = blocks.find(b => b.type === 'Side character')!;
+  expect(shortText(restored)).toEqual(shortText(character));
+  restored.body = restored.body.replace('Haggles.', 'Speaks in prices.');
+  const changes = planFix(blocks, source).updates.filter(e => e.plan.comment.startsWith('Marta'));
+  expect(changes).toHaveLength(2);
+  for (const update of changes) expect(update.plan.content).toContain('Voice: Speaks in prices.');
+});

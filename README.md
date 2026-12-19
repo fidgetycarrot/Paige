@@ -75,6 +75,12 @@ If a reply ends before Paige finishes (it hits the length limit, or breaks off i
 
 **Retry** takes back Paige's last reply (and anything it put in the notebook) and asks again.
 
+## Finding a premise and writing openings
+
+Open **Chat → Brainstorm** even with an empty notebook. Choose who takes the lead, mix any of six play styles, and set content and plot separately. Leave the optional starting point blank for a surprise. **Pitch three ideas** uses one Paige call. Retry rerolls the pitches. Tell Paige which parts to develop in a normal message. Brainstorming leaves the notebook, Grimoire and your preset alone.
+
+Once you have a premise, **Notebook → Draft four openings** asks Paige for a direct opportunity, an unexpected personal encounter, something suspicious to investigate and an ordinary day. It can append up to four new greetings. Existing openings and other pieces stay intact. New greetings start checked for export. Open any greeting and choose **Test this opening** to try it without changing which ones are kept.
+
 ## Review with Paige
 
 Open **Notebook** and choose a check. Paige replies in Chat. These buttons leave your dossiers and card alone, even if the model returns a replacement piece. Ask Paige to apply any edits you like in a normal message.
@@ -84,12 +90,20 @@ Open **Notebook** and choose a check. Paige replies in Chat. These buttons leave
 - **Slim this card down** proposes specific cuts to repetition and estimates the savings. Paige is instructed to keep your cast, explicit details, language, limits and mechanics intact. She uses your chosen balance of plot and intimacy.
 - **Learn from this chat** appears after you bring a card back and enable **Let Paige read the roleplay**. It uses the selected chat and reading range. Paige can suggest one lasting preference. **Add** puts it in About me for future cards. **No thanks** leaves it out.
 
-Each check except Playtest uses one model call. Retry repeats the check, including both calls for a playtest.
+Cast, slimming and learning use one model call apiece. Retry repeats the whole check.
+
+### Test this character
+
+Open a lead or side character in **Notebook**. **Test this character** uses three calls. Two separate story requests get the same preset settings and five situations, once with just the Short profile and once with the full story profile. The situations cover a costly favor, refusal, a challenge to a boundary, unexpected affection and time alone. Paige compares the responses in a third call. Only her review and a settings label stay in Chat. No live chat, other cast or Grimoire is supplied to the simulations. A character who always gets a full description has a hypothetical Short for this test.
+
+Paige is asked to give characters three public cues in an **In play** section. Voice describes how they speak, Boundary describes a line they hold, and Fallback gives them a move of their own when refused. Each labeled value is one line of up to 120 characters. Longer values stay in the full profile. **Story text preview** shows the actual Short. Keep private facts out of these lines.
+
+An existing draft stays as written. For someone without an In play section, open **Review suggested cues** if the comparison offers all three. Check the wording before choosing **Add cues**. This appends the lines to the notebook only. You can edit them there, test again and save the card when ready.
 
 ### Testing with your Lumi preset
 
 1. In Lumi, open the chat you play in, select your preset and save your choices in **Configure Prompt Variables**. Keep that chat open for chat or character profiles. Grant Paige **presets** and **chats** access to read those settings.
-2. In Paige → **Settings** → **Opening playtest**, choose **Follow the active Lumi preset** or **Use story preset** to pin a specific preset. Follow uses the default connection’s preset if Lumi has no active selection. Existing explicit preset selections carry over. **Quick** skips presets and runs both calls on Paige’s connection.
+2. In Paige → **Settings** → **Opening playtest**, choose **Follow the active Lumi preset** or **Use story preset** to pin a specific preset. Follow uses the default connection’s preset if Lumi has no active selection. Existing explicit preset selections carry over. **Quick** skips presets and uses Paige’s connection for all calls.
 3. Pick a **Playtest connection** if the story model differs from Paige’s. **View active settings** shows the connection, preset, profile source, variable choices, enabled blocks and warnings without a model call. Save settings, then run **Playtest the opening** in Notebook.
 
 Each playtest and retry reads fresh saved settings. Paige uses Lumi’s same-origin profile API to check for matching overrides. If profile lookup fails or the profile belongs to a different preset, the result flags that Paige used the preset’s own values. If the selected preset itself is unreadable, the test stops. Paige never changes your preset, profile or chat.
@@ -98,7 +112,7 @@ This is a draft simulation. Paige builds the opening from your first kept greeti
 
 Open **Decisions for this card** to review or edit choices Paige records during the interview. **Keep the full cast when trimming** replaces suggestions to cut people with a reminder to keep them. Decisions stay in this session and its backup. Saving a card or a fix leaves them out of the story.
 
-Open **Story text preview** in a character or place dossier to see what Paige prepares for the story. A paired character’s Short can include a brief want. Paige adds a first-name trigger when the name appears on its own in playable text and passes checks for titles and collisions. Check the trigger list for ambiguous names. Explicit aliases still work.
+Open **Story text preview** in a character or place dossier to see what Paige prepares for the story. A paired character’s Short can include a brief want and public behavior cues. Paige adds a first-name trigger when the name appears on its own in playable text and passes checks for titles and collisions. Check the trigger list for ambiguous names. Explicit aliases still work.
 
 The Board and Notebook estimate a quiet scene, a scene with the two largest increases when there are more than two paired people, and the full cast. Each active Long replaces its Short. These are rough text estimates before extra lore, chat history and preset costs. Use **What the model sees** on an existing chat to inspect a Lumiverse dry run.
 
