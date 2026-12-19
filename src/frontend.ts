@@ -1,3 +1,5 @@
+import { playContext } from './play-profile';
+import type { PlayPreview } from './playtest';
 import { REVIEWS, type Review } from './review';
 import type { SpindleFrontendContext } from 'lumiverse-spindle-types';
 import { isDecisions, keepsCast, shortText, storyText, tokens, BLOCK_TYPES, fieldOf, isRemember, labelOf, lookStatus, NOTE_TYPES, looksFrom, paired, sections, type Block, type BlockType, type Mode } from './blocks';
@@ -1170,7 +1172,11 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     if (e.key === 'Enter' && !e.shiftKey && (!touch || e.metaKey || e.ctrlKey)) { e.preventDefault(); void sendText(box.value); }
   });
   sendButton.addEventListener('click', () => void sendText(box.value));
-  stopButton.addEventListener('click', () => void rpc.request('stop').catch(() => {}));
+  let lookingUp: AbortController | undefined;
+  stopButton.addEventListener('click', () => {
+    lookingUp?.abort();
+    void rpc.request('stop').catch(() => {});
+  });
   retryButton.addEventListener('click', () => void talk('retry'));
 
   // ── Notebook (Case Dossiers + Make My Card) ──
@@ -1267,7 +1273,7 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     } catch (e) { decisionStatus.textContent = e instanceof Error ? e.message : 'Unable to save decisions.'; }
   });
   decisions.append(decisionLabel, choices, keepLabel, choiceActions, decisionStatus);
-  checks.append(el('h3', 'Review with Paige'), el('p', 'Suggestions only. Playtest uses two calls to Paige’s model. Other checks use one each.', 'pg-note'), reviewRow, decisions);
+  checks.append(el('h3', 'Review with Paige'), el('p', 'Playtest runs the scene, then Paige reviews it. Two calls. Choose the preset and story model in Settings. Other checks use one call.', 'pg-note'), reviewRow, decisions);
   sheetScroll.append(checks, pieces, make);
   views.sheet.append(sheetScroll);
 
@@ -1392,16 +1398,16 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     void act(() => rpc.request<Session>('startOver', { mode: session?.mode ?? 'full' }).then(s => { session = s; cardName.value = ''; makeStatus.textContent = ''; show('chat'); notify('Started over. The old chat is kept in Paige’s storage, and cards you already made are still in Lumiverse.'); }));
   });
 
+  const saveRow = el('div', undefined, 'pg-row'); saveRow.append(saveSettings);
   settingsScroll.append(
     field('Model connection', connection, 'The model Paige talks with. It doesn’t have to be your story model.'),
     field('Thinking', thinking, 'How long the model thinks before each reply. Light keeps Paige quick.'),
     aboutField,
-    el('div', undefined, 'pg-row'), settingsStatus,
+    saveRow, settingsStatus,
     el('hr'), el('p', 'Planning a card in a cheaper chat first? Copy this brief into it. It says where the card gets played and asks for the plan in the shape Paige reads. Paste the plan back here, starting “PLAN FOR PAIGE”.', 'pg-note'), el('div', undefined, 'pg-row pg-brief'), briefText, briefStatus,
     el('hr'), el('p', 'Save the whole chat and notebook as a file, so a long session is never lost, even if you reinstall Paige. Load it back in any time to pick up where you left off.', 'pg-note'), el('div', undefined, 'pg-row pg-backup'), confirmRow, backupStatus, picker,
     el('p', 'Paige and her interview are by Deiomo (deiomo.github.io), used with permission.', 'pg-note pg-credit'),
   );
-  settingsScroll.children[2].append(saveSettings);
   settingsScroll.querySelector('.pg-brief')?.append(copyBrief);
 
   const pov = el('select');
@@ -1410,12 +1416,58 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
   const presetPick = el('select');
   const povFound = el('div', '', 'pg-note pg-pov-found');
   const checkAgain = el('button', 'Read it again', 'pg-btn'); checkAgain.type = 'button';
-  const presetField = field('Main chat preset', presetPick, 'The preset you play with. Paige reads it once to see how it writes, and again only when it changes.');
+  const presetField = field('Story preset', presetPick, '');
+  const playMode = el('select');
+  for (const [key, label] of [['active', 'Follow the active Lumi preset'], ['preset', 'Use story preset'], ['quick', 'Quick · no preset']]) {
+    const option = el('option', label); option.value = key; playMode.append(option);
+  }
+  const playField = field('Opening playtest', playMode, 'Follow uses the default connection’s preset if Lumi has no active selection. Quick uses Paige’s connection.');
+  const storyConnection = el('select');
+  const storyField = field('Playtest connection', storyConnection, 'Receives the draft opening and preset. Paige reviews the simulated replies on her own connection.');
+  const previewPlay = el('button', 'View active settings', 'pg-btn'); previewPlay.type = 'button';
+  const previewBox = el('div', undefined, 'pg-preview'); previewBox.hidden = true;
+  previewBox.setAttribute('aria-live', 'polite');
+  const playInfo = el('p', 'Each test reads saved prompt variables again. Keep the matching Lumi chat open for chat or character profiles. Opening triggers are estimated. No live history or Grimoire.', 'pg-note');
+  const playOptions = () => ({
+    playMode: playMode.value as Settings['playMode'], storyConnectionId: storyConnection.value,
+    connectionId: connection.value, presetId: presetPick.value,
+  });
+  let previewRevision = 0;
+  for (const select of [connection, storyConnection, playMode, presetPick]) select.addEventListener('change', () => {
+    previewRevision++; previewBox.replaceChildren(); previewBox.hidden = true;
+  });
+  previewPlay.addEventListener('click', async () => {
+    if (!snapshot) return;
+    const revision = ++previewRevision, opts = { ...snapshot.settings, ...playOptions() };
+    previewBox.hidden = false; previewBox.textContent = 'Reading saved settings…';
+    try {
+      const context = await playContext(ctx, snapshot, opts);
+      if (closed || revision !== previewRevision) return;
+      const info = await rpc.request<PlayPreview>('previewPlay', { ...playOptions(), playContext: context });
+      if (closed || revision !== previewRevision) return;
+      previewBox.replaceChildren(el('p', info.label));
+      for (const warning of info.warnings) previewBox.append(el('p', warning, 'pg-note'));
+      if (info.blocks.length) {
+        previewBox.append(el('p', 'Saved choices and defaults · ' + info.variables.length, 'pg-note'), el('pre', info.variables.join('\n') || 'No variables defined.'));
+        const details = el('details');
+        details.append(el('summary', 'Enabled blocks · ' + info.blocks.length), el('pre', info.blocks.join('\n')));
+        previewBox.append(details);
+      }
+    } catch (e) {
+      if (revision === previewRevision) previewBox.textContent = e instanceof Error ? e.message : 'Couldn’t read this preset.';
+    }
+  });
   const povRow = el('div', undefined, 'pg-row'); povRow.append(povFound, checkAgain);
-  settingsScroll.children[2].before(field('First messages are written in', pov, 'How Paige narrates the first messages she writes. Third person from the outside never shows the main character’s private thoughts.'), presetField, povRow);
+  aboutField.before(field('First messages are written in', pov, 'How Paige narrates the first messages she writes. Third person from the outside never shows the main character’s private thoughts.'), presetField, povRow, playField, storyField, playInfo, previewPlay, previewBox);
   const showPov = () => {
     const matching = pov.value === 'preset';
-    presetField.hidden = !matching; povRow.hidden = !matching;
+    const pinned = playMode.value === 'preset';
+    presetField.querySelector('span')!.textContent = pinned ? 'Story preset' : 'First-message preset';
+    presetField.querySelector('small')!.textContent = pinned
+      ? matching ? 'Paige uses this for perspective and playtests.' : 'Paige uses this for playtests.'
+      : 'Only affects how Paige writes first messages.';
+    presetField.hidden = !matching && playMode.value !== 'preset'; povRow.hidden = !matching;
+    storyField.hidden = playInfo.hidden = playMode.value === 'quick';
     if (!matching || !snapshot) return;
     if (!snapshot.permissions.presets) { povFound.textContent = `Grant Paige the presets permission in Extensions so she can read your preset. Until then she writes ${POV_NAMES[FALLBACK_POV]}.`; checkAgain.hidden = true; return; }
     checkAgain.hidden = false;
@@ -1425,6 +1477,7 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     else if (!seen || seen.presetId !== want) povFound.textContent = 'Paige reads this preset when you save.';
     else povFound.textContent = seen.pov ? `“${seen.presetName}” writes in ${POV_NAMES[seen.pov]}.${seen.quote ? ` It says: “${seen.quote}”` : ''}` : `“${seen.presetName}” doesn’t say, so Paige writes ${POV_NAMES[FALLBACK_POV]}.`;
   };
+  playMode.addEventListener('change', showPov);
   pov.addEventListener('change', showPov); presetPick.addEventListener('change', showPov);
   checkAgain.addEventListener('click', () => void act(async () => {
     povFound.textContent = 'Reading your preset…';
@@ -1436,7 +1489,7 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
   views.settings.append(settingsScroll);
   saveSettings.addEventListener('click', () => void act(async () => {
     if (pov.value === 'preset') povFound.textContent = 'Reading your preset…';
-    const saved = await rpc.request<Settings>('saveSettings', { connectionId: connection.value, thinking: thinking.value, perspective: pov.value, presetId: presetPick.value, aboutMe: aboutMe.value });
+    const saved = await rpc.request<Settings>('saveSettings', { ...playOptions(), thinking: thinking.value, perspective: pov.value, aboutMe: aboutMe.value });
     aboutMe.value = saved.aboutMe; countAbout();
     if (snapshot) snapshot.settings = saved;
     showPov();
@@ -1467,6 +1520,7 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
   async function talk(action: 'send' | 'retry', text?: string, dryRun = false, review?: Review) {
     if (busy || closed || remoteBusy) return;
     busy = true;
+    if (action === 'retry') review = [...(session?.turns ?? [])].reverse().find(t => t.role === 'user')?.review;
     const picture = action === 'send' && !review ? pendingPicture : null;
     if (action === 'send' && session) {
       const local = picture ? { id: `local-${Date.now()}`, mime: picture.mime } : undefined;
@@ -1487,7 +1541,14 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     if (matchMedia?.('(pointer: coarse)').matches) box.blur();
     update(); notify('');
     try {
-      const result = await rpc.request<{ session: Session; stopped: boolean; cutOff: boolean }>(action, action === 'send' ? { text, review, ...(picture ? { picture: { data: picture.data, mime: picture.mime } } : {}), ...(dryRun ? { dryRun: true } : {}) } : {}, partial => {
+      let profile = {};
+      if (review === 'play' && snapshot) {
+        lookingUp = new AbortController();
+        profile = { playContext: await playContext(ctx, snapshot, snapshot.settings, lookingUp.signal) };
+        if (closed || lookingUp.signal.aborted) throw new Error('Stopped.');
+        lookingUp = undefined;
+      }
+      const result = await rpc.request<{ session: Session; stopped: boolean; cutOff: boolean }>(action, action === 'send' ? { text, review, ...profile, ...(picture ? { picture: { data: picture.data, mime: picture.mime } } : {}), ...(dryRun ? { dryRun: true } : {}) } : profile, partial => {
         if (!streaming) return;
         const keep = log.scrollTop;
         streaming.text = partial; streaming.node.replaceChildren(); message(streaming.node, partial, true);
@@ -1502,7 +1563,7 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
       if (picture && !/press Retry/.test(e instanceof Error ? e.message : '')) { pendingPicture = picture; showPending(); }
       try { const fresh = await rpc.request<Snapshot>('snapshot'); snapshot = fresh; session = fresh.session; } catch { /* keep what we have */ }
     } finally {
-      streaming = null; busy = false;
+      lookingUp = undefined; streaming = null; busy = false;
       if (!closed) render();
     }
   }
@@ -1575,7 +1636,7 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
         if (turn.dryRun) node.append(el('div', turn.dryRun.tokens ? `What the model sees: “${turn.dryRun.chatName}”, about ${turn.dryRun.tokens.toLocaleString()} tokens` : 'What the model sees: building it…', 'pg-dry-chip'));
         if (turn.content) node.append(document.createTextNode(turn.content));
       } else {
-        if (turn.review) node.append(el('div', turn.review === 'play' ? 'Simulation · estimated opening · no live preset' : 'Review · notebook unchanged', 'pg-dry-chip'));
+        if (turn.review) node.append(el('div', turn.review === 'play' ? 'Simulation · estimated opening · ' + (turn.playLabel || 'Quick · no preset') : 'Review · notebook unchanged', 'pg-dry-chip'));
         message(node, turn.content);
         if (turn.saved?.length) node.append(el('div', turn.saved.join(', ') + (session!.card && turn.at > session!.card.savedAt ? '. Saved to notebook — not on the card yet.' : '. Saved to notebook.'), 'pg-saved'));
         if (turn.usage) node.append(el('div', usageLine(turn.usage), 'pg-usage'));
@@ -1906,7 +1967,19 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     presetPick.replaceChildren(el('option', snapshot.defaultPreset ? `${snapshot.defaultPreset.name || 'Unnamed'} (on my default connection)` : 'The one on my default connection'));
     (presetPick.firstChild as HTMLOptionElement).value = '';
     for (const p of snapshot.presets) { const o = el('option', p.name); o.value = p.id; presetPick.append(o); }
-    pov.value = snapshot.settings.perspective as PovSetting; presetPick.value = snapshot.settings.presetId;
+    storyConnection.replaceChildren(el('option', 'Same as Paige'));
+    (storyConnection.firstChild as HTMLOptionElement).value = '';
+    for (const option of [...connection.options].slice(1)) storyConnection.append(option.cloneNode(true));
+    const preserve = (select: HTMLSelectElement, value: string) => {
+      if (value && ![...select.options].some(o => o.value === value)) {
+        const missing = el('option', 'Unavailable · choose another'); missing.value = value; select.append(missing);
+      }
+      select.value = value;
+    };
+    preserve(storyConnection, snapshot.settings.storyConnectionId || '');
+    preserve(presetPick, snapshot.settings.presetId);
+    playMode.value = snapshot.settings.playMode ?? (snapshot.settings.presetId ? 'preset' : snapshot.permissions.presets ? 'active' : 'quick');
+    pov.value = snapshot.settings.perspective as PovSetting;
     aboutMe.value = snapshot.settings.aboutMe; countAbout();
     showPov();
     renderLog(true); renderSheet(); update();
@@ -1921,7 +1994,7 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
   busy = true; update();
   void load().catch(e => notify(e instanceof Error ? e.message : 'Paige couldn’t load.', true)).finally(() => { busy = false; if (!closed) update(); });
 
-  return () => { closed = true; stopCast(); document.removeEventListener('keydown', onKey); offActivate(); const openModal = modal; modal = null; openModal?.dismiss(); view?.removeEventListener('resize', fitSoon); view?.removeEventListener('scroll', fit); window.removeEventListener('resize', fitSoon); window.removeEventListener('lumiverse:keyboard-viewport', fitSoon); seen?.disconnect(); fitTimers.forEach(clearTimeout); if (castTimer) clearInterval(castTimer); if (armed) clearTimeout(armed); rpc.destroy(); removeStyle(); tab.destroy(); };
+  return () => { closed = true; lookingUp?.abort(); stopCast(); document.removeEventListener('keydown', onKey); offActivate(); const openModal = modal; modal = null; openModal?.dismiss(); view?.removeEventListener('resize', fitSoon); view?.removeEventListener('scroll', fit); window.removeEventListener('resize', fitSoon); window.removeEventListener('lumiverse:keyboard-viewport', fitSoon); seen?.disconnect(); fitTimers.forEach(clearTimeout); if (castTimer) clearInterval(castTimer); if (armed) clearTimeout(armed); rpc.destroy(); removeStyle(); tab.destroy(); };
 }
 
 /** Shrinks a picture to at most 1280 pixels on its long side as a JPEG, so it's quick to send and store. */

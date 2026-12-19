@@ -1,3 +1,90 @@
+// src/contracts.ts
+var ABOUT_MAX = 4000;
+var REACHES = ["recent", "more", "lots", "all"];
+var REACH_NAMES = { recent: "Recent", more: "More", lots: "A lot", all: "Whole chat" };
+var record = (v) => v && typeof v === "object" && !Array.isArray(v) ? v : {};
+
+// src/play-profile.ts
+async function playContext(ctx, snapshot, settings, signal) {
+  if (!snapshot.permissions.presets || settings.playMode === "quick")
+    return {};
+  const read = (key) => {
+    try {
+      return ctx.state?.get(key);
+    } catch {
+      return;
+    }
+  };
+  const id = (v) => typeof v === "string" && v.length <= 100 ? v : "";
+  const activeId = id(read("loom.activePresetId"));
+  const result = { activeId };
+  const preset = settings.playMode === "active" || !settings.playMode && !settings.presetId ? activeId || snapshot.defaultPreset?.id : settings.presetId || snapshot.defaultPreset?.id;
+  if (!preset)
+    return result;
+  const persona = snapshot.permissions.personas && id(read("persona.activeId"));
+  const activeConnection = id(record(read("connections.active")).activeProfileId);
+  const connection = settings.storyConnectionId || activeConnection || settings.connectionId;
+  const abort = new AbortController;
+  const cancel = () => abort.abort();
+  signal?.addEventListener("abort", cancel);
+  const timer = setTimeout(cancel, 5000);
+  async function get(path, optional = false) {
+    const response = await fetch("/api/v1/preset-profiles/" + path, {
+      mode: "same-origin",
+      credentials: "same-origin",
+      redirect: "error",
+      cache: "no-store",
+      headers: { Accept: "application/json" },
+      signal: abort.signal
+    });
+    if (optional && response.status === 404)
+      return null;
+    if (!response.ok)
+      throw new Error;
+    return record(await response.json());
+  }
+  try {
+    const chat = snapshot.permissions.chats && ctx.getActiveChat?.().chatId;
+    const params = new URLSearchParams({ preset_id: preset });
+    if (chat) {
+      if (activeConnection || connection)
+        params.set("connection_id", activeConnection || connection);
+      if (persona)
+        params.set("persona_id", persona);
+      const resolved = await get("resolve/" + encodeURIComponent(chat) + "?" + params);
+      if (!resolved?.source)
+        throw new Error;
+      result.source = String(resolved.source);
+      if (record(resolved.binding).preset_id === preset)
+        result.binding = resolved.binding;
+      return result;
+    }
+    let linked = false;
+    for (const [source, path] of [
+      ["persona", persona && "persona/" + encodeURIComponent(persona)],
+      ["connection", connection && "connection/" + encodeURIComponent(connection)],
+      ["defaults", "defaults?" + params]
+    ]) {
+      if (!path || linked && source !== "defaults")
+        continue;
+      const binding = await get(path, true);
+      if (binding?.preset_id !== preset)
+        continue;
+      if (binding.linked_to_defaults && source !== "defaults") {
+        linked = true;
+        continue;
+      }
+      return { ...result, source, binding };
+    }
+    return { ...result, source: "none" };
+  } catch {
+    return { ...result, unavailable: true };
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", cancel);
+  }
+}
+
 // src/safe-id.ts
 var HEX = "0123456789abcdef";
 function uuid() {
@@ -1615,11 +1702,6 @@ function renderWeightMeter(blocks) {
   return box;
 }
 
-// src/contracts.ts
-var ABOUT_MAX = 4000;
-var REACHES = ["recent", "more", "lots", "all"];
-var REACH_NAMES = { recent: "Recent", more: "More", lots: "A lot", all: "Whole chat" };
-
 // src/perspective.ts
 var POVS = ["3rd-limited", "3rd-close", "2nd", "1st"];
 var POV_SETTINGS = ["preset", ...POVS];
@@ -3142,7 +3224,11 @@ function setup(ctx, options = {}) {
     }
   });
   sendButton.addEventListener("click", () => void sendText(box.value));
-  stopButton.addEventListener("click", () => void rpc.request("stop").catch(() => {}));
+  let lookingUp;
+  stopButton.addEventListener("click", () => {
+    lookingUp?.abort();
+    rpc.request("stop").catch(() => {});
+  });
   retryButton.addEventListener("click", () => void talk("retry"));
   const sheetScroll = el("div", undefined, "pg-scroll pg-page");
   const pieces = el("div");
@@ -3310,7 +3396,7 @@ function setup(ctx, options = {}) {
     }
   });
   decisions.append(decisionLabel, choices, keepLabel, choiceActions, decisionStatus);
-  checks.append(el("h3", "Review with Paige"), el("p", "Suggestions only. Playtest uses two calls to Paige’s model. Other checks use one each.", "pg-note"), reviewRow, decisions);
+  checks.append(el("h3", "Review with Paige"), el("p", "Playtest runs the scene, then Paige reviews it. Two calls. Choose the preset and story model in Settings. Other checks use one call.", "pg-note"), reviewRow, decisions);
   sheetScroll.append(checks, pieces, make);
   views.sheet.append(sheetScroll);
   makeButton.addEventListener("click", () => void act(async () => {
@@ -3558,8 +3644,9 @@ function setup(ctx, options = {}) {
       notify("Started over. The old chat is kept in Paige’s storage, and cards you already made are still in Lumiverse.");
     }));
   });
-  settingsScroll.append(field("Model connection", connection, "The model Paige talks with. It doesn’t have to be your story model."), field("Thinking", thinking, "How long the model thinks before each reply. Light keeps Paige quick."), aboutField, el("div", undefined, "pg-row"), settingsStatus, el("hr"), el("p", "Planning a card in a cheaper chat first? Copy this brief into it. It says where the card gets played and asks for the plan in the shape Paige reads. Paste the plan back here, starting “PLAN FOR PAIGE”.", "pg-note"), el("div", undefined, "pg-row pg-brief"), briefText, briefStatus, el("hr"), el("p", "Save the whole chat and notebook as a file, so a long session is never lost, even if you reinstall Paige. Load it back in any time to pick up where you left off.", "pg-note"), el("div", undefined, "pg-row pg-backup"), confirmRow, backupStatus, picker, el("p", "Paige and her interview are by Deiomo (deiomo.github.io), used with permission.", "pg-note pg-credit"));
-  settingsScroll.children[2].append(saveSettings);
+  const saveRow = el("div", undefined, "pg-row");
+  saveRow.append(saveSettings);
+  settingsScroll.append(field("Model connection", connection, "The model Paige talks with. It doesn’t have to be your story model."), field("Thinking", thinking, "How long the model thinks before each reply. Light keeps Paige quick."), aboutField, saveRow, settingsStatus, el("hr"), el("p", "Planning a card in a cheaper chat first? Copy this brief into it. It says where the card gets played and asks for the plan in the shape Paige reads. Paste the plan back here, starting “PLAN FOR PAIGE”.", "pg-note"), el("div", undefined, "pg-row pg-brief"), briefText, briefStatus, el("hr"), el("p", "Save the whole chat and notebook as a file, so a long session is never lost, even if you reinstall Paige. Load it back in any time to pick up where you left off.", "pg-note"), el("div", undefined, "pg-row pg-backup"), confirmRow, backupStatus, picker, el("p", "Paige and her interview are by Deiomo (deiomo.github.io), used with permission.", "pg-note pg-credit"));
   settingsScroll.querySelector(".pg-brief")?.append(copyBrief);
   const pov = el("select");
   {
@@ -3576,14 +3663,75 @@ function setup(ctx, options = {}) {
   const povFound = el("div", "", "pg-note pg-pov-found");
   const checkAgain = el("button", "Read it again", "pg-btn");
   checkAgain.type = "button";
-  const presetField = field("Main chat preset", presetPick, "The preset you play with. Paige reads it once to see how it writes, and again only when it changes.");
+  const presetField = field("Story preset", presetPick, "");
+  const playMode = el("select");
+  for (const [key, label] of [["active", "Follow the active Lumi preset"], ["preset", "Use story preset"], ["quick", "Quick · no preset"]]) {
+    const option = el("option", label);
+    option.value = key;
+    playMode.append(option);
+  }
+  const playField = field("Opening playtest", playMode, "Follow uses the default connection’s preset if Lumi has no active selection. Quick uses Paige’s connection.");
+  const storyConnection = el("select");
+  const storyField = field("Playtest connection", storyConnection, "Receives the draft opening and preset. Paige reviews the simulated replies on her own connection.");
+  const previewPlay = el("button", "View active settings", "pg-btn");
+  previewPlay.type = "button";
+  const previewBox = el("div", undefined, "pg-preview");
+  previewBox.hidden = true;
+  previewBox.setAttribute("aria-live", "polite");
+  const playInfo = el("p", "Each test reads saved prompt variables again. Keep the matching Lumi chat open for chat or character profiles. Opening triggers are estimated. No live history or Grimoire.", "pg-note");
+  const playOptions = () => ({
+    playMode: playMode.value,
+    storyConnectionId: storyConnection.value,
+    connectionId: connection.value,
+    presetId: presetPick.value
+  });
+  let previewRevision = 0;
+  for (const select of [connection, storyConnection, playMode, presetPick])
+    select.addEventListener("change", () => {
+      previewRevision++;
+      previewBox.replaceChildren();
+      previewBox.hidden = true;
+    });
+  previewPlay.addEventListener("click", async () => {
+    if (!snapshot)
+      return;
+    const revision = ++previewRevision, opts = { ...snapshot.settings, ...playOptions() };
+    previewBox.hidden = false;
+    previewBox.textContent = "Reading saved settings…";
+    try {
+      const context = await playContext(ctx, snapshot, opts);
+      if (closed || revision !== previewRevision)
+        return;
+      const info = await rpc.request("previewPlay", { ...playOptions(), playContext: context });
+      if (closed || revision !== previewRevision)
+        return;
+      previewBox.replaceChildren(el("p", info.label));
+      for (const warning of info.warnings)
+        previewBox.append(el("p", warning, "pg-note"));
+      if (info.blocks.length) {
+        previewBox.append(el("p", "Saved choices and defaults · " + info.variables.length, "pg-note"), el("pre", info.variables.join(`
+`) || "No variables defined."));
+        const details = el("details");
+        details.append(el("summary", "Enabled blocks · " + info.blocks.length), el("pre", info.blocks.join(`
+`)));
+        previewBox.append(details);
+      }
+    } catch (e) {
+      if (revision === previewRevision)
+        previewBox.textContent = e instanceof Error ? e.message : "Couldn’t read this preset.";
+    }
+  });
   const povRow = el("div", undefined, "pg-row");
   povRow.append(povFound, checkAgain);
-  settingsScroll.children[2].before(field("First messages are written in", pov, "How Paige narrates the first messages she writes. Third person from the outside never shows the main character’s private thoughts."), presetField, povRow);
+  aboutField.before(field("First messages are written in", pov, "How Paige narrates the first messages she writes. Third person from the outside never shows the main character’s private thoughts."), presetField, povRow, playField, storyField, playInfo, previewPlay, previewBox);
   const showPov = () => {
     const matching = pov.value === "preset";
-    presetField.hidden = !matching;
+    const pinned = playMode.value === "preset";
+    presetField.querySelector("span").textContent = pinned ? "Story preset" : "First-message preset";
+    presetField.querySelector("small").textContent = pinned ? matching ? "Paige uses this for perspective and playtests." : "Paige uses this for playtests." : "Only affects how Paige writes first messages.";
+    presetField.hidden = !matching && playMode.value !== "preset";
     povRow.hidden = !matching;
+    storyField.hidden = playInfo.hidden = playMode.value === "quick";
     if (!matching || !snapshot)
       return;
     if (!snapshot.permissions.presets) {
@@ -3601,6 +3749,7 @@ function setup(ctx, options = {}) {
     else
       povFound.textContent = seen.pov ? `“${seen.presetName}” writes in ${POV_NAMES[seen.pov]}.${seen.quote ? ` It says: “${seen.quote}”` : ""}` : `“${seen.presetName}” doesn’t say, so Paige writes ${POV_NAMES[FALLBACK_POV]}.`;
   };
+  playMode.addEventListener("change", showPov);
   pov.addEventListener("change", showPov);
   presetPick.addEventListener("change", showPov);
   checkAgain.addEventListener("click", () => void act(async () => {
@@ -3615,7 +3764,7 @@ function setup(ctx, options = {}) {
   saveSettings.addEventListener("click", () => void act(async () => {
     if (pov.value === "preset")
       povFound.textContent = "Reading your preset…";
-    const saved = await rpc.request("saveSettings", { connectionId: connection.value, thinking: thinking.value, perspective: pov.value, presetId: presetPick.value, aboutMe: aboutMe.value });
+    const saved = await rpc.request("saveSettings", { ...playOptions(), thinking: thinking.value, perspective: pov.value, aboutMe: aboutMe.value });
     aboutMe.value = saved.aboutMe;
     countAbout();
     if (snapshot)
@@ -3678,6 +3827,8 @@ function setup(ctx, options = {}) {
     if (busy || closed || remoteBusy)
       return;
     busy = true;
+    if (action === "retry")
+      review = [...session?.turns ?? []].reverse().find((t) => t.role === "user")?.review;
     const picture = action === "send" && !review ? pendingPicture : null;
     if (action === "send" && session) {
       const local = picture ? { id: `local-${Date.now()}`, mime: picture.mime } : undefined;
@@ -3710,7 +3861,15 @@ function setup(ctx, options = {}) {
     update();
     notify("");
     try {
-      const result = await rpc.request(action, action === "send" ? { text, review, ...picture ? { picture: { data: picture.data, mime: picture.mime } } : {}, ...dryRun ? { dryRun: true } : {} } : {}, (partial) => {
+      let profile = {};
+      if (review === "play" && snapshot) {
+        lookingUp = new AbortController;
+        profile = { playContext: await playContext(ctx, snapshot, snapshot.settings, lookingUp.signal) };
+        if (closed || lookingUp.signal.aborted)
+          throw new Error("Stopped.");
+        lookingUp = undefined;
+      }
+      const result = await rpc.request(action, action === "send" ? { text, review, ...profile, ...picture ? { picture: { data: picture.data, mime: picture.mime } } : {}, ...dryRun ? { dryRun: true } : {} } : profile, (partial) => {
         if (!streaming)
           return;
         const keep = log.scrollTop;
@@ -3741,6 +3900,7 @@ function setup(ctx, options = {}) {
         session = fresh.session;
       } catch {}
     } finally {
+      lookingUp = undefined;
       streaming = null;
       busy = false;
       if (!closed)
@@ -3857,7 +4017,7 @@ function setup(ctx, options = {}) {
           node.append(document.createTextNode(turn.content));
       } else {
         if (turn.review)
-          node.append(el("div", turn.review === "play" ? "Simulation · estimated opening · no live preset" : "Review · notebook unchanged", "pg-dry-chip"));
+          node.append(el("div", turn.review === "play" ? "Simulation · estimated opening · " + (turn.playLabel || "Quick · no preset") : "Review · notebook unchanged", "pg-dry-chip"));
         message(node, turn.content);
         if (turn.saved?.length)
           node.append(el("div", turn.saved.join(", ") + (session.card && turn.at > session.card.savedAt ? ". Saved to notebook — not on the card yet." : ". Saved to notebook."), "pg-saved"));
@@ -4319,8 +4479,22 @@ function setup(ctx, options = {}) {
       o.value = p.id;
       presetPick.append(o);
     }
+    storyConnection.replaceChildren(el("option", "Same as Paige"));
+    storyConnection.firstChild.value = "";
+    for (const option of [...connection.options].slice(1))
+      storyConnection.append(option.cloneNode(true));
+    const preserve = (select, value) => {
+      if (value && ![...select.options].some((o) => o.value === value)) {
+        const missing = el("option", "Unavailable · choose another");
+        missing.value = value;
+        select.append(missing);
+      }
+      select.value = value;
+    };
+    preserve(storyConnection, snapshot.settings.storyConnectionId || "");
+    preserve(presetPick, snapshot.settings.presetId);
+    playMode.value = snapshot.settings.playMode ?? (snapshot.settings.presetId ? "preset" : snapshot.permissions.presets ? "active" : "quick");
     pov.value = snapshot.settings.perspective;
-    presetPick.value = snapshot.settings.presetId;
     aboutMe.value = snapshot.settings.aboutMe;
     countAbout();
     showPov();
@@ -4351,6 +4525,7 @@ function setup(ctx, options = {}) {
   });
   return () => {
     closed = true;
+    lookingUp?.abort();
     stopCast();
     document.removeEventListener("keydown", onKey);
     offActivate();

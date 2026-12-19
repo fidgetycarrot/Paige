@@ -1,3 +1,4 @@
+import { presetTrial, type PlayPreview } from './playtest';
 import { isReview, opening, PLAY_SYSTEM, reviewRules, reviewText } from './review';
 import type { SpindleAPI, GenerationRequestDTO } from 'lumiverse-spindle-types';
 import { isDecisions, BLOCK_TYPES, lookHash, PAIR_NOTE, type EntryPlan, looksFrom, lookStatus, parseBlocks, planCard, rememberLines, unfinishedPiece, upsertBlocks, type Block, type BlockType, type Mode } from './blocks';
@@ -11,6 +12,7 @@ import { ABOUT_MAX, PICTURE_MAX_BYTES, PICTURE_MIMES, record, type PictureMime, 
 import { uuid } from './safe-id';
 import { DETECT_SYSTEM, FALLBACK_POV, parseDetection, perspectiveRule, POV_NAMES, POV_SETTINGS, POVS, presetText, type Pov, type PovSetting } from './perspective';
 
+const playModeOf = (value: unknown) => value === 'active' || value === 'preset' || value === 'quick' ? value : undefined;
 const DEFAULTS: Settings = { connectionId: '', thinking: 'light', perspective: 'preset', presetId: '', aboutMe: '' };
 const aboutMeIn = (v: string) => {
   const note = v.replace(/\r/g, '').replace(/\n{3,}/g, '\n\n').trim();
@@ -104,7 +106,7 @@ function readSession(value: unknown): Session | null {
   };
   const turns: Turn[] = v.turns.filter(t => record(t).role === 'user' || record(t).role === 'assistant').map(t => {
     const r = record(t);
-    return { role: r.role as Turn['role'], ...(isReview(r.review) ? { review: r.review } : {}), content: String(r.content ?? ''), at: Number(r.at) || 0, ...(Array.isArray(r.saved) ? { saved: r.saved.map(String).slice(0, 40) } : {}), ...cutOf(r.cut), ...rememberOf(r.remember), ...pictureOf(r.picture), ...dryRunOf(r.dryRun) };
+    return { role: r.role as Turn['role'], ...(typeof r.playLabel === 'string' ? { playLabel: r.playLabel.slice(0, 650) } : {}), ...(isReview(r.review) ? { review: r.review } : {}), content: String(r.content ?? ''), at: Number(r.at) || 0, ...(Array.isArray(r.saved) ? { saved: r.saved.map(String).slice(0, 40) } : {}), ...cutOf(r.cut), ...rememberOf(r.remember), ...pictureOf(r.picture), ...dryRunOf(r.dryRun) };
   });
   const blocks: Block[] = v.blocks.map(b => record(b)).filter(b => typeof b.id === 'string' && (BLOCK_TYPES as readonly string[]).includes(String(b.type))).map(b => ({
     id: String(b.id), type: b.type as BlockType, name: String(b.name ?? ''), body: String(b.body ?? ''), updatedAt: Number(b.updatedAt) || 0,
@@ -154,6 +156,8 @@ export function setupBackend(api: SpindleAPI) {
         state.settings = {
           connectionId: typeof saved.connectionId === 'string' ? saved.connectionId.slice(0, 100) : '', thinking: THINKING.includes(saved.thinking as Thinking) ? saved.thinking as Thinking : 'light',
           perspective: POV_SETTINGS.includes(saved.perspective as PovSetting) ? saved.perspective as PovSetting : 'preset',
+          playMode: playModeOf(saved.playMode),
+          storyConnectionId: typeof saved.storyConnectionId === 'string' ? saved.storyConnectionId.slice(0, 100) : '',
           presetId: typeof saved.presetId === 'string' ? saved.presetId.slice(0, 100) : '',
           aboutMe: typeof saved.aboutMe === 'string' ? saved.aboutMe.slice(0, ABOUT_MAX) : '',
           ...(saved.pairTipShown === true ? { pairTipShown: true } : {}),
@@ -185,11 +189,47 @@ export function setupBackend(api: SpindleAPI) {
         } satisfies Snapshot;
       }
       if (r.action === 'stop') { state.job?.abort(); return true; }
+      async function preparePlay(opts: Settings) {
+        const context = record(input.playContext);
+        const follow = opts.playMode === 'active' || (!opts.playMode && !opts.presetId);
+        const quick = opts.playMode === 'quick' || (!opts.playMode && !opts.presetId && !api.permissions.has('presets'));
+        const id = (!quick && opts.storyConnectionId) || opts.connectionId;
+        if (!id) throw new Error('Pick a model connection first.');
+        const story = await api.connections.get(id, userId);
+        if (!story) throw new Error('That story connection is gone. Pick another one under Settings.');
+        if (quick) {
+          const preview: PlayPreview = { label: 'Quick · ' + story.name, blocks: [], variables: [], warnings: [] };
+          return { story, preview, messages: [{ role: 'system' as const, content: PLAY_SYSTEM }, { role: 'user' as const, content: opening(session().blocks) }], parameters: { max_tokens: 1800 } };
+        }
+        if (!api.permissions.has('presets')) throw new Error('Grant Paige the presets permission in Extensions or choose Quick.');
+        let presetId = follow ? text(context.activeId ?? '', 'active preset', 100) : opts.presetId;
+        if (!presetId) presetId = (await api.connections.list(userId)).find(c => c.is_default)?.preset_id ?? '';
+        if (!presetId) throw new Error('Pick a story preset under Settings or choose Quick.');
+        const preset = await api.presets.get(presetId, userId).catch(() => null);
+        if (!preset || preset.id !== presetId) throw new Error('That story preset is unavailable. Pick another in Settings or choose Quick.');
+        const prompt_order = preset.prompt_order?.length ? preset.prompt_order : await api.presets.blocks.list(presetId, userId).catch(() => []);
+        const trial = await presetTrial(api, userId, { ...preset, prompt_order }, session().blocks, context, story.name);
+        if (!api.permissions.has('chats')) trial.preview.warnings.push('Grant chats access to check the open chat’s profile.');
+        if (follow && !context.activeId) trial.preview.warnings.unshift('Active preset unavailable. Using the default connection’s preset.');
+        return { story, ...trial };
+      }
+      if (r.action === 'previewPlay') {
+        const preview = await preparePlay({
+          ...settings, playMode: playModeOf(input.playMode) ?? settings.playMode,
+          connectionId: text(input.connectionId ?? settings.connectionId, 'connection', 100),
+          storyConnectionId: text(input.storyConnectionId ?? settings.storyConnectionId ?? '', 'story connection', 100),
+          presetId: text(input.presetId ?? settings.presetId, 'preset', 100),
+        });
+        return preview.preview;
+      }
       if (r.action === 'saveSettings') {
         const connectionId = text(input.connectionId ?? '', 'connection', 100);
         if (connectionId && !await api.connections.get(connectionId, userId)) throw new Error('That connection is gone. Pick another one.');
+        const storyConnectionId = text(input.storyConnectionId ?? settings.storyConnectionId ?? '', 'story connection', 100);
+        const playMode = playModeOf(input.playMode) ?? settings.playMode;
+        if (playMode !== 'quick' && storyConnectionId && !await api.connections.get(storyConnectionId, userId)) throw new Error('That story connection is gone. Pick another one.');
         state.settings = {
-          ...settings, connectionId, thinking: THINKING.includes(input.thinking as Thinking) ? input.thinking as Thinking : settings.thinking,
+          ...settings, connectionId, storyConnectionId, playMode, thinking: THINKING.includes(input.thinking as Thinking) ? input.thinking as Thinking : settings.thinking,
           perspective: POV_SETTINGS.includes(input.perspective as PovSetting) ? input.perspective as PovSetting : settings.perspective,
           presetId: typeof input.presetId === 'string' ? text(input.presetId, 'preset', 100) : settings.presetId,
           aboutMe: typeof input.aboutMe === 'string' ? aboutMeIn(input.aboutMe) : settings.aboutMe,
@@ -421,17 +461,20 @@ export function setupBackend(api: SpindleAPI) {
         const timer = setTimeout(() => controller.abort(), 300_000);
         let written = '';
         try {
-          let samples = '', simulationUsage: Turn['usage'];
+          let samples = '', playLabel = '', withPreset = false, simulationUsage: Turn['usage'];
           if (review === 'play') {
             const scene = opening(current.blocks);
             if (!scene.trim()) throw new Error('The playtest needs a character, a scenario or a kept greeting.');
             if (scene.length > 90000) throw new Error('This opening exceeds 90,000 characters. Shorten the active entries before playtesting.');
+            const { story, messages, parameters, preview } = await preparePlay(settings);
+            if (controller.signal.aborted) throw Object.assign(new Error('Stopped.'), { name: 'AbortError' });
+            withPreset = preview.blocks.length > 0;
+            playLabel = [preview.label, ...preview.warnings].join(' · ');
             const trial: GenerationRequestDTO & { provider: string; model: string } = {
-              type: 'raw', connection_id: connection.id, provider: connection.provider, model: connection.model, userId,
-              messages: [{ role: 'system', content: PLAY_SYSTEM }, { role: 'user', content: scene }],
-              parameters: { max_tokens: 1800 }, signal: controller.signal,
+              type: 'raw', connection_id: story.id, provider: story.provider, model: story.model, userId,
+              messages, parameters, signal: controller.signal,
             };
-            const simulation = record(await api.generate.raw(trial).catch((e: unknown) => { if (controller.signal.aborted) throw Object.assign(new Error('Stopped.'), { name: 'AbortError' }); throw generationError(e, connection.provider, connection.model, false); }));
+            const simulation = record(await api.generate.raw(trial).catch((e: unknown) => { if (controller.signal.aborted) throw Object.assign(new Error('Stopped.'), { name: 'AbortError' }); throw generationError(e, story.provider, story.model, false); }));
             if (controller.signal.aborted) throw Object.assign(new Error('Stopped.'), { name: 'AbortError' });
             samples = String(simulation.content ?? '').trim().slice(0, 10000);
             if (!samples) throw new Error('The simulation returned no text. Retry or choose another connection.');
@@ -443,7 +486,7 @@ export function setupBackend(api: SpindleAPI) {
           const request: GenerationRequestDTO & { provider: string; model: string } = {
             type: 'raw', connection_id: connection.id, provider: connection.provider, model: connection.model, userId,
             messages: buildMessages({
-              review: review ? reviewRules(review, current.blocks) : undefined,
+              review: review ? reviewRules(review, current.blocks, withPreset) : undefined,
               cache: cacheFor(connection.provider, connection.model), mode: current.mode, blocks: current.blocks, turns,
               perspective: review ? undefined : await perspectiveFor(false).catch(() => perspectiveRule(FALLBACK_POV, 'default')),
               fixing: current.source?.name, aboutMe: settings.aboutMe,
@@ -486,7 +529,7 @@ export function setupBackend(api: SpindleAPI) {
           const known = state.settings!.aboutMe.split('\n').map(l => l.replace(/^[-*•]\s*/, ''));
           const remember = (review && review !== 'learn' ? [] : rememberLines(written)).filter(l => !known.some(k => sameLine(k, l))).slice(0, 1).map(text => ({ text, state: 'open' as const }));
           if (review) written = reviewText(written) || (remember.length ? 'A possible preference for you to review.' : 'No review text came back. Your notebook is unchanged.');
-          current.turns.push({ role: 'assistant', ...(review ? { review } : {}), content: written.trim(), at: Date.now(), ...(saved.length ? { saved } : {}), ...(cut ? { cut } : {}), ...(remember.length ? { remember } : {}), ...(usage ? { usage } : {}) });
+          current.turns.push({ role: 'assistant', ...(playLabel ? { playLabel } : {}), ...(review ? { review } : {}), content: written.trim(), at: Date.now(), ...(saved.length ? { saved } : {}), ...(cut ? { cut } : {}), ...(remember.length ? { remember } : {}), ...(usage ? { usage } : {}) });
           await persist();
           return { session: current, stopped: why === 'stopped', cutOff: why === 'length' || why === 'unfinished' };
         } finally {

@@ -10,6 +10,8 @@ export interface Settings {
   perspective: PovSetting;
   /** The main chat preset; empty means the one on the default connection. */
   presetId: string;
+  playMode?: 'active' | 'preset' | 'quick';
+  storyConnectionId?: string;
   /** What Paige last read from that preset, so it's only read again when the preset changes. */
   detected?: { presetId: string; presetName: string; presetUpdatedAt: number; pov: Pov | null; quote: string };
   /** What Paige knows about the user's tastes. They wrote it or approved every line. */
@@ -21,6 +23,7 @@ export interface Settings {
 export const ABOUT_MAX = 4000;
 
 export interface Turn {
+  playLabel?: string;
   review?: import('./review').Review;
   role: 'user' | 'assistant'; content: string; at: number; /** What this reply put on the Sheet, for the little note under it. */ saved?: string[];
   /** Tokens this reply cost, as the provider reported them: in (of which cached, when it says) and out. */

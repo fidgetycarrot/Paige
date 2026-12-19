@@ -79,12 +79,22 @@ If a reply ends before Paige finishes (it hits the length limit, or breaks off i
 
 Open **Notebook** and choose a check. Paige replies in Chat. These buttons leave your dossiers and card alone, even if the model returns a replacement piece. Ask Paige to apply any edits you like in a normal message.
 
-- **Playtest the opening** uses two calls on Paige’s connection. The first tries waiting, refusing and focusing on someone or asking for context. The second reports what worked and where the scene stalled. It starts with the first kept greeting or falls back to the scenario. Paige estimates active entries from literal whole-word matches. Live lorebook settings, recursion, the story preset and Grimoire can change the result. The simulated replies go to the review call only. Paige saves the review in Chat.
+- **Playtest the opening** uses two calls. The story model tries waiting, refusing and focusing on someone or asking for context. Paige reviews those replies on her own connection and reports where the scene works or stalls. Chat keeps her review and the settings label. Simulated replies are only passed to the review call.
 - **Check the cast** looks for people who react alike, conflicts that never lead to action and characters who drop their goals too easily.
 - **Slim this card down** proposes specific cuts to repetition and estimates the savings. Paige is instructed to keep your cast, explicit details, language, limits and mechanics intact. She uses your chosen balance of plot and intimacy.
 - **Learn from this chat** appears after you bring a card back and enable **Let Paige read the roleplay**. It uses the selected chat and reading range. Paige can suggest one lasting preference. **Add** puts it in About me for future cards. **No thanks** leaves it out.
 
 Each check except Playtest uses one model call. Retry repeats the check, including both calls for a playtest.
+
+### Testing with your Lumi preset
+
+1. In Lumi, open the chat you play in, select your preset and save your choices in **Configure Prompt Variables**. Keep that chat open for chat or character profiles. Grant Paige **presets** and **chats** access to read those settings.
+2. In Paige → **Settings** → **Opening playtest**, choose **Follow the active Lumi preset** or **Use story preset** to pin a specific preset. Follow uses the default connection’s preset if Lumi has no active selection. Existing explicit preset selections carry over. **Quick** skips presets and runs both calls on Paige’s connection.
+3. Pick a **Playtest connection** if the story model differs from Paige’s. **View active settings** shows the connection, preset, profile source, variable choices, enabled blocks and warnings without a model call. Save settings, then run **Playtest the opening** in Notebook.
+
+Each playtest and retry reads fresh saved settings. Paige uses Lumi’s same-origin profile API to check for matching overrides. If profile lookup fails or the profile belongs to a different preset, the result flags that Paige used the preset’s own values. If the selected preset itself is unreadable, the test stops. Paige never changes your preset, profile or chat.
+
+This is a draft simulation. Paige builds the opening from your first kept greeting or scenario and estimates which entries fire using whole-word matches. She applies readable preset blocks, saved switches and other prompt variables, common sampler settings and a 1,800-token response cap. Lumi resolves remaining macros in a dry pass. Live history, Grimoire, recursive lore activation, sealed blocks, character tag filters and custom provider request bodies are outside the simulation. Chat-dependent macros and message placement can differ from live play.
 
 Open **Decisions for this card** to review or edit choices Paige records during the interview. **Keep the full cast when trimming** replaces suggestions to cut people with a reminder to keep them. Decisions stay in this session and its backup. Saving a card or a fix leaves them out of the story.
 
@@ -110,7 +120,7 @@ Tick "Also send everyone's looks to LumiCast" before Make my card. Paige sends e
 Only what running inside an extension needed:
 
 - Finished pieces go into the notebook instead of being copied by hand, and the hand-off tells you to check it.
-- No blank preset, empty persona or summarizer workaround; Paige has her own prompt and ignores your preset (except to match its perspective in first messages).
+- Paige uses her own prompt for writing and reviews. She can read your preset for first-message perspective and use it for the playtest simulation.
 - First messages and the new optional persona step come out as pieces the app can pick up.
 - The pointer to the single-character version of Paige is gone from her greeting.
 - The quoted song lyric in her sign-off is now a short reference to it.

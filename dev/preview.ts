@@ -195,7 +195,10 @@ const api = {
   },
   presets: {
     list: async () => ({ data: [{ id: 'p1', name: 'Marinara' }, { id: 'p2', name: 'Celia 4.1' }], total: 2 }),
-    get: async (id: string) => ({ id, name: id === 'p1' ? 'Marinara' : 'Celia 4.1', updated_at: 1, prompt_order: [{ name: 'Style', content: 'Third person limited. Never reveal {{char}}’s inner thoughts.', enabled: true, marker: null }] }),
+    get: async (id: string) => ({ id, name: id === 'p1' ? 'Marinara' : 'Celia 4.1', updated_at: 1,
+      metadata: { promptVariables: { style: { pace: 'Steady' } } },
+      prompt_order: [{ id: 'style', name: 'Style', content: 'Third person limited. Never reveal {{char}}’s inner thoughts. Pace: {{var::pace}}', enabled: true, marker: null,
+        variables: [{ type: 'text', id: 'pace', name: 'pace', label: 'Pace', defaultValue: 'Fast' }] }] }),
     blocks: { list: async () => [] },
   },
   connections: { list: async () => [{ id: 'c1', name: 'Claude Sonnet', provider: 'openrouter', model: 'anthropic/claude-sonnet-4', is_default: true, preset_id: 'p1' }], get: async () => ({ id: 'c1', name: 'Claude Sonnet', provider: 'openrouter', model: 'anthropic/claude-sonnet-4' }) },
@@ -249,6 +252,8 @@ const api = {
 setupBackend(api as never);
 const root = document.getElementById('root')!;
 const ctx = {
+  state: { get: (selector: string) => selector === 'loom.activePresetId' ? 'p2' : null },
+  getActiveChat: () => ({ chatId: 'scene' }),
   sendToBackend: (m: unknown) => { const copy = structuredClone(m); setTimeout(() => listener(copy, 'u1', 's1'), 0); },
   onBackendMessage: (h: (m: unknown) => void) => { panelHandlers.push(h); return () => {}; },
   ui: { registerDrawerTab: () => ({ root, destroy() {}, onActivate: () => () => {} }), mountApp: () => { throw new Error('PERMISSION_DENIED:app_manipulation'); },

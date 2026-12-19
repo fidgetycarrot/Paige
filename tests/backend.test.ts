@@ -34,7 +34,7 @@ function fakeHost(replies: string[], lumicast = true, denied: string[] = []) {
       get: async (id: string) => presets.get(id) ?? null,
       blocks: { list: async () => [] },
     },
-    connections: { list: async () => [{ id: 'c1', name: 'Cheap', provider: 'openrouter', model: 'deepseek', is_default: true, preset_id: 'p1' }], get: async (id: string) => id === 'c1' ? { id: 'c1', name: 'Cheap', provider: 'openrouter', model: 'deepseek' } : null },
+    connections: { list: async () => [{ id: 'c1', name: 'Cheap', provider: 'openrouter', model: 'deepseek', is_default: true, preset_id: 'p1' }], get: async (id: string) => id === 'c1' ? { id: 'c1', name: 'Cheap', provider: 'openrouter', model: 'deepseek' } : id === 'story' ? { id, name: 'Story', provider: 'openrouter', model: 'writer' } : null },
     generate: {
       raw: async (request: { messages: { content: string }[] }) => { raws.push(request); if (request.messages[0].content.includes('Roleplay the cast')) return { content: 'SIM_ONLY' }; return { content: '{"pov": "3rd-limited", "quote": "Never reveal {{char}}’s thoughts"}' }; },
       dryRun: async (input: { chatId: string }) => ({
@@ -472,4 +472,65 @@ test('learning needs opt-in, leaves About me alone until Add, and saving a fix r
   expect(JSON.stringify(host.characters.get('v'))).not.toContain('PRIVATE_DECISION');
   await host.call('setRoleplay', { on: false });
   await expect(host.call('retry')).rejects.toThrow('enable roleplay');
+});
+
+test('playtest uses fresh profile, preset, settings and story connection only for the simulation', async () => {
+  const host = fakeHost(['review one', 'review two', 'review three']);
+  const preset = host.presets.get('p1')!;
+  const style = { tone: 'PRESET_ONLY', level: 2 };
+  Object.assign(preset, { metadata: { promptVariables: { a: style } } });
+  Object.assign(preset.prompt_order[0], {
+    id: 'a', content: '{{.tone}} with {{var::level}} for {{char}}', variables: [
+      { id: 'n', name: 'tone', type: 'text', defaultValue: 'Default' },
+      { id: 'l', name: 'level', type: 'slider', min: 0, max: 5, defaultValue: 3 },
+    ],
+  });
+  Object.assign(preset.prompt_order[1], { id: 'b' });
+  await host.call('saveSettings', { connectionId: 'c1', perspective: '1st', storyConnectionId: 'story', playMode: 'preset', presetId: 'p1' });
+  await host.call('importSession', { backup: { kind: 'paige-backup', version: 1, session: {
+    version: 1, id: 'draft', turns: [], blocks: [
+      { id: '1', type: 'Main character', name: 'Tilda', body: 'An artist.' },
+      { id: '2', type: 'Notes', name: 'Author', body: 'PRIVATE_NOTE' },
+    ],
+  } } });
+  const prompt_variables = { a: { tone: 'PROFILE_ONLY' } };
+  const playContext = { source: 'chat', activeId: 'different', binding: { preset_id: 'p1', block_states: { b: true }, prompt_variables } };
+  const info = await host.call<import('../src/playtest').PlayPreview>('previewPlay', { playContext });
+  expect(info.blocks).toEqual(['Style', 'Off']);
+  expect(info.variables.join(' ')).toContain('PROFILE_ONLY');
+  expect(host.raws).toHaveLength(0);
+  const out = await host.call<Reviewed>('send', { text: 'Playtest', review: 'play', playContext });
+  expect(out.session.turns.at(-1)?.playLabel).toBe('My preset · Story · chat profile');
+  expect(host.raws[0]).toMatchObject({ connection_id: 'story', model: 'writer' });
+  expect(allText(host.raws[0].messages)).toContain('PROFILE_ONLY with 2 for Tilda');
+  expect(allText(host.raws[0].messages)).toContain('Write in first person.');
+  expect(allText(host.raws[0].messages)).not.toContain('PRIVATE_NOTE');
+  expect(host.requests[0]).toMatchObject({ connection_id: 'c1' });
+  expect(JSON.stringify(host.requests[0])).toContain('SIM_ONLY');
+  expect(JSON.stringify(host.requests[0])).not.toContain('PROFILE_ONLY');
+  expect(JSON.stringify([...host.store.values()])).not.toContain('PROFILE_ONLY');
+  style.level = 0;
+  prompt_variables.a.tone = 'Changed';
+  playContext.binding.block_states.b = false;
+  await host.call('retry', { playContext });
+  expect(allText(host.raws[1].messages)).toContain('Changed with 0 for Tilda');
+  expect(allText(host.raws[1].messages)).not.toContain('Write in first person.');
+  playContext.binding.preset_id = 'p2';
+  const retried = await host.call<Reviewed>('retry', { playContext });
+  expect(retried.session.turns.at(-1)?.playLabel).toContain('Different profile preset');
+  expect(allText(host.raws[2].messages)).toContain('PRESET_ONLY with 0 for Tilda');
+  expect(allText(host.raws[2].messages)).not.toContain('Changed');
+});
+
+test('Follow uses the current Lumi selection and Quick is explicit when a selected preset is unavailable', async () => {
+  const host = fakeHost([]);
+  await host.call('saveSettings', { connectionId: 'c1', perspective: '1st', playMode: 'active', presetId: 'missing' });
+  const info = await host.call<import('../src/playtest').PlayPreview>('previewPlay', { playContext: { activeId: 'p1', unavailable: true } });
+  expect(info.label).toContain('My preset');
+  expect(info.warnings.join()).toContain('Profile unavailable');
+  await expect(host.call('previewPlay', { playContext: { activeId: 'deleted' } })).rejects.toThrow('unavailable');
+  await expect(host.call('previewPlay', { playMode: 'preset' })).rejects.toThrow('unavailable');
+  await expect(host.call('previewPlay', { storyConnectionId: 'deleted' })).rejects.toThrow('connection is gone');
+  expect(await host.call('previewPlay', { playMode: 'quick', storyConnectionId: 'story' })).toMatchObject({ label: 'Quick · Cheap' });
+  expect(host.raws).toHaveLength(0);
 });
