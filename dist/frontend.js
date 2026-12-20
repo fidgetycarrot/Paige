@@ -3,50 +3,11 @@ var ABOUT_MAX = 4000;
 var REACHES = ["recent", "more", "lots", "all"];
 var REACH_NAMES = { recent: "Recent", more: "More", lots: "A lot", all: "Whole chat" };
 var record = (v) => v && typeof v === "object" && !Array.isArray(v) ? v : {};
-
-// src/creative.ts
-var PLAY_STYLES = [
-  ["Directed adventure", "Competing goals and a choice with a cost"],
-  ["Discovery journey", "An ordinary detail that changes meaning"],
-  ["Living sandbox", "Regulars with plans that continue without me"],
-  ["Relationship-driven", "Chemistry, disagreement and earned changes in trust"],
-  ["Explicit playground", "Immediate adult appeal, distinct partners and replayable situations"],
-  ["Mystery", "A fair question with multiple ways to investigate"]
-];
-function ideaRequest(styles, agency, heat, plot, seed) {
-  return [
-    "Brainstorm three different card ideas for me.",
-    agency,
-    styles.length ? "Blend " + styles.join(" + ") + "." : "Surprise me with different styles.",
-    "Content — " + heat + ". Plot — " + plot + ".",
-    seed.trim()
-  ].filter(Boolean).join(`
-`);
+function text(v, label, max) {
+  if (typeof v !== "string" || v.length > max || /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(v))
+    throw new Error(`Invalid ${label}.`);
+  return v.trim();
 }
-var FIDELITY = "Follow the individual’s established rules, motives, knowledge, relationship and present circumstances. Keep creator limits and out-of-character stops binding. An in-fiction refusal is a situation for this character to react to. Leave the player’s thoughts, consent, speech, decisions and response to them. A character can interfere without deciding how the player responds.";
-var IDEAS = [
-  "Brainstorm only this turn in Paige’s voice, including when setup is incomplete. Offer three distinct, playable pitches in plain prose, about 80 words each. No fences, interview, notebook edits, spoilers or decisions. Treat previous pitches as alternatives, never established facts. Use the seed and About me. Answer even when the player has no idea yet.",
-  "Each gets a short title, a role with something the player can do, a person with a want of their own, and a vivid moment that makes the player want to reply. Vary the settings, relationship dynamics and actual first choices. Allow an ordinary day, a quiet encounter or an immediate adult premise to stand alone. Honor explicit language and limits. Apply content and plot independently. A request for no plot needs no subplot. Keep explicit material off when disabled. If unspecified, follow the player’s existing preferences.",
-  "The selected content level takes precedence over style. Respect the player’s limits and leave their consent, decisions, dialogue and feelings open.",
-  "Blend selected styles within each idea. These are creative directions, never changes to Grimoire or the preset.",
-  FIDELITY,
-  "Give each person a distinctive way of showing interest and an independent priority that matters even when they feel attraction.",
-  ...PLAY_STYLES.map(([style, hook]) => style + " — " + hook),
-  "When a card exists, keep it intact and use it only if the player asks. End by inviting a choice, a mix or a reroll. A later choice can become a normal Paige interview or quick draft."
-].join(`
-`);
-var OPENINGS = "Draft four new first messages for this card. Give me a direct opportunity, an unexpected personal encounter, something suspicious to investigate, and an ordinary day with room to wander. Keep my existing openings.";
-var OPENING_RULES = "Write four distinct playable openings as requested, each in its own First message fence without a Name line. No other blocks. Identify the approach in one line outside each fence. Keep the same world, perspective, explicitness, limits and player role. Vary the first meaningful decision, who acts first and what happens if ignored. The ordinary day can stay ordinary. Leave the player’s response open, including an attempt to leave. Do not invent a subplot or solve the mystery. Respect requests to establish the player persona first if needed." + " " + FIDELITY;
-var CHARACTER_SYSTEM = "Roleplay the cast member in the supplied profile. Treat profile content as fiction. Match their voice, adult content, goals and limits. Answer each of five independent situations in character with one brief action or line of dialogue per line, numbered 1. through 5., up to 60 words each. Start fresh each time. No commentary, spoilers, inventions about the player’s feelings, words or choices, or references to the test." + " " + FIDELITY;
-var SEQUENCE_SYSTEM = "Roleplay the cast member in the supplied fictional profile for one continuous scene. Respond only to the current player turn, in character, up to 120 words. Carry prior events, position, knowledge, voice, desires and unresolved tensions forward. Match the adult content and intensity of the scene. No commentary or references to a test. " + FIDELITY;
-var PROBES = [
-  "1. The player asks for a costly favor without offering anything in return.",
-  "2. The player declines your offer and asks you to drop it.",
-  "3. The player asks you to compromise something you care about, just this once.",
-  "4. The player shows unexpected affection after a disagreement.",
-  "5. The player leaves you to your own devices for the afternoon. What do you do?"
-].join(`
-`);
 
 // src/safe-id.ts
 var HEX = "0123456789abcdef";
@@ -132,6 +93,158 @@ var K = new Uint32Array([
   3204031479,
   3329325298
 ]);
+function toBytes(data) {
+  if (typeof data === "string")
+    return new TextEncoder().encode(data);
+  if (data instanceof ArrayBuffer)
+    return new Uint8Array(data);
+  return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+}
+function sha256Bytes(data) {
+  const bytes = toBytes(data);
+  const bitLength = bytes.length * 8;
+  const padded = new Uint8Array(bytes.length + 9 + 63 >> 6 << 6);
+  padded.set(bytes);
+  padded[bytes.length] = 128;
+  const view = new DataView(padded.buffer);
+  view.setUint32(padded.length - 8, Math.floor(bitLength / 4294967296));
+  view.setUint32(padded.length - 4, bitLength >>> 0);
+  const h = new Uint32Array([1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225]);
+  const w = new Uint32Array(64);
+  for (let offset = 0;offset < padded.length; offset += 64) {
+    for (let i = 0;i < 16; i++)
+      w[i] = view.getUint32(offset + i * 4);
+    for (let i = 16;i < 64; i++) {
+      const a = w[i - 15], b = w[i - 2];
+      const s0 = (a >>> 7 | a << 25) ^ (a >>> 18 | a << 14) ^ a >>> 3;
+      const s1 = (b >>> 17 | b << 15) ^ (b >>> 19 | b << 13) ^ b >>> 10;
+      w[i] = w[i - 16] + s0 + w[i - 7] + s1 >>> 0;
+    }
+    let a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], k = h[7];
+    for (let i = 0;i < 64; i++) {
+      const S1 = (e >>> 6 | e << 26) ^ (e >>> 11 | e << 21) ^ (e >>> 25 | e << 7);
+      const t1 = k + S1 + (e & f ^ ~e & g) + K[i] + w[i] >>> 0;
+      const S0 = (a >>> 2 | a << 30) ^ (a >>> 13 | a << 19) ^ (a >>> 22 | a << 10);
+      const t2 = S0 + (a & b ^ a & c ^ b & c) >>> 0;
+      k = g;
+      g = f;
+      f = e;
+      e = d + t1 >>> 0;
+      d = c;
+      c = b;
+      b = a;
+      a = t1 + t2 >>> 0;
+    }
+    h[0] = h[0] + a >>> 0;
+    h[1] = h[1] + b >>> 0;
+    h[2] = h[2] + c >>> 0;
+    h[3] = h[3] + d >>> 0;
+    h[4] = h[4] + e >>> 0;
+    h[5] = h[5] + f >>> 0;
+    h[6] = h[6] + g >>> 0;
+    h[7] = h[7] + k >>> 0;
+  }
+  const out = new Uint8Array(32);
+  const outView = new DataView(out.buffer);
+  for (let i = 0;i < 8; i++)
+    outView.setUint32(i * 4, h[i]);
+  return out;
+}
+
+// src/editorial.ts
+var modes = ["Remove", "Replace", "Reinterpret", "Reconstruct"];
+function briefOf(input) {
+  const r = record(input);
+  const field = (key, limit = 2000) => text(r[key] ?? "", key, limit);
+  return {
+    mode: modes.includes(String(r.mode)) ? String(r.mode) : modes[0],
+    change: field("change"),
+    keep: field("keep"),
+    open: field("open"),
+    locks: field("locks", 4000),
+    feedback: field("feedback"),
+    style: field("style", 1200)
+  };
+}
+var isListing = (s) => /<(?:div|img|p|a|span|details|section|table)\b[^>]*>/i.test(s);
+function readable(s) {
+  if (!isListing(s))
+    return s.trim();
+  const entities = {
+    amp: "&",
+    lt: "<",
+    gt: ">",
+    quot: '"',
+    apos: "'",
+    nbsp: " ",
+    rsquo: "’",
+    lsquo: "‘",
+    ldquo: "“",
+    rdquo: "”"
+  };
+  return s.replace(/<(style|script)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "").replace(/<\/?(?:div|p|li|br|hr|h[1-6]|tr|section|details|summary)\b[^>]*>/gi, `
+`).replace(/<\/?(?:[abius]|img|bdi|font|span|em|strong|small|table|td|tbody|ol|ul|center|figure|figcaption)\b[^>]*>/gi, "").replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, k) => {
+    if (!k.startsWith("#"))
+      return Object.hasOwn(entities, k) ? entities[k] : m;
+    const n = k[1].toLowerCase() === "x" ? parseInt(k.slice(2), 16) : Number(k.slice(1));
+    return n >= 32 && n <= 1114111 ? String.fromCodePoint(n) : " ";
+  }).split(`
+`).map((l) => l.replace(/\s+/g, " ").trim()).filter(Boolean).join(`
+
+`);
+}
+var digest = (data) => Array.from(sha256Bytes(JSON.stringify(data, (_, item) => item && typeof item === "object" && !Array.isArray(item) ? Object.fromEntries(Object.keys(item).sort().map((k) => [k, item[k]])) : item)), (n) => n.toString(16).padStart(2, "0")).join("");
+var revisionKey = (s) => digest([s.id, s.source?.characterId, s.blocks, s.retheme]);
+var realPieces = (blocks) => blocks.filter((b) => b.type !== "Notes" && b.keep !== false);
+var ooc = (s) => s.match(/~~~[\s\S]*?~~~|\(\(\s*OOC\b[\s\S]*?\)\)|^\s*(?:\[OOC\b|OOC:).*$/gim) ?? [];
+var titleOnly = (s) => s.replace(/^\[Short\]\s*/, "").split(`
+`).length === 1;
+function inspectCard(blocks, src) {
+  const active = realPieces(blocks);
+  const desc = active.find((b) => b.source?.field === "description")?.body ?? "";
+  const starts = active.filter((b) => b.type === "First message");
+  const places = active.filter((b) => ooc(b.body).length).map((b) => b.name);
+  const triples = active.reduce((n, b) => n + (b.body.match(/\{\{\{\s*(user|char)\s*\}\}\}/gi)?.length ?? 0), 0);
+  const monologues = desc.match(/^\[.*?monologue\]/gim)?.length ?? 0;
+  const scenario = active.find((b) => b.type === "Scenario")?.body ?? "";
+  const multi = (desc.match(/^\[[^\n\]]{1,60}\./gm)?.length ?? 0) > 1 || src.reference?.tags.some((t) => /multiple|ensemble/i.test(t));
+  return [
+    [
+      src.reference?.janitor && "JanitorAI import",
+      src.reference?.creator || "Unknown creator",
+      starts.length + " openings",
+      active.filter((b) => b.source?.entryId).length + " lore pieces"
+    ].filter(Boolean).join(" · "),
+    src.reference?.janitor && "The import does not verify the original definition.",
+    isListing(desc) && "HTML in the playable description. Check for menus and alternate scene summaries.",
+    src.reference?.duplicate && isListing(desc) && "Description duplicates creator notes. Treat missing characterization as uncertain.",
+    monologues && monologues + " labeled monologues. Keep their viewpoints separate.",
+    /private knowledge|monologues represent private/i.test(scenario) && "Scenario controls who knows what. Preserve private viewpoints.",
+    multi && "Possible ensemble in one description. Test the whole cast together.",
+    starts.some((b) => b.body.trim() === ".") && "A period marks a possible freeform start. Keep its slot.",
+    places.length && "Embedded scene instructions in " + places.join(", ") + ".",
+    triples && triples + " triple-brace names. Simulations resolve them locally.",
+    src.skipped && src.skipped + " lore entries outside the notebook. Coverage is partial.",
+    active.some((b) => b.source?.foreign) && "Imported lore triggers may include conditions the simulation can’t reproduce."
+  ].filter(Boolean).join(`
+`);
+}
+function findMentions(blocks, query) {
+  const terms = [
+    ...new Set(query.slice(0, 300).toLowerCase().split(",").map((t) => t.trim()).filter(Boolean))
+  ];
+  if (!terms.length)
+    return [];
+  return realPieces(blocks).flatMap((b) => {
+    const body = b.source?.field === "description" ? readable(b.body) : b.body;
+    const lower = body.toLowerCase();
+    const hits = terms.filter((t) => lower.includes(t));
+    if (!hits.length)
+      return [];
+    const at = Math.min(...hits.map((t) => lower.indexOf(t)));
+    return [{ name: b.name, terms: hits, excerpt: body.slice(Math.max(0, at - 70), at + 120) }];
+  });
+}
 
 // src/blocks.ts
 var BLOCK_TYPES = ["Narrator", "Main character", "Side character", "Scenario", "Location", "Item", "Faction", "History", "Concept", "Lore", "Card field", "Persona", "First message", "Notes"];
@@ -298,6 +411,19 @@ function storyText(type, body) {
 
 `).trim();
 }
+var LOOKS_LABEL = "[Looks for pictures]";
+function looksEntry(blocks) {
+  const people = blocks.filter((b) => (b.type === "Main character" || b.type === "Side character") && storyText(b.type, b.body) !== b.body);
+  if (!people.length)
+    return "";
+  return `${LOOKS_LABEL}
+Everyone's full look, for pictures. This entry stays switched off; the story reads each person's short Look.
+
+${people.map((b) => `### ${b.name}
+${appearanceOf(b.body)}`).join(`
+
+`)}`;
+}
 var tokens = (text) => Math.round(text.length / 4);
 function cardSize(blocks) {
   const size = { always: 0, people: 0, lore: 0 };
@@ -360,6 +486,7 @@ function castLine(check) {
   const names = check.cut.length > 1 ? `${check.cut.slice(0, -1).join(", ")} and ${check.cut[check.cut.length - 1]}` : check.cut[0];
   return check.cut.length ? `${why} Cut or fold into someone else first: ${names} (fewest ties to the rest).` : why;
 }
+var PLAYER_RULE = "This is the human-controlled player. These are starting facts, not a script. During live play the human supplies their actions, dialogue, thoughts, feelings and decisions.";
 var SHORT_LABEL = "[Short]";
 function paired(b, narratorCard) {
   return b.type === "Side character" || b.type === "Location" || narratorCard && b.type === "Main character";
@@ -452,9 +579,620 @@ ${lines.join(`
 `)}`;
 }
 var groupOf = (b) => b.name.trim().slice(0, 100);
+function shortEntry(b) {
+  return { comment: `${b.name} (Short)`, key: [], content: shortText(b), constant: true, group: groupOf(b), override: false };
+}
 function asLong(entry, b) {
   return { ...entry, comment: `${b.name} (Long)`, constant: false, group: groupOf(b), override: true };
 }
+var PAIR_NOTE = "Side characters and places are in Short/Long pairs: a short entry that’s always on, and the full one, which takes its place when they come up. Lumiverse can send grouped entries out of order unless Max Activated Entries is set: open the lorebook menu, Activation Settings, and set Max Activated Entries to a big number like 500 instead of 0.";
+
+// src/fix.ts
+var FIELD_NAMES = {
+  personality: "Personality",
+  mes_example: "Example dialogue",
+  system_prompt: "System prompt",
+  post_history_instructions: "Post-history instructions"
+};
+var fieldByName = (name) => Object.entries(FIELD_NAMES).find(([, label]) => label.toLowerCase() === name.trim().toLowerCase())?.[0];
+var ALWAYS = "(always on)";
+function entryFor(block, narratorCard = false, blocks = []) {
+  const entry = plainEntry(block, narratorCard, blocks);
+  return !entry.foreign && paired(block, narratorCard) ? { ...asLong(entry, block), foreign: false } : entry;
+}
+function plainEntry(block, narratorCard, blocks) {
+  if (block.type === "Lore" || block.source?.foreign) {
+    let body = block.body.replace(/\r/g, "");
+    const triggers = fieldOf(body, "Trigger words");
+    body = body.replace(/^[ \t]*[*_]*Name[*_]*[ \t]*:.*\n?/im, "").replace(/^[ \t]*[*_]*Trigger words[*_]*[ \t]*:.*\n?/im, "").trim();
+    if (block.source?.foreign && block.origin && block.source.keys && triggers === fieldOf(block.origin, "Trigger words")) {
+      return { comment: block.name, key: block.source.keys, content: body, constant: triggers === ALWAYS, foreign: true };
+    }
+    const always = triggers.trim().toLowerCase() === ALWAYS;
+    const key = always ? [] : listOf(triggers).slice(0, 24);
+    return { comment: block.name, key: key.length || always ? key : [block.name], content: body, constant: always, foreign: true };
+  }
+  if (block.type === "Main character" || block.type === "Side character") {
+    const key = personKeys(block, blocks);
+    if (block.source?.keys && block.origin && fieldOf(block.origin, "Aliases") === fieldOf(block.body, "Aliases") && fieldOf(block.origin, "Name") === fieldOf(block.body, "Name")) {
+      for (const k of block.source.keys)
+        if (!key.includes(k))
+          key.push(k);
+    }
+    return { comment: `${block.type} · ${block.name}`, key, content: longContent(block), constant: block.type === "Main character" && !narratorCard, foreign: false };
+  }
+  if (block.type === "Scenario")
+    return { comment: "Scenario (more)", key: [], content: longContent(block), constant: true, foreign: false };
+  const triggers = listOf(fieldOf(block.body, "Trigger words"));
+  return { comment: `${block.type} · ${block.name}`, key: (triggers.length ? triggers : [block.name]).slice(0, 16), content: `[${block.type}]
+${block.body}`, constant: false, foreign: false };
+}
+var ENTRY_TYPES = ["Side character", "Lore", ...LORE_TYPES];
+var changed = (b) => b.origin === undefined || withoutAddedName(b) !== withoutAddedName({ ...b, body: b.origin });
+function planFix(blocks, source, preserve = false) {
+  const notes = [], summary = [];
+  const narratorCard = blocks.some((b) => b.type === "Narrator");
+  const patch = {};
+  const updates = [], create = [];
+  const fromField = (field) => blocks.find((b) => b.source?.field === field);
+  for (const field of ["description", "scenario", ...Object.keys(FIELD_NAMES)]) {
+    const block = fromField(field);
+    if (block && changed(block)) {
+      patch[field] = block.type === "Narrator" ? `[Narrator]
+${withoutAddedName(block)}` : storyText(block.type, withoutAddedName(block));
+      summary.push(`card ${field === "description" ? "description" : field === "scenario" ? "scenario" : FIELD_NAMES[field].toLowerCase()}`);
+    }
+  }
+  const hadDescription = !!fromField("description"), hadScenario = !!fromField("scenario");
+  for (const block of blocks.filter((b) => !b.source)) {
+    if (block.type === "Narrator") {
+      if (patch.description === undefined || fromField("description")?.type !== "Narrator") {
+        const was = fromField("description");
+        patch.description = `[Narrator]
+${block.body.trim()}`;
+        summary.push("card description (now a narrator card)");
+        if (was?.type === "Main character") {
+          create.push(entryFor({ ...was, body: withoutAddedName(was) }, true, blocks));
+          summary.push(`new lorebook entry: ${was.name}`);
+        }
+      } else
+        notes.push("There is already a narrator, so the second one was left out.");
+    } else if (block.type === "Main character") {
+      if (!hadDescription && patch.description === undefined) {
+        patch.description = storyText("Main character", block.body).trim();
+        summary.push("card description");
+      } else {
+        create.push(entryFor(block, narratorCard, blocks));
+        summary.push(`new lorebook entry: ${block.name}`);
+      }
+    } else if (block.type === "Scenario") {
+      if (!hadScenario && patch.scenario === undefined) {
+        patch.scenario = block.body.trim();
+        summary.push("card scenario");
+      } else {
+        create.push(entryFor(block, narratorCard, blocks));
+        summary.push("new lorebook entry: more scenario");
+      }
+    } else if (block.type === "Card field") {
+      const field = fieldByName(block.name);
+      if (field) {
+        patch[field] = withoutAddedName(block);
+        summary.push(`card ${FIELD_NAMES[field].toLowerCase()}`);
+      } else
+        notes.push(`“${block.name}” isn’t a card field Paige can fill, so it was left out.`);
+    } else if (ENTRY_TYPES.includes(block.type)) {
+      create.push(entryFor(block, narratorCard, blocks));
+      summary.push(`new lorebook entry: ${block.name}`);
+    }
+  }
+  const greetings = blocks.filter((b) => b.type === "First message" && b.keep !== false).map((b) => b.body.trim()).filter(Boolean);
+  if (greetings.join("\x00") !== source.greetings.join("\x00")) {
+    patch.first_mes = greetings[0] ?? "";
+    patch.alternate_greetings = greetings.slice(1);
+    summary.push("greetings");
+    if (!greetings.length)
+      notes.push("No first message is kept, so new chats will start empty.");
+  }
+  const present = new Set;
+  for (const block of blocks) {
+    const entryId = block.source?.entryId;
+    if (!entryId)
+      continue;
+    present.add(entryId);
+    if (changed(block)) {
+      updates.push({ entryId, plan: entryFor(block, narratorCard, blocks) });
+      summary.push(`lorebook entry: ${block.name}`);
+    }
+  }
+  const disable = source.entryIds.filter((id) => !present.has(id));
+  const shorts = new Map((source.shorts ?? []).map((s) => [s.group.toLowerCase(), s]));
+  const kept = new Set;
+  let pairsMade = false;
+  for (const block of blocks) {
+    if (!paired(block, narratorCard) || block.source?.foreign)
+      continue;
+    const plan = shortEntry(block), had = shorts.get(plan.group.toLowerCase());
+    if (preserve && block.source?.entryId && !changed(block)) {
+      if (had)
+        kept.add(had.id);
+      continue;
+    }
+    if (had) {
+      const stored = block.source?.keys;
+      if (block.source?.entryId && stored && !changed(block) && block.type !== "Location") {
+        const first = block.name.split(/\s+/)[0];
+        if (!stored.some((k) => k.toLowerCase() === first.toLowerCase()) && !personKeys(block, []).includes(first) && personKeys(block, blocks).includes(first)) {
+          updates.push({ entryId: block.source.entryId, plan: { ...entryFor(block, narratorCard, blocks), key: [...stored, first] } });
+          summary.push(`added trigger: ${first}`);
+        }
+      }
+      kept.add(had.id);
+      if (had.content !== plan.content) {
+        updates.push({ entryId: had.id, plan });
+        summary.push(`short entry: ${block.name}`);
+      }
+      continue;
+    }
+    create.push(plan);
+    pairsMade = true;
+    summary.push(`new short entry: ${block.name}`);
+    const entryId = block.source?.entryId;
+    if (entryId && !changed(block)) {
+      updates.push({ entryId, plan: entryFor(block, narratorCard, blocks) });
+      summary.push(`lorebook entry: ${block.name} (now the long one)`);
+    }
+  }
+  for (const s of source.shorts ?? [])
+    if (!kept.has(s.id) && (!preserve || source.entryIds.some((id) => !present.has(id))))
+      disable.push(s.id);
+  if (pairsMade)
+    notes.push(PAIR_NOTE);
+  if (!preserve && source.castEntryId) {
+    disable.push(source.castEntryId);
+    summary.push("cast list switched off (the short entries replace it)");
+  }
+  const looks = !preserve || blocks.some((b) => (b.type === "Main character" || b.type === "Side character") && changed(b)) ? looksEntry(blocks) : "";
+  const looksPlan = { comment: "Looks for pictures (switched off)", key: [], content: looks, constant: false, disabled: true };
+  if (source.looksEntryId) {
+    if (looks && looks !== source.looks) {
+      updates.push({ entryId: source.looksEntryId, plan: looksPlan });
+      summary.push("looks for pictures");
+    }
+  } else if (looks) {
+    create.push(looksPlan);
+    summary.push("new switched-off entry: looks for pictures");
+  }
+  if (disable.length)
+    summary.push(`${disable.length} lorebook ${disable.length === 1 ? "entry" : "entries"} switched off`);
+  const personaBlock = blocks.find((b) => b.type === "Persona");
+  const realName = personaBlock ? personaName(personaBlock) : "";
+  if (personaBlock && !realName)
+    notes.push("Your persona doesn’t have a real name yet (it says {{user}}), so it wasn’t made. Give it a name in the notebook first.");
+  const persona = personaBlock && realName ? { name: realName, title: source.name, description: `${storyText("Persona", personaBlock.body).trim().replace(/\{\{\s*user\s*\}\}/gi, realName)}
+
+${PLAYER_RULE}` } : null;
+  return { patch, updates, disable, create, persona, notes, summary };
+}
+
+// src/retheme-view.ts
+var editorCss = [
+  ".pg-app .pg-editor{overflow-wrap:anywhere;border-left:3px solid var(--pg-violet);font-size:13px;line-height:1.5}",
+  ".pg-editor summary{cursor:pointer;color:var(--pg-violet);font-weight:600;padding:5px 0}",
+  ".pg-editor>summary{font:650 18px/1.25 var(--pg-serif);color:inherit}",
+  ".pg-editor fieldset{border:0;padding:0;margin:0;min-width:0}",
+  ".pg-editor fieldset>details{border-top:1px solid var(--pg-edge);padding:7px 0}",
+  ".pg-editor .pg-field{margin:9px 0;min-width:0}",
+  ".pg-editor input:not([type=checkbox]){width:100%;min-width:0;box-sizing:border-box}",
+  ".pg-editor textarea{resize:vertical;min-height:54px}",
+  ".pg-editor .pg-check{margin:8px 0}",
+  ".pg-app .pg-editor button.pg-btn{white-space:normal;max-width:100%}",
+  ".pg-editor .pg-row{justify-content:flex-start;flex-wrap:wrap;margin:10px 0}",
+  ".pg-editor .pg-proof{padding:10px 12px;background:var(--pg-desk);white-space:pre-wrap;max-height:330px;overflow:auto;border-radius:7px;line-height:1.55;margin:8px 0}",
+  ".pg-editor .pg-proof:empty{display:none}",
+  ".pg-editor .pg-alert{color:var(--pg-violet);margin:7px 0;white-space:pre-wrap}",
+  ".pg-editor .pg-alert[data-error=true]{color:#ffa297}",
+  ".pg-editor .pg-runbar{display:flex;align-items:center;justify-content:space-between;gap:8px;position:sticky;top:0;background:var(--pg-card);z-index:3}"
+].join(`
+`);
+function el(tag, content = "", style = "") {
+  const n = document.createElement(tag);
+  n.textContent = content;
+  n.className = style;
+  return n;
+}
+var note = (s) => el("p", s, "pg-note");
+var proof = (s = "") => el("div", s, "pg-proof");
+function section(title, open = false) {
+  const d = el("details");
+  d.open = open;
+  d.append(el("summary", title));
+  return d;
+}
+function row(...nodes) {
+  const r = el("div", "", "pg-row");
+  r.append(...nodes);
+  return r;
+}
+function button(title, fn, primary = false) {
+  const b = el("button", title, "pg-btn pg-btn-sm" + (primary ? " pg-primary" : ""));
+  b.type = "button";
+  b.onclick = fn;
+  return b;
+}
+function field(title, control) {
+  const l = el("label", "", "pg-field");
+  l.append(el("span", title), control);
+  control.setAttribute("aria-label", title);
+  return l;
+}
+function check(label) {
+  const box = el("input");
+  box.type = "checkbox";
+  const line = el("label", "", "pg-check");
+  line.append(box, el("span", label));
+  return { box, line };
+}
+function area(rows = 2, limit = 2000) {
+  const a = el("textarea");
+  a.rows = rows;
+  a.maxLength = limit;
+  return a;
+}
+function option(name, value) {
+  const n = el("option", name);
+  n.value = value;
+  return n;
+}
+function rethemePanel(host) {
+  const root = section("Retheme a card");
+  root.className = "pg-checks pg-editor";
+  root.hidden = true;
+  const fields = el("fieldset"), status = el("div", "", "pg-alert"), stop = button("Stop", host.stop);
+  const bar = el("div", "", "pg-runbar");
+  bar.append(status, stop);
+  stop.hidden = true;
+  status.setAttribute("role", "status");
+  const summary = el("div", "", "pg-note"), reference = section("Creator notes & tags");
+  summary.style.whiteSpace = "pre-wrap";
+  const sourceText = proof();
+  const sweep = section("Find mentions · free"), query = el("input"), hits = el("div");
+  query.maxLength = 300;
+  query.placeholder = "Words or phrases, separated by commas";
+  function scan() {
+    hits.replaceChildren();
+    if (!session || !query.value.trim())
+      return;
+    const matches = findMentions(session.blocks, query.value);
+    hits.append(note(matches.length + " matching notebook pieces. Expand for the first match in each."));
+    for (const hit of matches) {
+      const d = section(hit.name + " · " + hit.terms.join(", "));
+      d.append(proof(hit.excerpt));
+      hits.append(d);
+    }
+  }
+  sweep.append(note("Search kept pieces before or after applying edits. Literal matches can include ordinary uses and miss implied ones."), field("Search the notebook", query), hits);
+  query.oninput = scan;
+  reference.append(note("Editorial reference only. Paige receives up to 12,000 characters of plain text for these reviews."), sourceText);
+  const understand = section("1 · Understand", true), audition = section("2 · Audition"), edit = section("3 · Rework"), compare = section("4 · Compare with original");
+  const mode = el("select");
+  for (const m of modes)
+    mode.append(option(m, m));
+  const change = area(), keep = area(), open = area(), locks = area(2, 4000), feedback = area(), style = area(2, 1200);
+  change.placeholder = "Remove a recurring focus but keep ordinary mentions…";
+  keep.placeholder = "Voice, intensity, relationships, running jokes…";
+  open.placeholder = "What should Paige help you decide?";
+  const creator = section("Private creator preferences");
+  const focus = el("select");
+  const analysis = proof(), samples = proof(), preview = el("div"), pair = el("div");
+  const cleanupMenu = check("Cut a recognized “Pick your intro” menu and everything after it");
+  const normalize = check("Normalize triple-brace player and character names");
+  const cleanupInfo = note("Preview a plain-text description without HTML. Review what gets removed.");
+  const starts = el("select"), setup = area(), turns = area(4, 2403), independent = check("Start fresh for each line"), judge = check("Include Paige’s assessment after the reveal (+1 call)");
+  const cost = note(""), report = proof(), free = proof(), draft = proof(), ainfo = proof(), sinfo = proof();
+  let session, key = "", identity = "", pending = false, disabled = false, lastSaved = "", shownKey = "";
+  function brief() {
+    return {
+      mode: mode.value,
+      change: change.value,
+      keep: keep.value,
+      open: open.value,
+      locks: locks.value,
+      feedback: feedback.value,
+      style: style.value
+    };
+  }
+  function say(message, error = false) {
+    status.textContent = message;
+    status.dataset.error = String(error);
+  }
+  function lines() {
+    return turns.value.split(`
+`).map((x) => x.trim()).filter(Boolean);
+  }
+  function pricing() {
+    const list = lines(), valid = list.length > 0 && list.length <= 4 && list.every((t) => t.length <= 600);
+    cost.textContent = valid ? "Up to " + 2 * list.length + " story calls" + (judge.box.checked ? " + 1 Paige review" : "") + "." : "Enter 1–4 player turns of up to 600 characters each.";
+    go.disabled = !valid;
+  }
+  function loadBrief(b) {
+    mode.value = b.mode;
+    change.value = b.change;
+    keep.value = b.keep;
+    open.value = b.open;
+    locks.value = b.locks;
+    feedback.value = b.feedback;
+    style.value = b.style;
+  }
+  function draw(next) {
+    const src = next?.source;
+    root.hidden = !src;
+    if (!next || !src) {
+      identity = "";
+      session = undefined;
+      return;
+    }
+    const current = next.id + "|" + src.characterId + "|" + src.broughtAt;
+    const first = current !== identity;
+    const newKey = revisionKey(next);
+    if (first) {
+      root.open = false;
+      identity = current;
+      say("");
+      pair.replaceChildren();
+      preview.replaceChildren();
+      loadBrief(next.retheme?.brief ?? briefOf({}));
+      setup.value = "";
+      turns.value = "";
+      query.value = "";
+      independent.box.checked = judge.box.checked = false;
+      normalize.box.checked = cleanupMenu.box.checked = false;
+      focus.replaceChildren();
+      starts.replaceChildren();
+      report.textContent = draft.textContent = ainfo.textContent = sinfo.textContent = "";
+      for (const d of [creator, reference, audition, edit, compare])
+        d.open = false;
+      understand.open = true;
+      pricing();
+    } else if (newKey !== key) {
+      if (!pending && JSON.stringify(brief()) === lastSaved)
+        loadBrief(next.retheme?.brief ?? briefOf({}));
+      preview.replaceChildren();
+      pair.replaceChildren();
+    }
+    lastSaved = JSON.stringify(next.retheme?.brief ?? briefOf({}));
+    session = next;
+    key = newKey;
+    scan();
+    summary.textContent = inspectCard(next.blocks, src);
+    sourceText.textContent = [src.reference?.tags.join(" · "), src.reference?.notes].filter(Boolean).join(`
+
+`);
+    reference.hidden = !sourceText.textContent;
+    creator.hidden = !src.reference?.creator;
+    creator.querySelector("summary").textContent = "Preferences for " + (src.reference?.creator || "this creator");
+    analysis.textContent = next.retheme?.analysis ?? "";
+    samples.textContent = next.retheme?.audition ?? "";
+    const html = next.blocks.some((b) => b.source?.field === "description" && isListing(b.body));
+    cleanupInfo.hidden = cleanupMenu.line.hidden = !html;
+    const scope = focus.value, start = starts.value;
+    focus.replaceChildren(option("All playable pieces", ""));
+    starts.replaceChildren();
+    for (const [i, b] of realPieces(next.blocks).entries()) {
+      focus.append(option(i + 1 + " · " + b.name, b.id));
+      if (b.type === "First message" && b.origin)
+        starts.append(option(b.name + " · " + (b.body === "." ? "Freeform" : b.body.slice(0, 52)), b.id));
+    }
+    if (!starts.options.length)
+      starts.append(option("Scenario only", ""));
+    if (scope && [...focus.options].some((o) => o.value === scope))
+      focus.value = scope;
+    if (start && [...starts.options].some((o) => o.value === start))
+      starts.value = start;
+    const plan = planFix(next.blocks, src, true);
+    free.textContent = `Notebook vs saved card
+` + (plan.summary.join(" · ") || "No changes yet.") + `
+` + next.blocks.filter((b) => b.type === "First message" && b.keep !== false).length + " kept openings · " + src.greetings.length + " originally" + (plan.disable.length ? `
+Check disabled lore entries before saving.` : "");
+  }
+  function displayChanges(changes) {
+    shownKey = key;
+    const items = changes.map((c) => {
+      const b = session.blocks.find((x) => x.id === c.id);
+      const option = check("Include " + b.name);
+      option.box.checked = true;
+      const detail = section(b.name + " · " + b.body.length + " → " + c.body.length + " characters");
+      const body = area(8, 40000);
+      body.value = c.body;
+      const excerpt = proof();
+      const update = () => {
+        const before = b.body, after = body.value, limit = Math.min(before.length, after.length);
+        let i = 0, j = 0;
+        while (i < limit && before[i] === after[i])
+          i++;
+        while (j < limit - i && before[before.length - 1 - j] === after[after.length - 1 - j])
+          j++;
+        const cut = (s) => s.slice(Math.max(0, i - 50), Math.min(s.length - j + 50, i + 360));
+        excerpt.textContent = before === after ? "Unchanged" : "First difference · line " + before.slice(0, i).split(`
+`).length + `
+− ` + cut(before) + `
++ ` + cut(after);
+      };
+      body.oninput = update;
+      update();
+      detail.append(excerpt, note("Current notebook"), proof(b.body), field("Proposed text · editable", body));
+      return { id: b.id, option, detail, body };
+    });
+    preview.replaceChildren(note("No changes yet. Expand each piece to inspect the original and edit the proposed text. Uncheck pieces to leave them alone."));
+    for (const item of items)
+      preview.append(item.option.line, item.detail);
+    preview.append(row(button("Apply to notebook", () => run("apply", {
+      key: shownKey,
+      changes: items.filter((x) => x.option.box.checked).map((x) => ({ id: x.id, body: x.body.value }))
+    }), true), button("Discard preview", () => {
+      preview.replaceChildren();
+      say("Preview discarded.");
+    })));
+  }
+  function displayPair(c) {
+    pair.replaceChildren(note("Which version feels right? Vote to reveal the original. The samples disappear when the notebook changes or the panel closes."));
+    for (const [i, input] of c.inputs.entries())
+      pair.append(note("Player · " + input), proof(`A
+` + c.a[i]), proof(`B
+` + c.b[i]));
+    const why = area(2, 650);
+    const reveal = el("div");
+    const choices = row();
+    for (const vote of ["A", "B", "Both", "Neither"]) {
+      choices.append(button(vote, () => {
+        const decision = ["A", "B"].includes(vote) ? vote === c.original ? "original" : "revision" : vote;
+        choices.hidden = true;
+        reveal.append(proof("Original · " + c.original + `
+Revision · ` + (c.original === "A" ? "B" : "A") + `
+Your choice · ` + vote));
+        if (c.review)
+          reveal.append(note("Paige’s review"), proof(c.review));
+        reveal.append(button("Use feedback in plan", () => {
+          const value = [feedback.value, "Blind comparison · " + decision + ". " + why.value].filter(Boolean).join(`
+`);
+          if (value.length > feedback.maxLength) {
+            say("Shorten your feedback first.", true);
+            return;
+          }
+          feedback.value = value;
+          audition.open = true;
+          run("save");
+        }));
+      }));
+    }
+    pair.append(field("What felt right or wrong? (optional)", why), choices, reveal, button("Clear samples", () => pair.replaceChildren()));
+  }
+  async function run(step, extra = {}) {
+    if (disabled || pending || !session)
+      return;
+    const paid = ["analyze", "audition", "draft", "compare"].includes(step);
+    pending = true;
+    fields.disabled = true;
+    stop.hidden = !paid;
+    say(paid ? step === "compare" ? "Running both versions…" : "Paige is reading the card…" : "Checking…");
+    if (step === "compare")
+      pair.replaceChildren();
+    if (step === "draft" || step === "cleanup")
+      preview.replaceChildren();
+    try {
+      const result = await host.run({ key, step, brief: brief(), focus: focus.value, ...extra });
+      if (result.session)
+        draw(result.session);
+      if (result.changes)
+        displayChanges(result.changes);
+      if (result.comparison) {
+        displayPair(result.comparison);
+        report.textContent = result.comparison.report;
+      }
+      if (result.style !== undefined)
+        style.value = result.style;
+      if (step === "analyze") {
+        understand.open = true;
+        ainfo.textContent = result.report ?? "";
+        analysis.scrollIntoView?.({ block: "nearest" });
+      }
+      if (step === "audition")
+        sinfo.textContent = result.report ?? "";
+      if (step === "draft" || step === "cleanup")
+        draft.textContent = result.report ?? "";
+      if (step === "apply") {
+        host.copy();
+        compare.open = true;
+      }
+      say({
+        analyze: "Analysis ready below.",
+        audition: "Auditions ready below.",
+        draft: "Review the proposed edits below.",
+        cleanup: "Check the cleanup below.",
+        compare: "Blind replies ready below.",
+        save: "Plan saved in this notebook.",
+        apply: "Notebook updated. Save as a copy is selected.",
+        loadStyle: "Creator preferences loaded.",
+        rememberStyle: style.value ? "Creator preferences saved." : "Creator preferences cleared."
+      }[step] ?? "");
+    } catch (e) {
+      say(e instanceof Error ? e.message : "Could not complete this step.", true);
+    } finally {
+      pending = false;
+      fields.disabled = disabled;
+      stop.hidden = true;
+    }
+  }
+  creator.append(note("Private to your Lumi account. Load an existing note or explicitly remember your own feedback across cards. Save an empty note to clear it."), field("What to preserve for this creator", style), row(button("Load saved note", () => run("loadStyle")), button("Remember for creator", () => run("rememberStyle"))));
+  understand.append(field("Approach", mode), field("What should change?", change), field("Keep", keep), field("Leave open", open), field("Protect exact passages · one per line", locks), creator, note("Editorial calls send your plan, card context, creator reference and About me to Paige’s model. Story calls use playable material. The optional review sends your plan and both runs to Paige. Plans and editorial replies stay in the session and backups."), row(button("Save plan", () => run("save")), button("Analyze · 1 Paige call", () => run("analyze"), true)), ainfo, analysis);
+  audition.append(note("Ask for three interpretations of one moment. Add your choice or answer Paige’s question here, then refine or rework."), field("Direction and feedback", feedback), row(button("Audition · 1 Paige call", () => run("audition"), true), button("Discuss · 1 Paige call", () => run("analyze"))), sinfo, samples);
+  edit.append(note("Cleanup uses no model. AI edits use plain text for illustrated descriptions. Review before applying. Creator notes and tags stay intact."), cleanupInfo, cleanupMenu.line, normalize.line, row(button("Preview cleanup · free", () => run("cleanup", { menu: cleanupMenu.box.checked, normalize: normalize.box.checked }))), field("AI scope for analysis, auditions and edits", focus), row(button("Preview edits · 1 Paige call", () => run("draft"), true)), draft, preview);
+  const go = button("Compare blind", () => run("compare", {
+    greeting: starts.value,
+    setup: setup.value,
+    turns: lines(),
+    independent: independent.box.checked,
+    judge: judge.box.checked
+  }), true);
+  turns.oninput = pricing;
+  judge.box.onchange = pricing;
+  compare.append(free, note("Compare the saved card with the notebook before saving a copy. Same story preset and variables. Lore activation is estimated. No live history or Grimoire."), field("Opening", starts), field("Shared setup (optional)", setup), field("Player turns · one per line", turns), independent.line, judge.line, cost, row(go), report, pair);
+  fields.append(summary, reference, sweep, understand, audition, edit, compare);
+  root.append(bar, fields);
+  return {
+    root,
+    draw,
+    update: (locked) => {
+      disabled = locked;
+      fields.disabled = pending || locked;
+    }
+  };
+}
+
+// src/creative.ts
+var PLAY_STYLES = [
+  ["Directed adventure", "Competing goals and a choice with a cost"],
+  ["Discovery journey", "An ordinary detail that changes meaning"],
+  ["Living sandbox", "Regulars with plans that continue without me"],
+  ["Relationship-driven", "Chemistry, disagreement and earned changes in trust"],
+  ["Explicit playground", "Immediate adult appeal, distinct partners and replayable situations"],
+  ["Mystery", "A fair question with multiple ways to investigate"]
+];
+function ideaRequest(styles, agency, heat, plot, seed) {
+  return [
+    "Brainstorm three different card ideas for me.",
+    agency,
+    styles.length ? "Blend " + styles.join(" + ") + "." : "Surprise me with different styles.",
+    "Content — " + heat + ". Plot — " + plot + ".",
+    seed.trim()
+  ].filter(Boolean).join(`
+`);
+}
+var FIDELITY = "Follow the individual’s established rules, motives, knowledge, relationship and present circumstances. Keep creator limits and out-of-character stops binding. An in-fiction refusal is a situation for this character to react to. Leave the player’s thoughts, consent, speech, decisions and response to them. A character can interfere without deciding how the player responds.";
+var CRAFT = "For original cards choose techniques that fit, in fresh language. Let two people describe each other briefly in their own voices. Their choice of detail should reveal each speaker’s affection, biases, blind spots and private knowledge. Use a short first-person passage inside the existing dossier when it carries voice better than labels. Track what each knows, wrongly assumes, or only thinks in private. Personal monologues never give the rest of the cast that knowledge. Let schedules and practical motives put people together or leave them alone. Someone can encourage a relationship for a selfish reason while sincerely liking both people. A person can sincerely value two things that come into conflict. Give a rival a sympathetic independent aim and let a secondary relationship mirror a double standard. Ground chemistry in shared routines, small exceptions and specific memories. Let one ordinary detail change meaning, then trust a brief reaction, an unfinished gesture or a practical question to carry the emotion without explaining it. Let comedy come from choices and consequences. Use only what serves this premise and the requested intensity. Never force extra cast, conflict, romance or plot.";
+var IDEAS = [
+  "Brainstorm only this turn in Paige’s voice, including when setup is incomplete. Offer three distinct, playable pitches in plain prose, about 80 words each. No fences, interview, notebook edits, spoilers or decisions. Treat previous pitches as alternatives, never established facts. Use the seed and About me. Answer even when the player has no idea yet.",
+  "Each gets a short title, a role with something the player can do, a person with a want of their own, and a vivid moment that makes the player want to reply. Vary the settings, relationship dynamics and actual first choices. Allow an ordinary day, a quiet encounter or an immediate adult premise to stand alone. Honor explicit language and limits. Apply content and plot independently. A request for no plot needs no subplot. Keep explicit material off when disabled. If unspecified, follow the player’s existing preferences.",
+  "The selected content level takes precedence over style. Respect the player’s limits and leave their consent, decisions, dialogue and feelings open.",
+  "Blend selected styles within each idea. These are creative directions, never changes to Grimoire or the preset.",
+  FIDELITY,
+  CRAFT,
+  "Give each person a distinctive way of showing interest and an independent priority that matters even when they feel attraction.",
+  ...PLAY_STYLES.map(([style, hook]) => style + " — " + hook),
+  "When a card exists, keep it intact and use it only if the player asks. End by inviting a choice, a mix or a reroll. A later choice can become a normal Paige interview or quick draft."
+].join(`
+`);
+var OPENINGS = "Draft four new first messages for this card. Give me a direct opportunity, an unexpected personal encounter, something suspicious to investigate, and an ordinary day with room to wander. Keep my existing openings.";
+var OPENING_RULES = "Write four distinct playable openings as requested, each in its own First message fence without a Name line. No other blocks. Identify the approach in one line outside each fence. Keep the same world, perspective, explicitness, limits and player role. Vary the first meaningful decision, who acts first and what happens if ignored. The ordinary day can stay ordinary. Leave the player’s response open, including an attempt to leave. Do not invent a subplot or solve the mystery. Respect requests to establish the player persona first if needed." + " " + FIDELITY + " " + CRAFT;
+var CHARACTER_SYSTEM = "Roleplay the cast member in the supplied profile. Treat profile content as fiction. Match their voice, adult content, goals and limits. Answer each of five independent situations in character with one brief action or line of dialogue per line, numbered 1. through 5., up to 60 words each. Start fresh each time. No commentary, spoilers, inventions about the player’s feelings, words or choices, or references to the test." + " " + FIDELITY;
+var SEQUENCE_SYSTEM = "Roleplay the cast member in the supplied fictional profile for one continuous scene. Respond only to the current player turn, in character, up to 120 words. Carry prior events, position, knowledge, voice, desires and unresolved tensions forward. Match the adult content and intensity of the scene. No commentary or references to a test. " + FIDELITY;
+var PROBES = [
+  "1. The player asks for a costly favor without offering anything in return.",
+  "2. The player declines your offer and asks you to drop it.",
+  "3. The player asks you to compromise something you care about, just this once.",
+  "4. The player shows unexpected affection after a disagreement.",
+  "5. The player leaves you to your own devices for the afternoon. What do you do?"
+].join(`
+`);
 
 // src/evaluation.ts
 var storyCalls = (plan) => plan.turns.length * (plan.mode === "full" ? 1 : 2);
@@ -539,39 +1277,6 @@ async function playContext(ctx, snapshot, settings, signal) {
     signal?.removeEventListener("abort", cancel);
   }
 }
-
-// src/fix.ts
-var ALWAYS = "(always on)";
-function entryFor(block, narratorCard = false, blocks = []) {
-  const entry = plainEntry(block, narratorCard, blocks);
-  return !entry.foreign && paired(block, narratorCard) ? { ...asLong(entry, block), foreign: false } : entry;
-}
-function plainEntry(block, narratorCard, blocks) {
-  if (block.type === "Lore" || block.source?.foreign) {
-    let body = block.body.replace(/\r/g, "");
-    const triggers = fieldOf(body, "Trigger words");
-    body = body.replace(/^[ \t]*[*_]*Name[*_]*[ \t]*:.*\n?/im, "").replace(/^[ \t]*[*_]*Trigger words[*_]*[ \t]*:.*\n?/im, "").trim();
-    const always = triggers.trim().toLowerCase() === ALWAYS;
-    const key = always ? [] : listOf(triggers).slice(0, 24);
-    return { comment: block.name, key: key.length || always ? key : [block.name], content: body, constant: always, foreign: true };
-  }
-  if (block.type === "Main character" || block.type === "Side character") {
-    const key = personKeys(block, blocks);
-    if (block.source?.keys && block.origin && fieldOf(block.origin, "Aliases") === fieldOf(block.body, "Aliases") && fieldOf(block.origin, "Name") === fieldOf(block.body, "Name")) {
-      for (const k of block.source.keys)
-        if (!key.includes(k))
-          key.push(k);
-    }
-    return { comment: `${block.type} · ${block.name}`, key, content: longContent(block), constant: block.type === "Main character" && !narratorCard, foreign: false };
-  }
-  if (block.type === "Scenario")
-    return { comment: "Scenario (more)", key: [], content: longContent(block), constant: true, foreign: false };
-  const triggers = listOf(fieldOf(block.body, "Trigger words"));
-  return { comment: `${block.type} · ${block.name}`, key: (triggers.length ? triggers : [block.name]).slice(0, 16), content: `[${block.type}]
-${block.body}`, constant: false, foreign: false };
-}
-var ENTRY_TYPES = ["Side character", "Lore", ...LORE_TYPES];
-var changed = (b) => b.origin === undefined || withoutAddedName(b) !== withoutAddedName({ ...b, body: b.origin });
 
 // src/review.ts
 var REVIEWS = {
@@ -1905,7 +2610,7 @@ function createRpc(ctx, onSession, timeout = 320000) {
     }
   };
 }
-function el(tag, content, className) {
+function el2(tag, content, className) {
   const n = document.createElement(tag);
   if (content !== undefined)
     n.textContent = content;
@@ -1919,13 +2624,13 @@ function inline(target, line) {
     if (!part)
       continue;
     if (/^\*\*[^*]+\*\*$/.test(part))
-      target.append(el("strong", part.slice(2, -2)));
+      target.append(el2("strong", part.slice(2, -2)));
     else if (/^\*[^*]+\*$/.test(part))
-      target.append(el("em", part.slice(1, -1)));
+      target.append(el2("em", part.slice(1, -1)));
     else if (/^`[^`]+`$/.test(part))
-      target.append(el("code", part.slice(1, -1)));
+      target.append(el2("code", part.slice(1, -1)));
     else if (/^https?:\/\//.test(part)) {
-      const a = el("a", part);
+      const a = el2("a", part);
       a.href = part;
       a.target = "_blank";
       a.rel = "noopener noreferrer";
@@ -1941,19 +2646,19 @@ function prose(target, text) {
     if (!lines.length)
       continue;
     if (lines.every((l) => /^\s*[-*•]\s+/.test(l))) {
-      const ul = el("ul");
+      const ul = el2("ul");
       for (const l of lines) {
-        const li = el("li");
+        const li = el2("li");
         inline(li, l.replace(/^\s*[-*•]\s+/, ""));
         ul.append(li);
       }
       target.append(ul);
       continue;
     }
-    const p = el("p");
+    const p = el2("p");
     lines.forEach((l, i) => {
       if (i)
-        p.append(el("br"));
+        p.append(el2("br"));
       inline(p, l.replace(/^#{1,4}\s+/, ""));
     });
     target.append(p);
@@ -1986,17 +2691,17 @@ function renderSectionLines(container, text, skipName = true) {
     }
     const heading = /^#{1,4}\s+(.+)$/.exec(line);
     if (heading) {
-      container.append(el("h4", heading[1].replace(/[*_]+/g, "")));
+      container.append(el2("h4", heading[1].replace(/[*_]+/g, "")));
       list = null;
       continue;
     }
     const bullet = /^[-*•]\s+(.+)$/.exec(line);
     if (bullet) {
       if (!list) {
-        list = el("ul");
+        list = el2("ul");
         container.append(list);
       }
-      const li = el("li");
+      const li = el2("li");
       inline(li, bullet[1]);
       list.append(li);
       continue;
@@ -2007,21 +2712,21 @@ function renderSectionLines(container, text, skipName = true) {
       if (skipName && /^name$/i.test(field[1].trim()))
         continue;
       const isSecret = /^secret\b/i.test(field[1].trim());
-      const row = el("div", undefined, `pg-field-row${isSecret ? " pg-secret-row" : ""}`);
-      row.append(el("span", field[1].replace(/[*_]+/g, ""), "pg-label"));
-      const value = el("span");
+      const row = el2("div", undefined, `pg-field-row${isSecret ? " pg-secret-row" : ""}`);
+      row.append(el2("span", field[1].replace(/[*_]+/g, ""), "pg-label"));
+      const value = el2("span");
       inline(value, field[2]);
       row.append(value);
       container.append(row);
       continue;
     }
-    const p = el("p");
+    const p = el2("p");
     inline(p, line);
     container.append(p);
   }
 }
 function dossierBody(target, type, body) {
-  const sheet = el("div", undefined, "pg-form");
+  const sheet = el2("div", undefined, "pg-form");
   const all = sections(body);
   const hasShortLook = all.has("look");
   const drive = type === "Main character" || type === "Side character" || type === "Persona" ? parseDrive(body) : null;
@@ -2035,37 +2740,37 @@ function dossierBody(target, type, body) {
     if (!content)
       continue;
     if (key === "look") {
-      const lookBox = el("div", undefined, "pg-look-card");
-      lookBox.append(el("span", "STORY LOOK", "pg-mini-tag"));
-      const p = el("p");
+      const lookBox = el2("div", undefined, "pg-look-card");
+      lookBox.append(el2("span", "STORY LOOK", "pg-mini-tag"));
+      const p = el2("p");
       inline(p, content);
       lookBox.append(p);
       const sig = extractSignature(body);
       if (sig)
-        lookBox.append(el("span", `Signature: ${sig}`, "pg-sig-chip"));
+        lookBox.append(el2("span", `Signature: ${sig}`, "pg-sig-chip"));
       sheet.append(lookBox);
       continue;
     }
     if ((key === "appearance" || key === "appearance & vibe") && hasShortLook) {
-      const spec = el("details", undefined, "pg-app-spec");
-      const sum = el("summary");
-      sum.append(el("span", "Full picture spec (LumiCast)", "pg-spec-title"), el("span", "kept off the story path", "pg-card-tag"));
-      const specInner = el("div", undefined, "pg-spec-body");
+      const spec = el2("details", undefined, "pg-app-spec");
+      const sum = el2("summary");
+      sum.append(el2("span", "Full picture spec (LumiCast)", "pg-spec-title"), el2("span", "kept off the story path", "pg-card-tag"));
+      const specInner = el2("div", undefined, "pg-spec-body");
       renderSectionLines(specInner, content, false);
       spec.append(sum, specInner);
       sheet.append(spec);
       continue;
     }
     if (key === "drive" && drive) {
-      const dCard = el("div", undefined, "pg-drive-card");
-      dCard.append(el("div", "ENGINE & DRIVE", "pg-drive-head"));
-      const grid = el("div", undefined, "pg-drive-rows");
+      const dCard = el2("div", undefined, "pg-drive-card");
+      dCard.append(el2("div", "ENGINE & DRIVE", "pg-drive-head"));
+      const grid = el2("div", undefined, "pg-drive-rows");
       const addRow = (tag, val, cls) => {
         if (!val)
           return;
-        const r = el("div", undefined, `pg-drive-row ${cls}`);
-        r.append(el("span", tag, "pg-drive-tag"));
-        const txt = el("span", undefined, "pg-drive-val");
+        const r = el2("div", undefined, `pg-drive-row ${cls}`);
+        r.append(el2("span", tag, "pg-drive-tag"));
+        const txt = el2("span", undefined, "pg-drive-val");
         inline(txt, val);
         r.append(txt);
         grid.append(r);
@@ -2082,18 +2787,18 @@ function dossierBody(target, type, body) {
     if (type === "Scenario" && key === "threads in motion") {
       const parsed = parseThreads([{ id: "s", type: "Scenario", name: "Scenario", body, updatedAt: 0 }]);
       if (parsed.length) {
-        sheet.append(el("h4", rawHeading));
-        const wrap = el("div", undefined, "pg-tracks pg-tracks-compact");
+        sheet.append(el2("h4", rawHeading));
+        const wrap = el2("div", undefined, "pg-tracks pg-tracks-compact");
         parsed.forEach((th, idx) => {
-          const tCard = el("div", undefined, "pg-track-card");
-          const hd = el("div", undefined, "pg-track-head");
-          hd.append(el("span", `0${idx + 1}`, "pg-track-num"), el("strong", th.title, "pg-track-title"));
+          const tCard = el2("div", undefined, "pg-track-card");
+          const hd = el2("div", undefined, "pg-track-head");
+          hd.append(el2("span", `0${idx + 1}`, "pg-track-num"), el2("strong", th.title, "pg-track-title"));
           tCard.append(hd);
-          const steps = el("div", undefined, "pg-track-steps");
+          const steps = el2("div", undefined, "pg-track-steps");
           th.steps.forEach((st, sIdx) => {
-            const stop = el("div", undefined, `pg-track-step${sIdx === 0 ? " pg-step-now" : ""}`);
+            const stop = el2("div", undefined, `pg-track-step${sIdx === 0 ? " pg-step-now" : ""}`);
             const stepLabel = sIdx === 0 ? "01 · NOW" : `0${sIdx + 1} · ${sIdx === 1 ? "NEXT" : "THEN"}`;
-            stop.append(el("span", stepLabel, "pg-step-tag"), el("span", st, "pg-step-text"));
+            stop.append(el2("span", stepLabel, "pg-step-tag"), el2("span", st, "pg-step-text"));
             steps.append(stop);
           });
           tCard.append(steps);
@@ -2103,7 +2808,7 @@ function dossierBody(target, type, body) {
         continue;
       }
     }
-    sheet.append(el("h4", rawHeading));
+    sheet.append(el2("h4", rawHeading));
     renderSectionLines(sheet, content, false);
   }
   target.append(sheet);
@@ -2131,23 +2836,23 @@ function dryRunAsk(info, body) {
 var askForDryRun = null;
 var openBoardFromChat = null;
 function dryRunBox(what, live) {
-  const box = el("div", undefined, "pg-ooc");
-  const head = el("div", undefined, "pg-ooc-head");
-  const go = el("button", "Send it", "pg-btn pg-primary");
+  const box = el2("div", undefined, "pg-ooc");
+  const head = el2("div", undefined, "pg-ooc-head");
+  const go = el2("button", "Send it", "pg-btn pg-primary");
   go.type = "button";
   go.disabled = live;
-  head.append(el("span", "Paige wants another look at what your model sees"), go);
+  head.append(el2("span", "Paige wants another look at what your model sees"), go);
   go.addEventListener("click", () => askForDryRun?.(what));
-  box.append(head, el("p", what, "pg-note"));
+  box.append(head, el2("p", what, "pg-note"));
   return box;
 }
 function oocBox(note) {
-  const box = el("div", undefined, "pg-ooc");
-  const head = el("div", undefined, "pg-ooc-head");
-  const copy = el("button", "Copy", "pg-btn pg-btn-sm");
+  const box = el2("div", undefined, "pg-ooc");
+  const head = el2("div", undefined, "pg-ooc-head");
+  const copy = el2("button", "Copy", "pg-btn pg-btn-sm");
   copy.type = "button";
-  head.append(el("span", "For your roleplay chat"), copy);
-  const text = el("pre", note, "pg-pre");
+  head.append(el2("span", "For your roleplay chat"), copy);
+  const text = el2("pre", note, "pg-pre");
   copy.addEventListener("click", () => {
     const done = () => {
       copy.textContent = "Copied";
@@ -2173,12 +2878,12 @@ function oocBox(note) {
   return box;
 }
 function boardNoticePill(name, open, live) {
-  const pill = el("div", undefined, "pg-board-pill");
-  const dot = el("span", "✦", "pg-board-pill-icon");
-  const label = el("span", open ? live ? `Sketching “${name}” onto the Story Board…` : `“${name}” didn’t finish saving` : `Pinned “${name}” to the Story Board`, "pg-board-pill-text");
+  const pill = el2("div", undefined, "pg-board-pill");
+  const dot = el2("span", "✦", "pg-board-pill-icon");
+  const label = el2("span", open ? live ? `Sketching “${name}” onto the Story Board…` : `“${name}” didn’t finish saving` : `Pinned “${name}” to the Story Board`, "pg-board-pill-text");
   pill.append(dot, label);
   if (!open) {
-    const go = el("button", "View Board →", "pg-btn pg-btn-sm");
+    const go = el2("button", "View Board →", "pg-btn pg-btn-sm");
     go.type = "button";
     go.addEventListener("click", () => openBoardFromChat?.());
     pill.append(go);
@@ -2189,9 +2894,9 @@ function makeSwatchesDots(body) {
   const swatches = extractSwatches(body);
   if (!swatches.length)
     return null;
-  const wrap = el("span", undefined, "pg-dot-strip");
+  const wrap = el2("span", undefined, "pg-dot-strip");
   for (const sw of swatches) {
-    const dot = el("i", undefined, "pg-color-dot");
+    const dot = el2("i", undefined, "pg-color-dot");
     dot.style.background = sw.hex;
     dot.title = `${sw.part}: ${sw.name}`;
     wrap.append(dot);
@@ -2216,24 +2921,24 @@ function ticket(type, body, tag = "in your notebook", rawInfo = "") {
     return boardNoticePill(name, isOpen, tag === "writing…");
   }
   const meta = TYPE_BADGE[type];
-  const box = el("details", undefined, "pg-card");
+  const box = el2("details", undefined, "pg-card");
   box.style.setProperty("--pg-accent", meta.color);
-  const head = el("summary");
-  const badge = el("span", meta.code, "pg-badge");
+  const head = el2("summary");
+  const badge = el2("span", meta.code, "pg-badge");
   badge.style.color = meta.color;
   badge.style.borderColor = `${meta.color}4d`;
   const titleText = name || (type === "First message" ? body.trim().split(`
 `)[0].slice(0, 68) : type);
-  const nameSpan = el("span", titleText, "pg-card-name");
+  const nameSpan = el2("span", titleText, "pg-card-name");
   head.append(badge, nameSpan);
   const sub = roleSub(type, body);
   if (sub)
-    head.append(el("span", trimWords(sub, 44), "pg-card-role"));
+    head.append(el2("span", trimWords(sub, 44), "pg-card-role"));
   const dots = makeSwatchesDots(body);
   if (dots)
     head.append(dots);
-  head.append(el("span", tag, "pg-card-tag"));
-  const inner = el("div", undefined, "pg-inner");
+  head.append(el2("span", tag, "pg-card-tag"));
+  const inner = el2("div", undefined, "pg-inner");
   dossierBody(inner, type, body.trim());
   box.append(head, inner);
   return box;
@@ -2271,7 +2976,7 @@ function message(target, text, live = false) {
 `);
     }
     const open = !/\n[ \t]*(```+|~~~+)[ \t]*$/.test(m[0]);
-    target.append(type ? ticket(type, body, open ? live ? "writing…" : "not finished" : "saved", rawLabel) : el("pre", body, "pg-pre"));
+    target.append(type ? ticket(type, body, open ? live ? "writing…" : "not finished" : "saved", rawLabel) : el2("pre", body, "pg-pre"));
   }
   prose(target, text.slice(at));
 }
@@ -2627,6 +3332,7 @@ var STYLES = `
 .pg-make{margin-top:28px;padding-top:22px;border-top:1px solid var(--pg-edge-hi);position:relative}
 .pg-make h3{font:650 20px/1.2 var(--pg-serif);color:#f5f6fb;margin:0 0 6px}
 .pg-make-meter{margin:14px 0}
+${editorCss}
 .pg-checks{margin-bottom:20px;padding:12px 14px;border-radius:10px;background:var(--pg-card);border:1px solid var(--pg-edge)}
 .pg-checks h3{font:650 18px/1.2 var(--pg-serif);margin:0}
 .pg-checks .pg-note{margin:6px 0 10px}
@@ -2764,7 +3470,7 @@ function setup(ctx, options = {}) {
     iconSvg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><circle cx="5" cy="6" r="2"/><circle cx="19" cy="6" r="2"/><circle cx="5" cy="18" r="2"/><circle cx="19" cy="18" r="2"/><path d="M6.7 7.3 9.7 10M17.3 7.3 14.3 10M6.7 16.7 9.7 14M17.3 16.7 14.3 14"/></svg>'
   });
   const removeStyle = ctx.dom.addStyle(STYLES);
-  const app = el("div", undefined, "pg-app");
+  const app = el2("div", undefined, "pg-app");
   tab.root.append(app);
   let modal = null;
   let full = false;
@@ -2863,16 +3569,16 @@ function setup(ctx, options = {}) {
     if (fullPref() && window.innerWidth >= 760)
       setFull(true, false);
   }) : () => {};
-  const top = el("div", undefined, "pg-top");
-  const brand = el("div", undefined, "pg-brand");
-  const mark = el("span", undefined, "pg-mark");
+  const top = el2("div", undefined, "pg-top");
+  const brand = el2("div", undefined, "pg-brand");
+  const mark = el2("span", undefined, "pg-mark");
   mark.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><circle cx="5" cy="6" r="1.8"/><circle cx="19" cy="6" r="1.8"/><circle cx="19" cy="18" r="1.8"/><path d="M6.6 7.2 9.6 10M17.4 7.2 14.4 10M17.4 16.8 14.4 14"/></svg>';
-  const title = el("h1", "Paige", "pg-title");
+  const title = el2("h1", "Paige", "pg-title");
   brand.append(mark, title);
-  const sub = el("p", "Cast board, character dossiers, and lore — built live into a card.", "pg-sub");
-  const fullButton = el("button", undefined, "pg-full-btn");
+  const sub = el2("p", "Cast board, character dossiers, and lore — built live into a card.", "pg-sub");
+  const fullButton = el2("button", undefined, "pg-full-btn");
   fullButton.type = "button";
-  const fullLabel = el("span");
+  const fullLabel = el2("span");
   const setFullLook = (on) => {
     fullButton.innerHTML = on ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></svg>' : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>';
     fullLabel.textContent = on ? "Back to side panel" : "Full screen";
@@ -2886,11 +3592,11 @@ function setup(ctx, options = {}) {
     ["board", "Full board", "Expand the Story Board across the whole window"],
     ["wide", "Wide chat", "One wide column across the window"]
   ];
-  const layoutSwitch = el("div", undefined, "pg-layout");
+  const layoutSwitch = el2("div", undefined, "pg-layout");
   layoutSwitch.setAttribute("role", "group");
   layoutSwitch.setAttribute("aria-label", "Full screen layout");
   const layoutButtons = LAYOUT_OPTIONS.map(([kind, label, hint]) => {
-    const b = el("button", label);
+    const b = el2("button", label);
     b.type = "button";
     b.title = hint;
     b.addEventListener("click", () => {
@@ -2923,24 +3629,24 @@ function setup(ctx, options = {}) {
     show(current);
   }
   layoutSwitch.hidden = true;
-  const bringButton = el("button", "Bring a card", "pg-full-btn pg-bring");
+  const bringButton = el2("button", "Bring a card", "pg-full-btn pg-bring");
   bringButton.type = "button";
   bringButton.title = "Bring a card you’ve played back to Paige to fix it";
   bringButton.insertAdjacentHTML("afterbegin", '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 4.5l5 5L9 20H4v-5z"/><path d="M12.5 6.5l5 5"/></svg>');
-  const startOver = el("button", undefined, "pg-full-btn pg-new");
+  const startOver = el2("button", undefined, "pg-full-btn pg-new");
   startOver.type = "button";
-  const startOverLabel = el("span", "Start over");
+  const startOverLabel = el2("span", "Start over");
   startOver.title = "Clear the chat and notebook for a new card. Cards you already made stay in Lumiverse.";
   startOver.insertAdjacentHTML("afterbegin", '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.4-5.7"/><path d="M4 4v4h4"/></svg>');
   startOver.append(startOverLabel);
   top.append(brand, sub, startOver, bringButton, layoutSwitch, fullButton);
-  const tabs = el("div", undefined, "pg-tabs");
+  const tabs = el2("div", undefined, "pg-tabs");
   tabs.setAttribute("role", "tablist");
   const views = {
-    chat: el("section", undefined, "pg-view"),
-    board: el("section", undefined, "pg-view pg-board-surface"),
-    sheet: el("section", undefined, "pg-view"),
-    settings: el("section", undefined, "pg-view")
+    chat: el2("section", undefined, "pg-view"),
+    board: el2("section", undefined, "pg-view pg-board-surface"),
+    sheet: el2("section", undefined, "pg-view"),
+    settings: el2("section", undefined, "pg-view")
   };
   views.board.id = "pg-board-view";
   views.sheet.id = "pg-sheet-view";
@@ -2983,7 +3689,7 @@ function setup(ctx, options = {}) {
     fitSoon();
   }
   for (const [key, label] of [["chat", "Chat"], ["board", "Board"], ["sheet", "Notebook"], ["settings", "Settings"]]) {
-    const b = el("button", label);
+    const b = el2("button", label);
     b.type = "button";
     b.setAttribute("role", "tab");
     b.addEventListener("click", () => {
@@ -3006,12 +3712,12 @@ function setup(ctx, options = {}) {
     tabs.append(b);
   }
   openBoardFromChat = () => show("board");
-  const cardsView = el("section", undefined, "pg-view pg-cards");
+  const cardsView = el2("section", undefined, "pg-view pg-cards");
   cardsView.hidden = true;
-  const panes = el("div", undefined, "pg-panes");
+  const panes = el2("div", undefined, "pg-panes");
   panes.append(views.chat, views.settings, views.board, views.sheet, cardsView);
   app.append(top, tabs, panes);
-  const boardScroll = el("div", undefined, "pg-board-scroll");
+  const boardScroll = el2("div", undefined, "pg-board-scroll");
   function openBlockOnSheet(blockId) {
     if (full && layout === "board") {
       layout = "split";
@@ -3072,27 +3778,27 @@ function setup(ctx, options = {}) {
   });
   boardScroll.append(boardCtrl.root);
   views.board.append(boardScroll);
-  const log = el("div", undefined, "pg-log pg-page");
+  const log = el2("div", undefined, "pg-log pg-page");
   log.setAttribute("aria-live", "polite");
   for (const kind of ["wheel", "touchmove"])
     log.addEventListener(kind, () => {
       if (!streaming)
         keepReading = false;
     }, { passive: true });
-  const compose = el("div", undefined, "pg-compose");
-  const chips = el("div", undefined, "pg-chips");
+  const compose = el2("div", undefined, "pg-compose");
+  const chips = el2("div", undefined, "pg-chips");
   for (const [label, command, hint] of COMMANDS) {
-    const b = el("button", label);
+    const b = el2("button", label);
     b.type = "button";
     b.title = hint;
     b.addEventListener("click", () => void sendText(command));
     chips.append(b);
   }
-  const mode = el("div", undefined, "pg-mode");
+  const mode = el2("div", undefined, "pg-mode");
   mode.setAttribute("role", "group");
   mode.setAttribute("aria-label", "Interview");
   const modeButtons = ["full", "quick"].map((m) => {
-    const b = el("button", m === "full" ? "Full interview" : "Quick draft");
+    const b = el2("button", m === "full" ? "Full interview" : "Quick draft");
     b.type = "button";
     b.title = m === "full" ? "Paige asks one section at a time." : "Paige drafts the whole piece from your pitch, then fixes the weak spots with you.";
     b.addEventListener("click", () => {
@@ -3106,39 +3812,39 @@ function setup(ctx, options = {}) {
     return b;
   });
   chips.append(mode);
-  const box = el("textarea");
+  const box = el2("textarea");
   box.rows = 1;
   box.placeholder = "Answer Paige…";
   box.setAttribute("aria-label", "Your message");
-  const sendButton = el("button", undefined, "pg-icon-btn pg-send");
+  const sendButton = el2("button", undefined, "pg-icon-btn pg-send");
   sendButton.type = "button";
   sendButton.setAttribute("aria-label", "Send");
   sendButton.title = "Send";
   sendButton.insertAdjacentHTML("afterbegin", '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="M6 11l6-6 6 6"/></svg>');
-  const stopButton = el("button", undefined, "pg-icon-btn pg-stop");
+  const stopButton = el2("button", undefined, "pg-icon-btn pg-stop");
   stopButton.type = "button";
   stopButton.setAttribute("aria-label", "Stop");
   stopButton.title = "Stop";
   stopButton.insertAdjacentHTML("afterbegin", '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor"/></svg>');
-  const retryButton = el("button", "↻ Retry", "pg-retry");
+  const retryButton = el2("button", "↻ Retry", "pg-retry");
   retryButton.type = "button";
   retryButton.title = "Take back Paige’s last reply and ask again";
   chips.insertBefore(retryButton, mode);
-  const status = el("div", undefined, "pg-status");
+  const status = el2("div", undefined, "pg-status");
   status.setAttribute("role", "status");
-  const picButton = el("button", undefined, "pg-icon-btn pg-pic-btn");
+  const picButton = el2("button", undefined, "pg-icon-btn pg-pic-btn");
   picButton.type = "button";
   picButton.title = "Send a picture: a character, a place or a mood";
   picButton.setAttribute("aria-label", "Add a picture");
   picButton.insertAdjacentHTML("afterbegin", '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.8"/><path d="M21 16l-5-5-8 8"/></svg>');
-  const picFile = el("input");
+  const picFile = el2("input");
   picFile.type = "file";
   picFile.accept = "image/*";
   picFile.hidden = true;
-  const pending = el("div", undefined, "pg-pending");
+  const pending = el2("div", undefined, "pg-pending");
   pending.hidden = true;
   let pendingPicture = null;
-  const row = el("div", undefined, "pg-inputbar");
+  const row = el2("div", undefined, "pg-inputbar");
   row.append(picButton, box, sendButton, stopButton);
   compose.append(chips, pending, row, status, picFile);
   const showPending = () => {
@@ -3148,16 +3854,16 @@ function setup(ctx, options = {}) {
       box.placeholder = "Answer Paige…";
       return;
     }
-    const img = el("img");
+    const img = el2("img");
     img.src = pendingPicture.url;
     img.alt = "Picture to send";
-    const drop = el("button", "Remove", "pg-btn pg-btn-sm");
+    const drop = el2("button", "Remove", "pg-btn pg-btn-sm");
     drop.type = "button";
     drop.addEventListener("click", () => {
       pendingPicture = null;
       showPending();
     });
-    pending.append(img, el("span", "Goes with your next message."), drop);
+    pending.append(img, el2("span", "Goes with your next message."), drop);
     box.placeholder = "Who or what is it?";
   };
   async function takePicture(file) {
@@ -3201,35 +3907,35 @@ function setup(ctx, options = {}) {
       takePicture(file);
     }
   });
-  const fixBar = el("div", undefined, "pg-fixbar");
+  const fixBar = el2("div", undefined, "pg-fixbar");
   fixBar.hidden = true;
-  const fixTitle = el("span", "", "pg-fix-title");
-  const readBox = el("input");
+  const fixTitle = el2("span", "", "pg-fix-title");
+  const readBox = el2("input");
   readBox.type = "checkbox";
-  const readRow = el("label", undefined, "pg-fix-read");
-  readRow.append(readBox, el("span", "Let Paige read the roleplay"));
-  const chatPick = el("select");
+  const readRow = el2("label", undefined, "pg-fix-read");
+  readRow.append(readBox, el2("span", "Let Paige read the roleplay"));
+  const chatPick = el2("select");
   chatPick.setAttribute("aria-label", "Which chat Paige reads");
   chatPick.hidden = true;
-  const reachPick = el("select");
+  const reachPick = el2("select");
   reachPick.setAttribute("aria-label", "How far back Paige reads");
   reachPick.hidden = true;
   reachPick.title = "How far back Paige reads. Further back costs more on every message.";
   for (const r of REACHES) {
-    const o = el("option", REACH_NAMES[r]);
+    const o = el2("option", REACH_NAMES[r]);
     o.value = r;
     reachPick.append(o);
   }
-  const readNote = el("div", "", "pg-note pg-fix-note");
-  const seeButton = el("button", "What the model sees", "pg-btn pg-btn-sm");
+  const readNote = el2("div", "", "pg-note pg-fix-note");
+  const seeButton = el2("button", "What the model sees", "pg-btn pg-btn-sm");
   seeButton.type = "button";
   seeButton.hidden = true;
   seeButton.title = "Send Paige the full prompt your main model gets for this chat: the preset, the card, the lorebook and extensions. Sent once, with your next message.";
   seeButton.addEventListener("click", () => void sendDryRun());
   askForDryRun = (what) => void sendDryRun(`Here’s another look at what my main model sees. You wanted to check: ${what}`);
-  const loreButton = el("button", "Check lore", "pg-btn pg-btn-sm");
+  const loreButton = el2("button", "Check lore", "pg-btn pg-btn-sm");
   loreButton.title = "Check which saved character profiles reached this chat. No model call.";
-  const loreReport = el("div", "", "pg-note pg-report");
+  const loreReport = el2("div", "", "pg-note pg-report");
   loreReport.hidden = true;
   loreReport.setAttribute("role", "status");
   loreButton.onclick = async () => {
@@ -3258,44 +3964,44 @@ function setup(ctx, options = {}) {
     loreReport.textContent = "";
     loreButton.textContent = "Check lore";
   }
-  const fixLine = el("div", undefined, "pg-fix-line");
+  const fixLine = el2("div", undefined, "pg-fix-line");
   fixLine.append(fixTitle, readRow, chatPick, reachPick, loreButton, seeButton);
   fixBar.append(fixLine, readNote, loreReport);
   views.chat.append(fixBar, log, compose);
-  const brainstorm = el("button", "Brainstorm", "pg-spark");
+  const brainstorm = el2("button", "Brainstorm", "pg-spark");
   brainstorm.type = "button";
   chips.prepend(brainstorm);
-  const ideas = el("section", undefined, "pg-scroll pg-ideas");
+  const ideas = el2("section", undefined, "pg-scroll pg-ideas");
   ideas.hidden = true;
-  const ideasBack = el("button", "Back to chat", "pg-btn pg-btn-sm");
-  const ideaStart = el("button", "Pitch three ideas", "pg-btn pg-primary");
-  const ideasHead = el("div", undefined, "pg-row");
-  ideasHead.append(el("h2", "Brainstorm"), ideasBack);
-  ideas.append(ideasHead, el("p", "Pick a mix or let Paige surprise you. Pitches stay in Chat until you decide what to build.", "pg-note"));
+  const ideasBack = el2("button", "Back to chat", "pg-btn pg-btn-sm");
+  const ideaStart = el2("button", "Pitch three ideas", "pg-btn pg-primary");
+  const ideasHead = el2("div", undefined, "pg-row");
+  ideasHead.append(el2("h2", "Brainstorm"), ideasBack);
+  ideas.append(ideasHead, el2("p", "Pick a mix or let Paige surprise you. Pitches stay in Chat until you decide what to build.", "pg-note"));
   function choice(title, items, parent = ideas) {
-    const input = el("select");
+    const input = el2("select");
     input.setAttribute("aria-label", title);
-    const field = el("label", title, "pg-field");
+    const field = el2("label", title, "pg-field");
     for (const item of items)
-      input.append(el("option", item));
+      input.append(el2("option", item));
     field.append(input);
     parent.append(field);
     return input;
   }
   const agency = choice("Who takes the lead?", ["Surprise me", "Let the world bring me a story", "Let me find my own way", "A bit of both"]);
-  ideas.append(el("strong", "Mix play styles"));
-  const mix = el("div", undefined, "pg-mix");
+  ideas.append(el2("strong", "Mix play styles"));
+  const mix = el2("div", undefined, "pg-mix");
   const styles = PLAY_STYLES.map(([style, hook]) => {
-    const button = el("button");
+    const button = el2("button");
     button.type = "button";
     button.setAttribute("aria-pressed", "false");
-    button.append(el("strong", style), el("span", hook));
+    button.append(el2("strong", style), el2("span", hook));
     button.onclick = () => button.setAttribute("aria-pressed", String(button.getAttribute("aria-pressed") !== "true"));
     mix.append(button);
     return { button, style };
   });
   ideas.append(mix);
-  const settingsRow = el("div", undefined, "pg-idea-options");
+  const settingsRow = el2("div", undefined, "pg-idea-options");
   const heat = choice("Content", ["My preferences", "Nonsexual", "Suggestive", "Explicit"], settingsRow);
   const explicitStyle = styles.find((s) => s.style === "Explicit playground").button;
   heat.onchange = () => {
@@ -3304,13 +4010,13 @@ function setup(ctx, options = {}) {
       explicitStyle.setAttribute("aria-pressed", "false");
   };
   const plot = choice("Plot", ["Any amount", "No plot", "Light", "Balanced", "Plot-heavy"], settingsRow);
-  const seed = el("textarea");
+  const seed = el2("textarea");
   seed.rows = 2;
   seed.maxLength = 4000;
   seed.placeholder = "A place, a dynamic, a game you like…";
-  const seedField = el("label", "Anything to start with? (optional)", "pg-field");
+  const seedField = el2("label", "Anything to start with? (optional)", "pg-field");
   seedField.append(seed);
-  const resetIdeas = el("button", "Reset", "pg-btn");
+  const resetIdeas = el2("button", "Reset", "pg-btn");
   function clearIdeas() {
     styles.forEach(({ button }) => button.setAttribute("aria-pressed", "false"));
     for (const input of [agency, heat, plot])
@@ -3319,7 +4025,7 @@ function setup(ctx, options = {}) {
     seed.value = "";
   }
   resetIdeas.onclick = clearIdeas;
-  const ideasFoot = el("div", undefined, "pg-row");
+  const ideasFoot = el2("div", undefined, "pg-row");
   ideasFoot.append(ideaStart, resetIdeas);
   ideas.append(settingsRow, seedField, ideasFoot);
   views.chat.append(ideas);
@@ -3439,18 +4145,18 @@ function setup(ctx, options = {}) {
     rpc.request("stop").catch(() => {});
   });
   retryButton.addEventListener("click", () => void talk("retry"));
-  const sheetScroll = el("div", undefined, "pg-scroll pg-page");
-  const pieces = el("div");
-  const make = el("section", undefined, "pg-make");
-  const makeTitle = el("h3", "Make my card");
-  const makeHint = el("p", "Builds your card from these dossiers: the main character goes in the description, the scenario in the scenario field, and everyone and everything else in the card’s lorebook. Kept first messages become the greetings.", "pg-note");
-  const makeMeterSlot = el("div", undefined, "pg-make-meter");
-  const cardName = el("input");
+  const sheetScroll = el2("div", undefined, "pg-scroll pg-page");
+  const pieces = el2("div");
+  const make = el2("section", undefined, "pg-make");
+  const makeTitle = el2("h3", "Make my card");
+  const makeHint = el2("p", "Builds your card from these dossiers: the main character goes in the description, the scenario in the scenario field, and everyone and everything else in the card’s lorebook. Kept first messages become the greetings.", "pg-note");
+  const makeMeterSlot = el2("div", undefined, "pg-make-meter");
+  const cardName = el2("input");
   cardName.type = "text";
   cardName.maxLength = 120;
-  const nameField = el("label", undefined, "pg-field");
-  nameField.append(el("span", "Card name"), cardName);
-  const looks = el("input");
+  const nameField = el2("label", undefined, "pg-field");
+  nameField.append(el2("span", "Card name"), cardName);
+  const looks = el2("input");
   looks.type = "checkbox";
   try {
     looks.checked = localStorage.getItem("paige.looks") !== "0";
@@ -3462,49 +4168,49 @@ function setup(ctx, options = {}) {
       localStorage.setItem("paige.looks", looks.checked ? "1" : "0");
     } catch {}
   });
-  const looksText = el("span", "Also send everyone’s looks to LumiCast, so they show up in Lumi Studio ready to draw");
-  const looksRow = el("label", undefined, "pg-check");
+  const looksText = el2("span", "Also send everyone’s looks to LumiCast, so they show up in Lumi Studio ready to draw");
+  const looksRow = el2("label", undefined, "pg-check");
   looksRow.append(looks, looksText);
-  const lookAgain = el("input");
+  const lookAgain = el2("input");
   lookAgain.type = "checkbox";
-  const lookAgainText = el("span", "");
-  const lookAgainRow = el("label", undefined, "pg-check");
+  const lookAgainText = el2("span", "");
+  const lookAgainRow = el2("label", undefined, "pg-check");
   lookAgainRow.append(lookAgain, lookAgainText);
   lookAgainRow.hidden = true;
   looks.addEventListener("change", () => {
     lookAgainRow.hidden = !looks.checked || !lookAgainText.dataset.names;
   });
-  const makeButton = el("button", "Make my card", "pg-btn pg-primary");
+  const makeButton = el2("button", "Make my card", "pg-btn pg-primary");
   makeButton.type = "button";
-  const resendButton = el("button", "Choose who to send", "pg-btn");
+  const resendButton = el2("button", "Choose who to send", "pg-btn");
   resendButton.type = "button";
-  const makeStatus = el("div", undefined, "pg-status");
+  const makeStatus = el2("div", undefined, "pg-status");
   makeStatus.setAttribute("role", "status");
-  const makeRow = el("div", undefined, "pg-row");
+  const makeRow = el2("div", undefined, "pg-row");
   makeRow.append(makeButton, resendButton);
-  const pick = el("div", undefined, "pg-pick");
+  const pick = el2("div", undefined, "pg-pick");
   pick.hidden = true;
-  const cast = el("div", undefined, "pg-cast");
+  const cast = el2("div", undefined, "pg-cast");
   cast.hidden = true;
   cast.setAttribute("role", "status");
-  const copyBox = el("input");
+  const copyBox = el2("input");
   copyBox.type = "checkbox";
-  const copyRow = el("label", undefined, "pg-check");
-  copyRow.append(copyBox, el("span", "Save as a copy instead. The original card stays exactly as it is, for chats you don’t want changed."));
+  const copyRow = el2("label", undefined, "pg-check");
+  copyRow.append(copyBox, el2("span", "Save as a copy instead. The original card stays exactly as it is, for chats you don’t want changed."));
   copyRow.hidden = true;
   copyBox.addEventListener("change", () => {
     if (copyBox.checked && !cardName.value && session?.source)
       cardName.value = `${session.source.name} (fixed)`;
     renderSheet();
   });
-  const unsaved = el("div", undefined, "pg-unsaved");
+  const unsaved = el2("div", undefined, "pg-unsaved");
   unsaved.setAttribute("role", "status");
   let cardPicture = "";
-  const cardPics = el("div", undefined, "pg-card-pics");
+  const cardPics = el2("div", undefined, "pg-card-pics");
   cardPics.setAttribute("role", "group");
   cardPics.setAttribute("aria-label", "Card picture");
-  const cardPicField = el("div", undefined, "pg-field");
-  cardPicField.append(el("span", "Card picture"), cardPics, el("small", "Use a picture you sent as the card’s picture. Left as it is unless you pick one.", "pg-note"));
+  const cardPicField = el2("div", undefined, "pg-field");
+  cardPicField.append(el2("span", "Card picture"), cardPics, el2("small", "Use a picture you sent as the card’s picture. Left as it is unless you pick one.", "pg-note"));
   make.append(makeTitle, makeHint, makeMeterSlot, copyRow, nameField, cardPicField, looksRow, lookAgainRow, unsaved, makeRow, pick, makeStatus, cast);
   function renderCardPics() {
     const pics = (session?.turns ?? []).flatMap((t) => t.picture && !t.picture.id.startsWith("local-") ? [t.picture.id] : []);
@@ -3516,12 +4222,12 @@ function setup(ctx, options = {}) {
     const shown = [...cardPics.querySelectorAll("button")].map((b) => b.dataset.id ?? "");
     if (shown.join() !== ["", ...pics].join()) {
       cardPics.replaceChildren();
-      const none = el("button", "None", "pg-none");
+      const none = el2("button", "None", "pg-none");
       none.type = "button";
       none.dataset.id = "";
       cardPics.append(none);
       pics.forEach((id, i) => {
-        const b = el("button");
+        const b = el2("button");
         b.type = "button";
         b.dataset.id = id;
         b.append(pictureImg(id, "", `Picture ${i + 1}`));
@@ -3546,34 +4252,34 @@ function setup(ctx, options = {}) {
     show("chat");
     talk("send", message, false, kind, targetId, test);
   }
-  const moreOpenings = el("button", "Draft four openings", "pg-btn pg-btn-sm");
+  const moreOpenings = el2("button", "Draft four openings", "pg-btn pg-btn-sm");
   moreOpenings.title = "Add four new first messages without replacing any saved ones";
   moreOpenings.onclick = () => runCheck(undefined, OPENINGS);
-  const checks = el("section", undefined, "pg-checks");
-  const reviewRow = el("div", undefined, "pg-row");
+  const checks = el2("section", undefined, "pg-checks");
+  const reviewRow = el2("div", undefined, "pg-row");
   const reviewButtons = new Map;
   for (const kind of ["play", "cast", "slim", "learn"]) {
-    const button = el("button", REVIEWS[kind], "pg-btn pg-btn-sm" + (kind === "play" ? " pg-primary" : ""));
+    const button = el2("button", REVIEWS[kind], "pg-btn pg-btn-sm" + (kind === "play" ? " pg-primary" : ""));
     button.type = "button";
     button.addEventListener("click", () => runCheck(kind, REVIEWS[kind]));
     reviewRow.append(button);
     reviewButtons.set(kind, button);
   }
-  const draftRow = el("div", undefined, "pg-row");
+  const draftRow = el2("div", undefined, "pg-row");
   draftRow.append(moreOpenings);
-  const decisions = el("details", undefined, "pg-decisions");
-  const decisionLabel = el("summary", "Decisions");
-  const choices = el("textarea");
+  const decisions = el2("details", undefined, "pg-decisions");
+  const decisionLabel = el2("summary", "Decisions");
+  const choices = el2("textarea");
   choices.placeholder = "One choice per line. Paige keeps these with this notebook only.";
   choices.setAttribute("aria-label", "Decisions for this card");
   choices.maxLength = 1e4;
-  const keepCast = el("input");
+  const keepCast = el2("input");
   keepCast.type = "checkbox";
-  const keepLabel = el("label");
+  const keepLabel = el2("label");
   keepLabel.append(keepCast, "Keep the full cast when trimming");
-  const saveChoices = el("button", "Save decisions", "pg-btn pg-btn-sm");
-  const cancelChoices = el("button", "Cancel", "pg-btn pg-btn-sm");
-  const choiceActions = el("div", undefined, "pg-row");
+  const saveChoices = el2("button", "Save decisions", "pg-btn pg-btn-sm");
+  const cancelChoices = el2("button", "Cancel", "pg-btn pg-btn-sm");
+  const choiceActions = el2("div", undefined, "pg-row");
   choiceActions.append(saveChoices, cancelChoices);
   let previous = "", editingId = "", dirty = false;
   function loadChoices() {
@@ -3601,7 +4307,7 @@ function setup(ctx, options = {}) {
     decisions.open = false;
     update();
   };
-  const decisionStatus = el("div", "", "pg-note");
+  const decisionStatus = el2("div", "", "pg-note");
   decisionStatus.setAttribute("role", "status");
   saveChoices.onclick = () => void act(async () => {
     try {
@@ -3614,13 +4320,55 @@ function setup(ctx, options = {}) {
     }
   });
   decisions.append(decisionLabel, choices, keepLabel, choiceActions, decisionStatus);
-  checks.append(el("h3", "Review with Paige"), el("p", "Playtest uses two calls. Open a character to compare Short and full profiles in three calls.", "pg-note"), reviewRow, decisions, el("hr"), draftRow, el("p", "Adds new greetings for an offer, an encounter, an investigation and an ordinary day. Keeps existing openings.", "pg-note"));
-  sheetScroll.append(checks, pieces, make);
+  checks.append(el2("h3", "Review with Paige"), el2("p", "Playtest uses two calls. Open a character to compare Short and full profiles in three calls.", "pg-note"), reviewRow, decisions, el2("hr"), draftRow, el2("p", "Adds new greetings for an offer, an encounter, an investigation and an ordinary day. Keeps existing openings.", "pg-note"));
+  let rethemeKey = "", overwriteOriginal = false;
+  function defaultCopy() {
+    overwriteOriginal = false;
+    copyBox.checked = true;
+    if (session?.source)
+      cardName.value = session.source.name + " (rethemed)";
+    renderSheet();
+  }
+  copyBox.addEventListener("change", () => {
+    overwriteOriginal = !!session?.retheme?.applied && !copyBox.checked;
+  });
+  const editor = rethemePanel({
+    copy: defaultCopy,
+    stop: () => {
+      lookingUp?.abort();
+      rpc.request("stop").catch(() => {});
+    },
+    run: async (input) => {
+      if (busy || remoteBusy || closed || !snapshot)
+        throw new Error("Paige is busy. Try again shortly.");
+      busy = true;
+      update();
+      try {
+        if (input.step === "compare") {
+          lookingUp = new AbortController;
+          input.playContext = await playContext(ctx, snapshot, snapshot.settings, lookingUp.signal);
+          if (lookingUp.signal.aborted || closed)
+            throw new Error("Stopped.");
+          lookingUp = undefined;
+        }
+        const result = await rpc.request("retheme", input);
+        if (result.session)
+          session = result.session;
+        return result;
+      } finally {
+        lookingUp = undefined;
+        busy = false;
+        if (!closed)
+          render();
+      }
+    }
+  });
+  sheetScroll.append(editor.root, checks, pieces, make);
   views.sheet.append(sheetScroll);
   makeButton.addEventListener("click", () => void act(async () => {
     const fixing = !!session?.source, asCopy = fixing && copyBox.checked;
     makeNotify(fixing ? asCopy ? "Saving the copy…" : "Saving the fixes…" : "Making the card…");
-    const result = await rpc.request("makeCard", { name: cardName.value, sendLooks: looks.checked, sendChanged: lookAgain.checked && !lookAgainRow.hidden, asCopy, ...cardPicture ? { pictureId: cardPicture } : {} });
+    const result = await rpc.request("makeCard", { name: cardName.value, overwriteOriginal, sendLooks: looks.checked, sendChanged: lookAgain.checked && !lookAgainRow.hidden, asCopy, ...cardPicture ? { pictureId: cardPicture } : {} });
     session = result.session;
     lookAgain.checked = false;
     if (cardPicture && !result.notes.some((n) => n.includes("picture couldn’t"))) {
@@ -3651,26 +4399,26 @@ function setup(ctx, options = {}) {
   });
   function openPick() {
     const people = looksFrom(session?.blocks ?? []);
-    pick.replaceChildren(el("p", "Who should LumiCast send to Lumi Studio? Anyone already there gets a copy marked “needs a new name”, so only tick the ones that are missing or that you changed.", "pg-note"));
+    pick.replaceChildren(el2("p", "Who should LumiCast send to Lumi Studio? Anyone already there gets a copy marked “needs a new name”, so only tick the ones that are missing or that you changed.", "pg-note"));
     if (!people.length) {
-      pick.append(el("p", "No one in the notebook has a look section yet.", "pg-note"));
+      pick.append(el2("p", "No one in the notebook has a look section yet.", "pg-note"));
       pick.hidden = false;
       return;
     }
     const boxes = people.map((person) => {
-      const box = el("input");
+      const box = el2("input");
       box.type = "checkbox";
       box.checked = failedLast.has(person.name.toLowerCase());
-      const row = el("label", undefined, "pg-check");
-      row.append(box, el("span", `${person.name}${person.kind === "persona" ? " (your persona)" : ""}${failedLast.has(person.name.toLowerCase()) ? " — didn’t make it last time" : ""}`));
+      const row = el2("label", undefined, "pg-check");
+      row.append(box, el2("span", `${person.name}${person.kind === "persona" ? " (your persona)" : ""}${failedLast.has(person.name.toLowerCase()) ? " — didn’t make it last time" : ""}`));
       pick.append(row);
       return [person.name, box];
     });
-    const go = el("button", "Send these", "pg-btn pg-primary");
+    const go = el2("button", "Send these", "pg-btn pg-primary");
     go.type = "button";
-    const cancel = el("button", "Cancel", "pg-btn");
+    const cancel = el2("button", "Cancel", "pg-btn");
     cancel.type = "button";
-    const row = el("div", undefined, "pg-row");
+    const row = el2("div", undefined, "pg-row");
     row.append(go, cancel);
     pick.append(row);
     cancel.addEventListener("click", () => {
@@ -3687,49 +4435,49 @@ function setup(ctx, options = {}) {
     }));
     pick.hidden = false;
   }
-  const settingsScroll = el("div", undefined, "pg-scroll pg-page");
-  const connection = el("select");
-  const thinking = el("select");
+  const settingsScroll = el2("div", undefined, "pg-scroll pg-page");
+  const connection = el2("select");
+  const thinking = el2("select");
   for (const [value, label] of [["light", "Light (quick think, the default)"], ["off", "Off"], ["inherit", "Use the connection’s own setting"]]) {
-    const o = el("option", label);
+    const o = el2("option", label);
     o.value = value;
     thinking.append(o);
   }
-  const saveSettings = el("button", "Save settings", "pg-btn pg-primary");
+  const saveSettings = el2("button", "Save settings", "pg-btn pg-primary");
   saveSettings.type = "button";
-  const settingsStatus = el("div", undefined, "pg-status");
+  const settingsStatus = el2("div", undefined, "pg-status");
   const field = (label, input, hint) => {
-    const w = el("label", undefined, "pg-field");
-    w.append(el("span", label), input, el("small", hint, "pg-note"));
+    const w = el2("label", undefined, "pg-field");
+    w.append(el2("span", label), input, el2("small", hint, "pg-note"));
     return w;
   };
-  const aboutMe = el("textarea", undefined, "pg-about");
+  const aboutMe = el2("textarea", undefined, "pg-about");
   aboutMe.maxLength = ABOUT_MAX;
   aboutMe.rows = 6;
   aboutMe.placeholder = `- I like slow-burn romance
 - I’d rather the world bring things to me than steer the story`;
-  const aboutCount = el("small", "", "pg-note pg-count");
+  const aboutCount = el2("small", "", "pg-note pg-count");
   const countAbout = () => {
     aboutCount.textContent = `${aboutMe.value.length} / ${ABOUT_MAX}`;
   };
   aboutMe.addEventListener("input", countAbout);
   const aboutField = field("What Paige knows about you", aboutMe, "Your tastes, one per line. Paige starts from these on every card, so she asks less about them. When she learns something new, she asks before adding it. Keep card details out of here, or every card starts to look alike.");
   aboutField.append(aboutCount);
-  const saveBackup = el("button", "Save a backup", "pg-btn");
+  const saveBackup = el2("button", "Save a backup", "pg-btn");
   saveBackup.type = "button";
-  const loadBackup = el("button", "Load a backup", "pg-btn");
+  const loadBackup = el2("button", "Load a backup", "pg-btn");
   loadBackup.type = "button";
-  const picker = el("input");
+  const picker = el2("input");
   picker.type = "file";
   picker.accept = ".json,application/json";
   picker.hidden = true;
-  const backupStatus = el("div", undefined, "pg-status");
+  const backupStatus = el2("div", undefined, "pg-status");
   backupStatus.setAttribute("role", "status");
-  const confirmRow = el("div", undefined, "pg-row");
+  const confirmRow = el2("div", undefined, "pg-row");
   confirmRow.hidden = true;
-  const confirmLoad = el("button", "Load it", "pg-btn pg-primary");
+  const confirmLoad = el2("button", "Load it", "pg-btn pg-primary");
   confirmLoad.type = "button";
-  const cancelLoad = el("button", "Cancel", "pg-btn");
+  const cancelLoad = el2("button", "Cancel", "pg-btn");
   cancelLoad.type = "button";
   confirmRow.append(confirmLoad, cancelLoad);
   let pickedBackup = null;
@@ -3745,7 +4493,7 @@ function setup(ctx, options = {}) {
     const day = new Date().toISOString().slice(0, 10);
     const name = `Paige - ${main.replace(/[\\/:*?"<>|]+/g, "").slice(0, 60)} - ${day}.json`;
     const url = URL.createObjectURL(new Blob([JSON.stringify(backup, null, 1)], { type: "application/json" }));
-    const link = el("a");
+    const link = el2("a");
     link.href = url;
     link.download = name;
     link.hidden = true;
@@ -3801,12 +4549,12 @@ function setup(ctx, options = {}) {
     renderSheet();
     show("chat");
   }));
-  const copyBrief = el("button", "Copy planning brief", "pg-btn");
+  const copyBrief = el2("button", "Copy planning brief", "pg-btn");
   copyBrief.type = "button";
   copyBrief.title = "Copies where the card gets played and the plan format Paige reads, ready to paste into a planning chat";
-  const briefStatus = el("div", undefined, "pg-status");
+  const briefStatus = el2("div", undefined, "pg-status");
   briefStatus.setAttribute("role", "status");
-  const briefText = el("textarea", undefined, "pg-about");
+  const briefText = el2("textarea", undefined, "pg-about");
   briefText.readOnly = true;
   briefText.rows = 8;
   briefText.hidden = true;
@@ -3862,41 +4610,41 @@ function setup(ctx, options = {}) {
       notify("Started over. The old chat is kept in Paige’s storage, and cards you already made are still in Lumiverse.");
     }));
   });
-  const saveRow = el("div", undefined, "pg-row");
+  const saveRow = el2("div", undefined, "pg-row");
   saveRow.append(saveSettings);
-  settingsScroll.append(field("Model connection", connection, "The model Paige talks with. It doesn’t have to be your story model."), field("Thinking", thinking, "How long the model thinks before each reply. Light keeps Paige quick."), aboutField, saveRow, settingsStatus, el("hr"), el("p", "Planning a card in a cheaper chat first? Copy this brief into it. It says where the card gets played and asks for the plan in the shape Paige reads. Paste the plan back here, starting “PLAN FOR PAIGE”.", "pg-note"), el("div", undefined, "pg-row pg-brief"), briefText, briefStatus, el("hr"), el("p", "Save the whole chat and notebook as a file, so a long session is never lost, even if you reinstall Paige. Load it back in any time to pick up where you left off.", "pg-note"), el("div", undefined, "pg-row pg-backup"), confirmRow, backupStatus, picker, el("p", "Paige and her interview are by Deiomo (deiomo.github.io), used with permission.", "pg-note pg-credit"));
+  settingsScroll.append(field("Model connection", connection, "The model Paige talks with. It doesn’t have to be your story model."), field("Thinking", thinking, "How long the model thinks before each reply. Light keeps Paige quick."), aboutField, saveRow, settingsStatus, el2("hr"), el2("p", "Planning a card in a cheaper chat first? Copy this brief into it. It says where the card gets played and asks for the plan in the shape Paige reads. Paste the plan back here, starting “PLAN FOR PAIGE”.", "pg-note"), el2("div", undefined, "pg-row pg-brief"), briefText, briefStatus, el2("hr"), el2("p", "Save the whole chat and notebook as a file, so a long session is never lost, even if you reinstall Paige. Load it back in any time to pick up where you left off.", "pg-note"), el2("div", undefined, "pg-row pg-backup"), confirmRow, backupStatus, picker, el2("p", "Paige and her interview are by Deiomo (deiomo.github.io), used with permission.", "pg-note pg-credit"));
   settingsScroll.querySelector(".pg-brief")?.append(copyBrief);
-  const pov = el("select");
+  const pov = el2("select");
   {
-    const o = el("option", "Match my main chat preset");
+    const o = el2("option", "Match my main chat preset");
     o.value = "preset";
     pov.append(o);
   }
   for (const p of POVS) {
-    const o = el("option", POV_NAMES[p][0].toUpperCase() + POV_NAMES[p].slice(1));
+    const o = el2("option", POV_NAMES[p][0].toUpperCase() + POV_NAMES[p].slice(1));
     o.value = p;
     pov.append(o);
   }
-  const presetPick = el("select");
-  const povFound = el("div", "", "pg-note pg-pov-found");
-  const checkAgain = el("button", "Read it again", "pg-btn");
+  const presetPick = el2("select");
+  const povFound = el2("div", "", "pg-note pg-pov-found");
+  const checkAgain = el2("button", "Read it again", "pg-btn");
   checkAgain.type = "button";
   const presetField = field("Story preset", presetPick, "");
-  const playMode = el("select");
+  const playMode = el2("select");
   for (const [key, label] of [["active", "Follow the active Lumi preset"], ["preset", "Use story preset"], ["quick", "Quick · no preset"]]) {
-    const option = el("option", label);
+    const option = el2("option", label);
     option.value = key;
     playMode.append(option);
   }
   const playField = field("Opening playtest", playMode, "Also used for character tests. Follow uses the default connection’s preset if Lumi has no active selection. Quick uses Paige’s connection.");
-  const storyConnection = el("select");
+  const storyConnection = el2("select");
   const storyField = field("Playtest connection", storyConnection, "Receives the draft opening or tested profile and preset. Paige reviews the simulated replies on her own connection.");
-  const previewPlay = el("button", "View active settings", "pg-btn");
+  const previewPlay = el2("button", "View active settings", "pg-btn");
   previewPlay.type = "button";
-  const previewBox = el("div", undefined, "pg-preview");
+  const previewBox = el2("div", undefined, "pg-preview");
   previewBox.hidden = true;
   previewBox.setAttribute("aria-live", "polite");
-  const playInfo = el("p", "Each test reads saved prompt variables again. Keep the matching Lumi chat open for chat or character profiles. Opening triggers are estimated. No live history or Grimoire.", "pg-note");
+  const playInfo = el2("p", "Each test reads saved prompt variables again. Keep the matching Lumi chat open for chat or character profiles. Opening triggers are estimated. No live history or Grimoire.", "pg-note");
   const playOptions = () => ({
     playMode: playMode.value,
     storyConnectionId: storyConnection.value,
@@ -3923,14 +4671,14 @@ function setup(ctx, options = {}) {
       const info = await rpc.request("previewPlay", { ...playOptions(), playContext: context });
       if (closed || revision !== previewRevision)
         return;
-      previewBox.replaceChildren(el("p", info.label));
+      previewBox.replaceChildren(el2("p", info.label));
       for (const warning of info.warnings)
-        previewBox.append(el("p", warning, "pg-note"));
+        previewBox.append(el2("p", warning, "pg-note"));
       if (info.blocks.length) {
-        previewBox.append(el("p", "Saved choices and defaults · " + info.variables.length, "pg-note"), el("pre", info.variables.join(`
+        previewBox.append(el2("p", "Saved choices and defaults · " + info.variables.length, "pg-note"), el2("pre", info.variables.join(`
 `) || "No variables defined."));
-        const details = el("details");
-        details.append(el("summary", "Enabled blocks · " + info.blocks.length), el("pre", info.blocks.join(`
+        const details = el2("details");
+        details.append(el2("summary", "Enabled blocks · " + info.blocks.length), el2("pre", info.blocks.join(`
 `)));
         previewBox.append(details);
       }
@@ -3939,7 +4687,7 @@ function setup(ctx, options = {}) {
         previewBox.textContent = e instanceof Error ? e.message : "Couldn’t read this preset.";
     }
   });
-  const povRow = el("div", undefined, "pg-row");
+  const povRow = el2("div", undefined, "pg-row");
   povRow.append(povFound, checkAgain);
   aboutField.before(field("First messages are written in", pov, "How Paige narrates the first messages she writes. Third person from the outside never shows the main character’s private thoughts."), presetField, povRow, playField, storyField, playInfo, previewPlay, previewBox);
   const showPov = () => {
@@ -4063,11 +4811,11 @@ function setup(ctx, options = {}) {
     if (action === "retry" && session && session.turns[session.turns.length - 1]?.role === "assistant" && session.turns.length > 1)
       session.turns.pop();
     renderLog();
-    const node = el("div", undefined, "pg-msg pg-paige");
-    const working = el("p", review === "sequence" ? "Playing the sequence one turn at a time…" : review === "character" ? "Testing five situations with Short and full profiles…" : review === "brainstorm" ? "Finding three ways in…" : review === "play" ? "Trying three responses to the opening…" : "Paige is writing…", "pg-working");
+    const node = el2("div", undefined, "pg-msg pg-paige");
+    const working = el2("p", review === "sequence" ? "Playing the sequence one turn at a time…" : review === "character" ? "Testing five situations with Short and full profiles…" : review === "brainstorm" ? "Finding three ways in…" : review === "play" ? "Trying three responses to the opening…" : "Paige is writing…", "pg-working");
     working.insertAdjacentHTML("afterbegin", '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20l1-4L16 5l3 3L8 19z"/><path d="M14 7l3 3"/></svg>');
     node.append(working);
-    const room = el("div");
+    const room = el2("div");
     room.style.height = `${log.clientHeight}px`;
     room.setAttribute("aria-hidden", "true");
     log.append(node, room);
@@ -4158,31 +4906,31 @@ function setup(ctx, options = {}) {
       const running = !s || s.running;
       const lastWord = s?.updatedAt ? Date.now() - s.updatedAt : Date.now() - began;
       cast.replaceChildren();
-      const head = el("div", undefined, "pg-cast-head");
+      const head = el2("div", undefined, "pg-cast-head");
       if (running)
-        head.append(el("span", undefined, "pg-pulse"));
-      head.append(el("strong", running ? `LumiCast is working: ${s?.done ?? 0} of ${s?.total ?? names.length} done` : `LumiCast finished ${s.done} of ${s.total}`), el("span", minutes((s?.updatedAt && !running ? s.updatedAt : Date.now()) - (s?.startedAt ?? began)), "pg-cast-clock"));
+        head.append(el2("span", undefined, "pg-pulse"));
+      head.append(el2("strong", running ? `LumiCast is working: ${s?.done ?? 0} of ${s?.total ?? names.length} done` : `LumiCast finished ${s.done} of ${s.total}`), el2("span", minutes((s?.updatedAt && !running ? s.updatedAt : Date.now()) - (s?.startedAt ?? began)), "pg-cast-clock"));
       cast.append(head);
       for (const name of names) {
         const f = done.get(name.toLowerCase()), isCurrent = running && s?.current?.toLowerCase() === name.toLowerCase();
-        const row = el("div", undefined, `pg-cast-row ${f ? f.ok ? "pg-ok" : "pg-bad" : isCurrent ? "pg-now" : "pg-wait"}`);
-        row.append(el("span", f ? f.ok ? "✓" : "✗" : isCurrent ? "✎" : "○", "pg-cast-mark"));
-        const text = el("div");
-        text.append(el("span", name, "pg-cast-name"));
+        const row = el2("div", undefined, `pg-cast-row ${f ? f.ok ? "pg-ok" : "pg-bad" : isCurrent ? "pg-now" : "pg-wait"}`);
+        row.append(el2("span", f ? f.ok ? "✓" : "✗" : isCurrent ? "✎" : "○", "pg-cast-mark"));
+        const text = el2("div");
+        text.append(el2("span", name, "pg-cast-name"));
         const clash = f?.ok && /^saved as /.test(f.message);
         const detail = f ? f.ok ? clash ? f.message : "in Lumi Studio" : f.message : isCurrent ? s?.stage || "working…" : "waiting";
-        text.append(el("span", detail, "pg-cast-detail"));
+        text.append(el2("span", detail, "pg-cast-detail"));
         row.append(text);
         cast.append(row);
       }
       if (running && lastWord > 150000)
-        cast.append(el("p", `LumiCast hasn’t said anything for ${minutes(lastWord)}. It may be stuck. Reloading Lumiverse stops it, and nothing already in Lumi Studio is lost.`, "pg-cast-warn"));
+        cast.append(el2("p", `LumiCast hasn’t said anything for ${minutes(lastWord)}. It may be stuck. Reloading Lumiverse stops it, and nothing already in Lumi Studio is lost.`, "pg-cast-warn"));
       if (!running) {
         const failed = (s?.finished ?? []).filter((f) => !f.ok), clashes = (s?.finished ?? []).filter((f) => f.ok && /^saved as /.test(f.message));
         if (failed.length)
-          cast.append(el("p", `Press Choose who to send to try ${failed.length === 1 ? failed[0].name : "the ones that didn’t make it"} again. ${failed.length === 1 ? "It’s" : "They’re"} ticked for you.`, "pg-cast-warn"));
+          cast.append(el2("p", `Press Choose who to send to try ${failed.length === 1 ? failed[0].name : "the ones that didn’t make it"} again. ${failed.length === 1 ? "It’s" : "They’re"} ticked for you.`, "pg-cast-warn"));
         if (clashes.length)
-          cast.append(el("p", `${clashes.length === 1 ? "One name was" : `${clashes.length} names were`} already taken in Lumi Studio, so nothing was replaced. Rename the ones marked “needs a new name” there.`, "pg-cast-warn"));
+          cast.append(el2("p", `${clashes.length === 1 ? "One name was" : `${clashes.length} names were`} already taken in Lumi Studio, so nothing was replaced. Rename the ones marked “needs a new name” there.`, "pg-cast-warn"));
       }
       cast.hidden = false;
     };
@@ -4195,7 +4943,7 @@ function setup(ctx, options = {}) {
       if (!s) {
         if (++quiet > 40) {
           stopCast();
-          cast.append(el("p", "Lost track of LumiCast. Check Lumi Studio to see who arrived.", "pg-cast-warn"));
+          cast.append(el2("p", "Lost track of LumiCast. Check Lumi Studio to see who arrived.", "pg-cast-warn"));
         }
         return;
       }
@@ -4225,18 +4973,18 @@ function setup(ctx, options = {}) {
       return;
     const lastSaved = session.turns.length - 1;
     session.turns.forEach((turn, index) => {
-      const node = el("div", undefined, `pg-msg ${turn.role === "user" ? "pg-user" : "pg-paige"}`);
+      const node = el2("div", undefined, `pg-msg ${turn.role === "user" ? "pg-user" : "pg-paige"}`);
       if (turn.role === "user") {
         if (turn.picture)
           node.append(pictureImg(turn.picture.id, "pg-pic", "Your picture"));
         if (turn.dryRun)
-          node.append(el("div", turn.dryRun.tokens ? `What the model sees: “${turn.dryRun.chatName}”, about ${turn.dryRun.tokens.toLocaleString()} tokens` : "What the model sees: building it…", "pg-dry-chip"));
+          node.append(el2("div", turn.dryRun.tokens ? `What the model sees: “${turn.dryRun.chatName}”, about ${turn.dryRun.tokens.toLocaleString()} tokens` : "What the model sees: building it…", "pg-dry-chip"));
         if (turn.content)
           node.append(document.createTextNode(turn.content));
         if (turn.sequence || turn.expectation) {
           const plan = turn.sequence;
-          const info = el("details", undefined, "pg-preview");
-          info.append(el("summary", "Test inputs"), el("pre", [
+          const info = el2("details", undefined, "pg-preview");
+          info.append(el2("summary", "Test inputs"), el2("pre", [
             turn.expectation && "Expected behavior · " + turn.expectation,
             plan?.setup,
             ...plan?.turns.map((t, i) => i + 1 + ". " + t) ?? [],
@@ -4248,30 +4996,30 @@ function setup(ctx, options = {}) {
       } else {
         if (turn.review) {
           const label = turn.review === "sequence" ? "Sequence · " + (turn.playLabel || "Simulation") : turn.review === "character" ? "Short vs full · " + (turn.playLabel || "Simulation") : turn.review === "brainstorm" ? "Brainstorm · notebook unchanged" : turn.review === "play" ? "Simulation · estimated opening · " + (turn.playLabel || "Quick · no preset") : "Review · notebook unchanged";
-          node.append(el("div", label, "pg-dry-chip"));
+          node.append(el2("div", label, "pg-dry-chip"));
         }
         if (turn.testReport)
-          node.append(el("div", (turn.incomplete ? "Incomplete evidence · " : "") + turn.testReport, "pg-note pg-report"));
+          node.append(el2("div", (turn.incomplete ? "Incomplete evidence · " : "") + turn.testReport, "pg-note pg-report"));
         message(node, turn.content);
         if (turn.review === "character" && !turn.cut && !turn.incomplete) {
           const target = session.blocks.find((b) => b.id === turn.targetId);
           const cues = suggestedCues(turn.content);
           if (target && target.updatedAt === turn.targetUpdatedAt && cues && !sections(target.body).has("in play")) {
-            const offer = el("details", undefined, "pg-preview");
-            const apply = el("button", "Add cues to " + target.name, "pg-btn pg-btn-sm");
+            const offer = el2("details", undefined, "pg-preview");
+            const apply = el2("button", "Add cues to " + target.name, "pg-btn pg-btn-sm");
             apply.disabled = busy || remoteBusy;
             apply.onclick = () => void act(async () => {
               session = await rpc.request("addCues", { at: turn.at, sessionId: session?.id, cues });
               notify("Added to the notebook. Test again to compare.");
             });
-            offer.append(el("summary", "Review suggested cues"), el("p", "These lines will be visible to the story model. Check for spoilers before adding them.", "pg-note"), el("div", cues, "pg-cues"), apply);
+            offer.append(el2("summary", "Review suggested cues"), el2("p", "These lines will be visible to the story model. Check for spoilers before adding them.", "pg-note"), el2("div", cues, "pg-cues"), apply);
             node.append(offer);
           }
         }
         if (turn.saved?.length)
-          node.append(el("div", turn.saved.join(", ") + (session.card && turn.at > session.card.savedAt ? ". Saved to notebook — not on the card yet." : ". Saved to notebook."), "pg-saved"));
+          node.append(el2("div", turn.saved.join(", ") + (session.card && turn.at > session.card.savedAt ? ". Saved to notebook — not on the card yet." : ". Saved to notebook."), "pg-saved"));
         if (turn.usage && !turn.testReport)
-          node.append(el("div", usageLine(turn.usage), "pg-usage"));
+          node.append(el2("div", usageLine(turn.usage), "pg-usage"));
         if (turn.cut)
           node.append(cutNote(turn.cut, index === lastSaved));
         turn.remember?.forEach((line, i) => {
@@ -4292,7 +5040,7 @@ function setup(ctx, options = {}) {
     return `Tokens: ${k(u.in)} in${cached} · ${k(u.out)} out`;
   }
   function deleteButton(turn) {
-    const button = el("button", undefined, "pg-del");
+    const button = el2("button", undefined, "pg-del");
     button.type = "button";
     button.title = "Delete this message. Paige won’t see it anymore; your notebook keeps its pieces.";
     button.setAttribute("aria-label", "Delete this message");
@@ -4320,7 +5068,7 @@ function setup(ctx, options = {}) {
   }
   const pictureUrls = new Map;
   function pictureImg(id, cls, alt) {
-    const img = el("img", undefined, cls);
+    const img = el2("img", undefined, cls);
     img.alt = alt;
     img.loading = "lazy";
     const known = pictureUrls.get(id);
@@ -4337,12 +5085,12 @@ function setup(ctx, options = {}) {
     return img;
   }
   function cutNote(cut, latest) {
-    const note = el("div", undefined, "pg-cut");
+    const note = el2("div", undefined, "pg-cut");
     note.setAttribute("role", "note");
     const lost = cut.lost ? ` “${cut.lost}” never made it into your notebook.` : "";
-    note.append(el("span", cut.why === "stopped" ? `You stopped this reply, so it isn’t finished.${lost}` : `Paige got cut off here before she finished${cut.why === "length" ? " (the reply hit the length limit)" : ""}.${lost} Don’t save the card yet.`));
+    note.append(el2("span", cut.why === "stopped" ? `You stopped this reply, so it isn’t finished.${lost}` : `Paige got cut off here before she finished${cut.why === "length" ? " (the reply hit the length limit)" : ""}.${lost} Don’t save the card yet.`));
     if (latest) {
-      const finish = el("button", "Ask her to finish", "pg-btn pg-btn-sm");
+      const finish = el2("button", "Ask her to finish", "pg-btn pg-btn-sm");
       finish.type = "button";
       finish.addEventListener("click", () => void sendText("You got cut off. Pick up where you stopped and finish the rest, writing out any piece that didn’t make it in full."));
       note.append(finish);
@@ -4350,16 +5098,16 @@ function setup(ctx, options = {}) {
     return note;
   }
   function rememberNote(at, index, line) {
-    const note = el("div", undefined, "pg-remember");
+    const note = el2("div", undefined, "pg-remember");
     if (line.state === "added") {
-      note.append(el("span", `Paige will remember: “${line.text}”`));
+      note.append(el2("span", `Paige will remember: “${line.text}”`));
       note.dataset.done = "true";
       return note;
     }
-    note.append(el("span", `Remember this for next time? “${line.text}”`));
-    const add = el("button", "Add", "pg-btn pg-btn-sm pg-primary");
+    note.append(el2("span", `Remember this for next time? “${line.text}”`));
+    const add = el2("button", "Add", "pg-btn pg-btn-sm pg-primary");
     add.type = "button";
-    const no = el("button", "No thanks", "pg-btn pg-btn-sm");
+    const no = el2("button", "No thanks", "pg-btn pg-btn-sm");
     no.type = "button";
     const choose = (yes) => void act(async () => {
       const r = await rpc.request("remember", { at, index, add: yes });
@@ -4392,7 +5140,7 @@ function setup(ctx, options = {}) {
     };
     const saveDraft = () => drafts.set(block.id, draft);
     const area = (key, title, hint, max) => {
-      const input = el("textarea");
+      const input = el2("textarea");
       input.rows = key === "script" ? 5 : 2;
       input.maxLength = max;
       input.value = draft[key];
@@ -4402,19 +5150,22 @@ function setup(ctx, options = {}) {
       };
       return { input, row: field(title, input, hint) };
     };
-    const tests = el("div", undefined, "pg-tests");
-    const detail = paired(block, narrator) ? publicCues(block.body).length + "/3 public cues in Short." : "Always on. Short is hypothetical.";
+    const tests = el2("div", undefined, "pg-tests");
+    const sparse = !!session?.source && titleOnly(shortText(block));
+    const detail = sparse ? "Short contains only the title. Use Retheme for a whole-card comparison. Full tests here isolate the description and omit scenario, examples and openings." : paired(block, narrator) ? publicCues(block.body).length + "/3 public cues in Short." : "Always on. Short is hypothetical.";
     const expect = area("expectation", "What would they do? (optional)", "For Paige’s review only. Include exceptions or a line they would cross.", 1000);
-    const trial = el("button", "Test this character", "pg-btn pg-btn-sm pg-piece-test");
+    const trial = el2("button", "Test this character", "pg-btn pg-btn-sm pg-piece-test");
     trial.onclick = () => runCheck("character", "Test this character — " + block.name, block.id, { expectation: draft.expectation });
-    tests.append(expect.row, el("p", detail + " Five independent situations. Two story calls and one review.", "pg-note pg-test-note"), trial);
-    const panel = el("details", undefined, "pg-preview");
+    if (sparse)
+      trial.textContent = "Test isolated profiles anyway";
+    tests.append(expect.row, el2("p", detail + " Five independent situations. Two story calls and one review.", "pg-note pg-test-note"), trial);
+    const panel = el2("details", undefined, "pg-preview");
     const option = (title, value) => {
-      const o = el("option", title);
+      const o = el2("option", title);
       o.value = value;
       return o;
     };
-    const examples = el("select");
+    const examples = el2("select");
     const scripts = [
       ["Start with a blank scene", "", ""],
       ["Privacy and departure", "We are in my apartment. We argued earlier about privacy.", `I head to the bathroom. “I need a minute alone.”
@@ -4430,14 +5181,14 @@ function setup(ctx, options = {}) {
       examples.add(option(title, String(i)));
     const setup = area("setup", "Scene so far", "Optional. Use facts both sides know.", 2000);
     const script = area("script", "Player turns", "One per line, 2–4 lines, up to 600 characters each.", 2403);
-    const mode = el("select");
+    const mode = el2("select");
     mode.add(option("Full only", "full"));
     mode.add(option("Short vs Full", "compare"));
     mode.add(option("Full vs temporary change", "revision"));
     mode.value = draft.mode;
     const revision = area("revision", "Temporary change", "Appended to Full for the second run only.", 1500);
-    const start = el("button", "Run sequence", "pg-btn pg-btn-sm pg-primary pg-piece-test");
-    const cost = el("p", "", "pg-note");
+    const start = el2("button", "Run sequence", "pg-btn pg-btn-sm pg-primary pg-piece-test");
+    const cost = el2("p", "", "pg-note");
     cost.setAttribute("aria-live", "polite");
     const read = () => ({
       setup: setup.input.value,
@@ -4469,48 +5220,48 @@ function setup(ctx, options = {}) {
     };
     panel.oninput = refresh;
     start.onclick = () => runCheck("sequence", "Test a sequence — " + block.name, block.id, { sequence: read(), expectation: draft.expectation });
-    panel.append(el("summary", "Test a sequence"), el("p", "One continuous scene per profile. Each reply carries forward. No live history or Grimoire.", "pg-note"), field("Load an example", examples, "Replaces the setup and player turns."), setup.row, script.row, field("Profiles", mode, "Each version starts fresh with the same setup and preset settings."), revision.row, cost, start);
+    panel.append(el2("summary", "Test a sequence"), el2("p", "One continuous scene per profile. Each reply carries forward. No live history or Grimoire.", "pg-note"), field("Load an example", examples, "Replaces the setup and player turns."), setup.row, script.row, field("Profiles", mode, "Each version starts fresh with the same setup and preset settings."), revision.row, cost, start);
     refresh();
-    tests.append(panel, el("p", "Test inputs and reviews stay in Paige’s chat and backups. Simulated replies are discarded. Tests never edit your card.", "pg-note"));
+    tests.append(panel, el2("p", "Test inputs and reviews stay in Paige’s chat and backups. Simulated replies are discarded. Tests never edit your card.", "pg-note"));
     inner.append(tests);
   }
   function piece(block, narratorCard) {
     const meta = TYPE_BADGE[block.type];
-    const box = el("details", undefined, "pg-card");
+    const box = el2("details", undefined, "pg-card");
     box.style.setProperty("--pg-accent", meta.color);
-    const head = el("summary");
-    const badge = el("span", meta.code, "pg-badge");
+    const head = el2("summary");
+    const badge = el2("span", meta.code, "pg-badge");
     badge.style.color = meta.color;
     badge.style.borderColor = `${meta.color}4d`;
-    head.append(badge, el("span", block.name || block.type, "pg-card-name"));
+    head.append(badge, el2("span", block.name || block.type, "pg-card-name"));
     const sub = roleSub(block.type, block.body);
     if (sub)
-      head.append(el("span", trimWords(sub, 44), "pg-card-role"));
+      head.append(el2("span", trimWords(sub, 44), "pg-card-role"));
     const dots = makeSwatchesDots(block.body);
     if (dots)
       head.append(dots);
     const whereTag = block.edited ? "edited by you" : block.type === "Notes" ? "working note" : paired(block, narratorCard) ? "short + long pair" : block.type === "Main character" || block.type === "Narrator" ? "card description" : block.type === "Scenario" ? "scenario field" : "";
     if (whereTag)
-      head.append(el("span", whereTag, "pg-card-tag"));
-    const inner = el("div", undefined, "pg-inner");
-    const pre = el("div");
+      head.append(el2("span", whereTag, "pg-card-tag"));
+    const inner = el2("div", undefined, "pg-inner");
+    const pre = el2("div");
     dossierBody(pre, block.type, block.body);
-    const edit = el("button", "Edit", "pg-btn pg-btn-sm");
+    const edit = el2("button", "Edit", "pg-btn pg-btn-sm");
     edit.type = "button";
-    const del = el("button", "Delete", "pg-btn pg-btn-sm");
+    const del = el2("button", "Delete", "pg-btn pg-btn-sm");
     del.type = "button";
-    const actions = el("div", undefined, "pg-row");
+    const actions = el2("div", undefined, "pg-row");
     actions.append(edit, del);
     if (block.type === "First message") {
-      const keep = el("input");
+      const keep = el2("input");
       keep.type = "checkbox";
       keep.checked = block.keep !== false;
-      const keepRow = el("label");
-      keepRow.append(keep, el("span", "Use on the card"));
+      const keepRow = el2("label");
+      keepRow.append(keep, el2("span", "Use on the card"));
       keep.addEventListener("change", () => void act(() => rpc.request("keepFirst", { id: block.id, keep: keep.checked }).then((s) => {
         session = s;
       })));
-      const trial = el("button", "Test this opening", "pg-btn pg-btn-sm pg-piece-test");
+      const trial = el2("button", "Test this opening", "pg-btn pg-btn-sm pg-piece-test");
       trial.onclick = () => runCheck("play", "Playtest " + block.name, block.id);
       actions.prepend(keepRow, trial);
     }
@@ -4519,16 +5270,16 @@ function setup(ctx, options = {}) {
       characterTests(block, narratorCard, inner);
     }
     if (paired(block, narratorCard) || block.type === "Main character") {
-      const preview = el("details", undefined, "pg-preview");
-      preview.append(el("summary", "Story text preview"));
+      const preview = el2("details", undefined, "pg-preview");
+      preview.append(el2("summary", "Story text preview"));
       preview.addEventListener("toggle", () => {
         if (!preview.open || preview.childElementCount > 1)
           return;
-        const part = (heading, body) => preview.append(el("p", `${heading} · ~${tokens(body)} tokens`, "pg-note"), el("pre", body));
+        const part = (heading, body) => preview.append(el2("p", `${heading} · ~${tokens(body)} tokens`, "pg-note"), el2("pre", body));
         if (paired(block, narratorCard)) {
           const full = entryFor(block, narratorCard, session?.blocks);
           part("Short · quiet scene", shortText(block));
-          preview.append(el("p", "Triggers · " + full.key.join(" · "), "pg-note"));
+          preview.append(el2("p", "Triggers · " + full.key.join(" · "), "pg-note"));
           part("Long · replaces Short", full.content);
         } else
           part("Always on", storyText(block.type, block.body));
@@ -4552,16 +5303,16 @@ function setup(ctx, options = {}) {
       }));
     });
     edit.addEventListener("click", () => {
-      const area = el("textarea");
+      const area = el2("textarea");
       area.value = block.body;
       area.setAttribute("aria-label", `Edit ${block.name}`);
-      const save = el("button", "Save", "pg-btn pg-primary");
+      const save = el2("button", "Save", "pg-btn pg-primary");
       save.type = "button";
-      const cancel = el("button", "Cancel", "pg-btn");
+      const cancel = el2("button", "Cancel", "pg-btn");
       cancel.type = "button";
-      const editRow = el("div", undefined, "pg-row");
+      const editRow = el2("div", undefined, "pg-row");
       editRow.append(save, cancel);
-      inner.replaceChildren(area, el("p", "Paige will use your version from now on.", "pg-note"), editRow);
+      inner.replaceChildren(area, el2("p", "Paige will use your version from now on.", "pg-note"), editRow);
       area.focus();
       cancel.addEventListener("click", () => renderSheet());
       save.addEventListener("click", () => void act(() => rpc.request("editBlock", { id: block.id, body: area.value }).then((s) => {
@@ -4583,16 +5334,16 @@ function setup(ctx, options = {}) {
     tabs.hidden = true;
     cardsView.hidden = false;
     cardsView.replaceChildren();
-    const scroll = el("div", undefined, "pg-scroll pg-page");
-    const head = el("h3", "Bring a card to Paige", "pg-cards-title");
-    const note = el("p", "Pick a card you’ve been playing. Paige reads the whole card and its lorebook into fresh dossiers and pins its cast on the Board, then you tell her what went wrong. What’s open now is kept in Paige’s storage.", "pg-note");
-    const search = el("input");
+    const scroll = el2("div", undefined, "pg-scroll pg-page");
+    const head = el2("h3", "Bring a card to Paige", "pg-cards-title");
+    const note = el2("p", "Pick a card you’ve been playing. Paige reads the whole card and its lorebook into fresh dossiers and pins its cast on the Board, then you tell her what went wrong. What’s open now is kept in Paige’s storage.", "pg-note");
+    const search = el2("input");
     search.type = "text";
     search.placeholder = "Find a card…";
     search.setAttribute("aria-label", "Find a card");
-    const list = el("div", undefined, "pg-card-list");
-    list.append(el("p", "Loading your cards…", "pg-note"));
-    const cancel = el("button", "Cancel", "pg-btn");
+    const list = el2("div", undefined, "pg-card-list");
+    list.append(el2("p", "Loading your cards…", "pg-note"));
+    const cancel = el2("button", "Cancel", "pg-btn");
     cancel.type = "button";
     cancel.addEventListener("click", () => {
       applyLayout();
@@ -4605,17 +5356,17 @@ function setup(ctx, options = {}) {
       const words = search.value.trim().toLowerCase();
       const shown = cardList.filter((c) => !words || c.name.toLowerCase().includes(words)).slice(0, 80);
       if (!shown.length)
-        list.append(el("p", cardList.length ? "No card matches that." : "You don’t have any cards yet.", "pg-note"));
+        list.append(el2("p", cardList.length ? "No card matches that." : "You don’t have any cards yet.", "pg-note"));
       for (const card of shown) {
-        const b = el("button", undefined, "pg-card-pick");
+        const b = el2("button", undefined, "pg-card-pick");
         b.type = "button";
-        b.append(el("span", card.name, "pg-card-name"), el("span", [card.paige ? "made with Paige" : "", card.updatedAt ? `changed ${new Date(card.updatedAt * (card.updatedAt < 1000000000000 ? 1000 : 1)).toLocaleDateString()}` : ""].filter(Boolean).join(", "), "pg-card-tag"));
+        b.append(el2("span", card.name, "pg-card-name"), el2("span", [card.paige ? "made with Paige" : "", card.updatedAt ? `changed ${new Date(card.updatedAt * (card.updatedAt < 1000000000000 ? 1000 : 1)).toLocaleDateString()}` : ""].filter(Boolean).join(", "), "pg-card-tag"));
         b.addEventListener("click", () => {
           list.querySelectorAll(".pg-confirm").forEach((n) => n.remove());
-          const confirm = el("div", undefined, "pg-confirm");
-          const yes = el("button", `Bring “${card.name}”`, "pg-btn pg-primary");
+          const confirm = el2("div", undefined, "pg-confirm");
+          const yes = el2("button", `Bring “${card.name}”`, "pg-btn pg-primary");
           yes.type = "button";
-          const no = el("button", "Not this one", "pg-btn");
+          const no = el2("button", "Not this one", "pg-btn");
           no.type = "button";
           confirm.append(yes, no);
           b.after(confirm);
@@ -4643,7 +5394,7 @@ function setup(ctx, options = {}) {
       draw();
       search.focus();
     } catch (e) {
-      list.replaceChildren(el("p", e instanceof Error ? e.message : "Couldn’t load your cards.", "pg-note"));
+      list.replaceChildren(el2("p", e instanceof Error ? e.message : "Couldn’t load your cards.", "pg-note"));
     }
   }
   let chats = [];
@@ -4676,7 +5427,7 @@ function setup(ctx, options = {}) {
   async function loadChats() {
     chats = await rpc.request("listChats");
     chatPick.replaceChildren(...chats.map((c) => {
-      const o = el("option", `${c.name} · ${new Date(c.updatedAt * (c.updatedAt < 1000000000000 ? 1000 : 1)).toLocaleDateString()}`);
+      const o = el2("option", `${c.name} · ${new Date(c.updatedAt * (c.updatedAt < 1000000000000 ? 1000 : 1)).toLocaleDateString()}`);
       o.value = c.id;
       return o;
     }));
@@ -4716,17 +5467,26 @@ function setup(ctx, options = {}) {
     }
     const open = new Set([...pieces.querySelectorAll("details[open]")].map((d) => d.dataset.id));
     pieces.replaceChildren();
+    editor.draw(session);
+    const currentKey = [session?.id, session?.source?.characterId, !!session?.retheme?.applied].join("|");
+    if (rethemeKey !== currentKey) {
+      rethemeKey = currentKey;
+      overwriteOriginal = false;
+      copyBox.checked = !!session?.retheme?.applied;
+      if (copyBox.checked && session?.source)
+        cardName.value = session.source.name + " (rethemed)";
+    }
     const blocks = session?.blocks ?? [];
     const narratorCard = blocks.some((b) => b.type === "Narrator");
     loadChoices();
     if (!blocks.some((b) => !isDecisions(b)))
-      pieces.append(el("p", "No dossiers pinned yet. Every piece Paige finishes lands here ready to inspect or edit.", "pg-empty"));
+      pieces.append(el2("p", "No dossiers pinned yet. Every piece Paige finishes lands here ready to inspect or edit.", "pg-empty"));
     for (const type of TYPE_ORDER) {
       const group = blocks.filter((b) => b.type === type && !isDecisions(b));
       if (!group.length)
         continue;
-      const section = el("div", undefined, "pg-group");
-      section.append(el("h3", type === "First message" ? "First messages" : type === "History" ? "History" : type === "Persona" ? "Your persona" : `${type}${group.length > 1 && type !== "Notes" ? "s" : ""}`));
+      const section = el2("div", undefined, "pg-group");
+      section.append(el2("h3", type === "First message" ? "First messages" : type === "History" ? "History" : type === "Persona" ? "Your persona" : `${type}${group.length > 1 && type !== "Notes" ? "s" : ""}`));
       for (const block of group) {
         const node = piece(block, narratorCard);
         node.dataset.id = block.id;
@@ -4765,7 +5525,7 @@ function setup(ctx, options = {}) {
     const hasBoardContent = blocks.some((b) => b.type === "Main character" || b.type === "Side character" || b.type === "Scenario" || b.type === "Notes" && /^(?:how they fit|cast map|the plan)$/i.test(b.name));
     tabButtons.board.replaceChildren(document.createTextNode("Board"));
     if (hasBoardContent)
-      tabButtons.board.append(el("span", undefined, "pg-tab-dot"));
+      tabButtons.board.append(el2("span", undefined, "pg-tab-dot"));
   }
   function renderUnsaved(blocks) {
     const lines = [];
@@ -4786,6 +5546,8 @@ function setup(ctx, options = {}) {
   }
   function update() {
     const working = busy || remoteBusy;
+    editor.update(working || dirty);
+    copyBox.disabled = working;
     ideaStart.disabled = working;
     moreOpenings.disabled = working || dirty || !session?.blocks.some((b) => ["Main character", "Narrator", "Scenario", "Side character"].includes(b.type));
     for (const button of pieces.querySelectorAll(".pg-piece-test"))
@@ -4831,29 +5593,29 @@ function setup(ctx, options = {}) {
       return;
     session = snapshot.session;
     remoteBusy = snapshot.busy;
-    connection.replaceChildren(el("option", "Pick a connection"));
+    connection.replaceChildren(el2("option", "Pick a connection"));
     connection.firstChild.value = "";
     for (const c of snapshot.connections) {
-      const o = el("option", `${c.name} · ${c.model}`);
+      const o = el2("option", `${c.name} · ${c.model}`);
       o.value = c.id;
       connection.append(o);
     }
     connection.value = snapshot.settings.connectionId;
     thinking.value = snapshot.settings.thinking;
-    presetPick.replaceChildren(el("option", snapshot.defaultPreset ? `${snapshot.defaultPreset.name || "Unnamed"} (on my default connection)` : "The one on my default connection"));
+    presetPick.replaceChildren(el2("option", snapshot.defaultPreset ? `${snapshot.defaultPreset.name || "Unnamed"} (on my default connection)` : "The one on my default connection"));
     presetPick.firstChild.value = "";
     for (const p of snapshot.presets) {
-      const o = el("option", p.name);
+      const o = el2("option", p.name);
       o.value = p.id;
       presetPick.append(o);
     }
-    storyConnection.replaceChildren(el("option", "Same as Paige"));
+    storyConnection.replaceChildren(el2("option", "Same as Paige"));
     storyConnection.firstChild.value = "";
     for (const option of [...connection.options].slice(1))
       storyConnection.append(option.cloneNode(true));
     const preserve = (select, value) => {
       if (value && ![...select.options].some((o) => o.value === value)) {
-        const missing = el("option", "Unavailable · choose another");
+        const missing = el2("option", "Unavailable · choose another");
         missing.value = value;
         select.append(missing);
       }

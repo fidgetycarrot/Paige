@@ -2,6 +2,9 @@ import { describe, expect, test } from 'bun:test';
 import { OPENINGS, PROBES, ideaRequest } from '../src/creative';
 import { shortText, suggestedCues } from '../src/blocks';
 import { setupBackend } from '../src/backend';
+import { revisionKey } from '../src/editorial';
+import type { Session } from '../src/contracts';
+import type { EditorResult } from '../src/retheme-view';
 const allText = (ms: { content: unknown }[]) => ms.map(m => typeof m.content === 'string' ? m.content : (m.content as { text?: string }[]).map(p => p.text ?? '').join('\n')).join('\n');
 
 /** Just enough of the host for Paige's backend: storage, one connection, streaming replies, cards, lorebooks, personas, the shared pool. */
@@ -39,7 +42,7 @@ function fakeHost(replies: string[], lumicast = true, denied: string[] = []) {
     },
     connections: { list: async () => [{ id: 'c1', name: 'Cheap', provider: 'openrouter', model: 'deepseek', is_default: true, preset_id: 'p1' }], get: async (id: string) => id === 'c1' ? { id: 'c1', name: 'Cheap', provider: 'openrouter', model: 'deepseek' } : id === 'story' ? { id, name: 'Story', provider: 'openrouter', model: 'writer' } : null },
     generate: {
-      raw: async (request: { messages: { content: string }[] }) => { raws.push(request); if (request.messages[0].content.includes('Roleplay the cast')) return simulated.shift() ?? { content: '1. SIM_ONLY\n2. B\n3. C\n4. D\n5. E' }; return { content: '{"pov": "3rd-limited", "quote": "Never reveal {{char}}’s thoughts"}' }; },
+      raw: async (request: { messages: { content: string }[] }) => { raws.push(request); if (request.messages[0].content.includes('Roleplay the cast') || request.messages[0].content.startsWith('You are Paige, a character-card editor')) return simulated.shift() ?? { content: '1. SIM_ONLY\n2. B\n3. C\n4. D\n5. E' }; return { content: '{"pov": "3rd-limited", "quote": "Never reveal {{char}}’s thoughts"}' }; },
       dryRun: async (input: { chatId: string }) => ({
         model: 'gemini', provider: 'openrouter', parameters: {},
         messages: [{ role: 'system', content: 'Preset says: coin new terms.' }, { role: 'system', content: 'GRIMOIRE NOTE: steer toward the vault.' }, { role: 'user', content: 'hi' }],
@@ -720,4 +723,89 @@ test('a filtered first turn skips the remaining turns and the paid judge', async
   expect(session.turns.at(-1)?.testReport).toContain('1 filtered by provider, 2 skipped, 3 skipped');
   expect(JSON.stringify(session)).not.toContain('PRIVATE_STUB');
   expect(session.blocks).toEqual(host.draft.blocks);
+});
+
+async function rethemeHost() {
+  const host = fakeHost([]);
+  await host.call('saveSettings', { connectionId: 'c1', perspective: '1st', storyConnectionId: 'story', playMode: 'preset', presetId: 'p1' });
+  Object.assign(host.presets.get('p1')!.prompt_order[0], {
+    id: 'a', content: '{{.tone}} for {{char}}', variables: [{ id: 'n', name: 'tone', type: 'text', defaultValue: 'Default' }],
+  });
+  host.characters.set('orig', {
+    id: 'orig', name: 'Dock', description: 'Name: Dock\nOLD_BEAT', scenario: 'Listen to {{{user}}}', personality: 'Dry',
+    mes_example: 'EXAMPLE', first_mes: 'OPEN_ONE', alternate_greetings: ['OPEN_TWO\n~~~OOC: RULE~~~', '.'],
+    creator: '@Dock', creator_notes: 'META_ONLY', tags: ['Multiple'], extensions: { jar_card_pulls: { source: 'janitor-native' } }, world_book_ids: [],
+  });
+  let { session } = await host.call<{ session: Session }>('bringCard', { characterId: 'orig' });
+  const act = async (step: string, options: Record<string, unknown> = {}) => {
+    const res = await host.call<EditorResult>('retheme', {
+      key: revisionKey(session), step, brief: { change: 'BRIEF_ONLY', locks: 'Name: Dock', style: 'VOICE_ONLY' }, ...options,
+    });
+    if (res.session) session = res.session;
+    return res;
+  };
+  const trial = { greeting: session.blocks.filter(b => b.type === 'First message')[1].id, turns: ['ONE', 'TWO'],
+    playContext: { source: 'chat', binding: { preset_id: 'p1', prompt_variables: { a: { tone: 'PROFILE_ONLY' } } } } };
+  return { host, act, trial, current: () => session };
+}
+
+test('retargeted dialogue stays in the notebook through a blind comparison using the saved profile', async () => {
+  const { host, act, trial, current } = await rethemeHost();
+  const original = structuredClone(host.characters.get('orig'));
+  const stale = revisionKey(current());
+  await expect(act('compare', trial)).rejects.toThrow('identical');
+  expect(host.raws).toHaveLength(0);
+  expect((await act('loadStyle')).style).toBe('');
+  await act('rememberStyle');
+  expect((await act('loadStyle')).style).toBe('VOICE_ONLY');
+  host.simulated.push({ content: 'ANALYSIS_ONLY' }, { content: 'AUDITION_ONLY' },
+    { content: JSON.stringify({ edits: [{ piece: 1, start: 2, end: 2, replacement: 'NEW_BEAT' }] }) });
+  await act('analyze');
+  await act('audition');
+  const { changes } = await act('draft');
+  const draft = allText(host.raws[2].messages);
+  for (const text of ['META_ONLY', 'BRIEF_ONLY', 'ANALYSIS_ONLY', 'AUDITION_ONLY', 'VOICE_ONLY']) expect(draft).toContain(text);
+  expect(current().blocks[0].body).toContain('OLD_BEAT');
+  await expect(act('apply', { changes, key: stale })).rejects.toThrow('changed');
+  await act('apply', { changes });
+  expect(current().blocks[0].body).toBe('Name: Dock\nNEW_BEAT');
+  await expect(host.call('makeCard', { asCopy: false })).rejects.toThrow('copy');
+  host.simulated.push(...['REPLY_A1', 'REPLY_A2', 'REPLY_B1', 'REPLY_B2', 'VERDICT'].map(content => ({ content })));
+  const result = (await act('compare', { ...trial, judge: true })).comparison!;
+  expect(result.review).toBe('VERDICT');
+  expect(result.a).toEqual(['REPLY_A1', 'REPLY_A2']);
+  expect(result.b).toEqual(['REPLY_B1', 'REPLY_B2']);
+  expect(host.raws).toHaveLength(8);
+  const prompts = host.raws.slice(3, 7).map(r => allText(r.messages));
+  for (const [i, p] of prompts.entries()) {
+    const old = (i < 2) === (result.original === 'A');
+    expect(p).toContain(old ? 'OLD_BEAT' : 'NEW_BEAT');
+    expect(p).not.toContain(old ? 'NEW_BEAT' : 'OLD_BEAT');
+    for (const t of ['PROFILE_ONLY', 'OPEN_TWO', '~~~OOC: RULE~~~', 'EXAMPLE', 'Listen to the player']) expect(p).toContain(t);
+    expect(p).not.toMatch(/OPEN_ONE|META_ONLY|BRIEF_ONLY|VOICE_ONLY|AUDITION_ONLY|ANALYSIS_ONLY/);
+  }
+  expect(prompts[1]).toContain('REPLY_A1');
+  expect(prompts[2]).not.toContain('REPLY_A1');
+  expect(prompts[3]).toContain('REPLY_B1');
+  expect(prompts[3]).not.toContain('REPLY_A1');
+  expect(JSON.stringify(current())).not.toMatch(/REPLY_A1|VERDICT/);
+  const backup = JSON.parse(JSON.stringify(current()));
+  const restored = await host.call<Session>('importSession', { backup });
+  expect(restored.retheme).toEqual(current().retheme);
+  expect(restored.source?.reference?.creator).toBe('@Dock');
+  expect(restored.source?.signature).toEqual(current().source?.signature);
+  const made = await host.call<{ copy: boolean }>('makeCard', { asCopy: true });
+  expect(made.copy).toBeTrue();
+  expect(host.characters.get('orig')).toEqual(original);
+  expect([...host.characters.values()][1]).toMatchObject({ description: 'Name: Dock\nNEW_BEAT', creator_notes: 'META_ONLY', alternate_greetings: ['OPEN_TWO\n~~~OOC: RULE~~~', '.'] });
+});
+
+test('comparison and copy refuse a changed source before generation or storage', async () => {
+  const { host, act, trial, current } = await rethemeHost();
+  await act('apply', { changes: [{ id: current().blocks[0].id, body: 'Name: Dock\nNEW_BEAT' }] });
+  host.characters.get('orig')!.scenario = 'External edit';
+  await expect(act('compare', trial)).rejects.toThrow('original changed');
+  await expect(host.call('makeCard', { asCopy: true })).rejects.toThrow('original changed');
+  expect(host.raws).toHaveLength(0);
+  expect(host.books.size).toBe(0);
 });

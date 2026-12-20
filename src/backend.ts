@@ -1,3 +1,6 @@
+import { comparisonPair, runBranch, type Message, type Pair } from './compare';
+import { applyChanges, compareRules, comparisonInput, editorialRequest, type Comparison } from './retheme';
+import { briefOf, checkedRevisions, cleanup, digest, revisionKey, restoreReference, restoreRetheme, expandNames } from './editorial';
 import { evaluatePerson, sequenceOf, usageLine } from './evaluation';
 import { CHARACTER_SYSTEM, SEQUENCE_SYSTEM, PROBES, OPENINGS, OPENING_RULES, type CharacterTest } from './creative';
 import { presetTrial, type PlayPreview } from './playtest';
@@ -135,7 +138,7 @@ function readSession(value: unknown): Session | null {
     version: 1, id: v.id, mode: v.mode === 'quick' ? 'quick' : 'full', startedAt: Number(v.startedAt) || Date.now(), turns: turns.length ? turns : freshSession('full').turns, blocks,
     ...(Array.isArray(v.undo) ? { undo: readSession({ version: 1, id: 'x', turns: [], blocks: v.undo })!.blocks } : {}),
     ...(Object.keys(sentLooks).length ? { sentLooks } : {}),
-    ...(typeof src.characterId === 'string' ? { source: { characterId: src.characterId, name: String(src.name ?? ''), bookIds: strings(src.bookIds), entryIds: strings(src.entryIds), greetings: strings(src.greetings), skipped: Number(src.skipped) || 0, broughtAt: Number(src.broughtAt) || 0, ...(Array.isArray(src.shorts) ? { shorts: src.shorts.map(record).filter(s => typeof s.id === 'string' && typeof s.group === 'string' && typeof s.content === 'string').map(s => ({ id: String(s.id), group: String(s.group), content: String(s.content) })) } : {}),
+    ...(typeof src.characterId === 'string' ? { retheme: restoreRetheme(v.retheme), source: { reference: restoreReference(src.reference), ...(typeof src.signature === 'string' ? { signature:src.signature } : {}), characterId: src.characterId, name: String(src.name ?? ''), bookIds: strings(src.bookIds), entryIds: strings(src.entryIds), greetings: strings(src.greetings), skipped: Number(src.skipped) || 0, broughtAt: Number(src.broughtAt) || 0, ...(Array.isArray(src.shorts) ? { shorts: src.shorts.map(record).filter(s => typeof s.id === 'string' && typeof s.group === 'string' && typeof s.content === 'string').map(s => ({ id: String(s.id), group: String(s.group), content: String(s.content) })) } : {}),
       ...(typeof src.looksEntryId === 'string' && typeof src.looks === 'string' ? { looksEntryId: src.looksEntryId, looks: src.looks } : {}),
       ...(typeof src.paigeBookId === 'string' ? { paigeBookId: src.paigeBookId } : {}), ...(typeof src.castEntryId === 'string' ? { castEntryId: src.castEntryId, cast: String(src.cast ?? '') } : {}) } } : {}),
     ...(typeof rp.chatId === 'string' ? { roleplay: { on: rp.on === true, chatId: rp.chatId, chatName: String(rp.chatName ?? ''), ...(REACHES.includes(rp.reach as Reach) ? { reach: rp.reach as Reach } : {}) } } : {}),
@@ -200,7 +203,7 @@ export function setupBackend(api: SpindleAPI) {
         } satisfies Snapshot;
       }
       if (r.action === 'stop') { state.job?.abort(); return true; }
-      async function preparePlay(opts: Settings, blocks = session().blocks, test?: CharacterTest) {
+      async function preparePlay(opts: Settings, blocks = session().blocks, test?: CharacterTest, pair?: Pair) {
         const context = record(input.playContext);
         const follow = opts.playMode === 'active' || (!opts.playMode && !opts.presetId);
         const quick = opts.playMode === 'quick' || (!opts.playMode && !opts.presetId && !api.permissions.has('presets'));
@@ -210,11 +213,12 @@ export function setupBackend(api: SpindleAPI) {
         if (!story) throw new Error('That story connection is gone. Pick another one under Settings.');
         if (quick) {
           const preview: PlayPreview = { label: 'Quick · ' + story.name, blocks: [], variables: [], warnings: [] };
+          if (pair) return {story,preview,messages:pair.quick,parameters:{max_tokens:1800}};
           if (test?.turnSlot) return { story, preview, messages: [
             { role: 'system' as const, content: SEQUENCE_SYSTEM + '\n\n' + test.slot },
             { role: 'user' as const, content: test.turnSlot },
           ], parameters: { max_tokens: 1800 } };
-          return { story, preview, messages: [{ role: 'system' as const, content: test ? CHARACTER_SYSTEM : PLAY_SYSTEM }, { role: 'user' as const, content: test ? test.slot + '\n\n' + PROBES : opening(blocks) }], parameters: { max_tokens: 1800 } };
+          return { story, preview, messages: [{ role: 'system' as const, content: test ? CHARACTER_SYSTEM : PLAY_SYSTEM }, { role: 'user' as const, content: test ? test.slot + '\n\n' + PROBES : expandNames(opening(blocks), (blocks.find(b=>b.type==='Narrator') ?? blocks.find(b=>b.type==='Main character'))?.name || 'the cast', blocks.find(b=>b.type==='Persona')?.name || 'the player') }], parameters: { max_tokens: 1800 } };
         }
         if (!api.permissions.has('presets')) throw new Error('Grant Paige the presets permission in Extensions or choose Quick.');
         let presetId = follow ? text(context.activeId ?? '', 'active preset', 100) : opts.presetId;
@@ -223,7 +227,7 @@ export function setupBackend(api: SpindleAPI) {
         const preset = await api.presets.get(presetId, userId).catch(() => null);
         if (!preset || preset.id !== presetId) throw new Error('That story preset is unavailable. Pick another in Settings or choose Quick.');
         const prompt_order = preset.prompt_order?.length ? preset.prompt_order : await api.presets.blocks.list(presetId, userId).catch(() => []);
-        const trial = await presetTrial(api, userId, { ...preset, prompt_order }, blocks, context, story.name, test);
+        const trial = await presetTrial(api, userId, { ...preset, prompt_order }, blocks, context, story.name, test, pair);
         if (!api.permissions.has('chats')) trial.preview.warnings.push('Grant chats access to check the open chat’s profile.');
         if (follow && !context.activeId) trial.preview.warnings.unshift('Active preset unavailable. Using the default connection’s preset.');
         return { story, ...trial };
@@ -289,6 +293,185 @@ export function setupBackend(api: SpindleAPI) {
         return { kind: 'paige-backup', version: 1, savedAt: Date.now(), session: session() };
       }
       if (state.job && r.action !== 'lumicastStatus') throw new Error('Paige is still writing. Wait for her, or press Stop.');
+
+      if (r.action === 'retheme') {
+        const current = session(),
+          src = current.source;
+        if (!src) throw new Error('Bring a card to Paige first.');
+        const step = input.step;
+        if (input.key !== revisionKey(current))
+          throw new Error('The notebook or plan changed. Reopen your preview before continuing.');
+        const brief = briefOf(input.brief);
+        if (step === 'loadStyle' || step === 'rememberStyle') {
+          const creator = src.reference?.creator;
+          if (!creator) throw new Error('This import has no creator name.');
+          const path = 'creator-' + digest(creator.toLowerCase()) + '.json';
+          if (step === 'rememberStyle') await api.userStorage.setJson(path, { style: brief.style }, { userId });
+          const note = record(await api.userStorage.getJson(path, { fallback: {}, userId }));
+          return { style: text(note.style ?? '', 'style', 1200) };
+        }
+        if (step === 'cleanup') {
+          const changes = cleanup(current.blocks, input.menu === true, input.normalize === true);
+          return { changes: checkedRevisions(current.blocks, brief, changes) };
+        }
+        if (step === 'save' || step === 'apply') {
+          const next = step === 'apply' ? applyChanges(current, brief, input.changes) : undefined;
+          if (next) {
+            current.blocks = next;
+            delete current.undo;
+          }
+          current.retheme = { ...current.retheme, brief, ...(next ? { applied: true } : {}) };
+          await persist();
+          broadcast();
+          return { session: current };
+        }
+        if (!api.permissions.has('generation')) throw new Error('Grant Paige the generation permission in Extensions.');
+        state.job = new AbortController();
+        const controller = state.job;
+        const timer = setTimeout(() => controller.abort(), 300000);
+        broadcast();
+        const check = () => {
+          if (controller.signal.aborted) throw Object.assign(new Error('Stopped.'), { name: 'AbortError' });
+        };
+        let storyCalls = 0,
+          reported = 0,
+          total: Turn['usage'],
+          editorUsage: Turn['usage'];
+        try {
+          async function ask(system: string, content: string, limit: number) {
+            if (!settings.connectionId) throw new Error('Pick a Paige connection in Settings.');
+            const c = await api.connections.get(settings.connectionId, userId);
+            if (!c) throw new Error('Pick a Paige connection in Settings.');
+            const req: GenerationRequestDTO & { provider: string; model: string } = {
+              type: 'raw',
+              connection_id: c.id,
+              provider: c.provider,
+              model: c.model,
+              userId,
+              messages: [
+                { role: 'system', content: system },
+                { role: 'user', content },
+              ],
+              parameters: { max_tokens: limit },
+              reasoning: REASONING[settings.thinking],
+              signal: controller.signal,
+            };
+            check();
+            const res = record(
+              await api.generate.raw(req).catch((err: unknown) => {
+                check();
+                throw generationError(err, c.provider, c.model);
+              }),
+            );
+            check();
+            editorUsage = readUsage(res.usage);
+            if (
+              typeof res.content !== 'string' ||
+              !res.content.trim() ||
+              /length|max_tokens|filter|safety|refus/i.test(String(res.finish_reason))
+            )
+              throw new Error('Paige returned no complete answer. Try a smaller scope or check your model.');
+            return res.content.trim();
+          }
+          if (step === 'compare') {
+            const plan = comparisonInput(input);
+            if (!api.permissions.has('characters') || !api.permissions.has('world_books'))
+              throw new Error('Grant Paige card and lorebook access.');
+            const card = await api.characters.get(src.characterId, userId);
+            if (!card) throw new Error('That original card is unavailable.');
+            const saved = await readCard(card as unknown as CardIn);
+            if (src.signature && src.signature !== saved.source.signature)
+              throw new Error('The original changed in Lumi. Back up this notebook and bring the card in again.');
+            const pair = comparisonPair(saved, current, input.greeting);
+            const { story, messages, parameters, preview } = await preparePlay(settings, pair.right, undefined, pair);
+            if (
+              plan.turns.every((turn) => {
+                const scan = plan.setup + '\n' + turn;
+                return JSON.stringify(pair.fill(messages, true, scan)) === JSON.stringify(pair.fill(messages, false, scan));
+              })
+            )
+              throw new Error(
+                'The two story prompts are identical for these inputs. Apply your preview to the notebook or select a changed opening or lore trigger.',
+              );
+            const simulate = async (prompt: Message[]) => {
+              check();
+              const req: GenerationRequestDTO & { provider: string; model: string } = {
+                type: 'raw',
+                connection_id: story.id,
+                provider: story.provider,
+                model: story.model,
+                userId,
+                messages: prompt,
+                parameters: { ...parameters, max_tokens: Math.min(parameters.max_tokens, 600) },
+                signal: controller.signal,
+              };
+              storyCalls++;
+              const res = record(
+                await api.generate.raw(req).catch((err: unknown) => {
+                  check();
+                  throw generationError(err, story.provider, story.model);
+                }),
+              );
+              check();
+              const usage = readUsage(res.usage);
+              if (usage) {
+                reported++;
+                total = {
+                  in: (total?.in ?? 0) + usage.in,
+                  out: (total?.out ?? 0) + usage.out,
+                  cached: (total?.cached ?? 0) + (usage.cached ?? 0),
+                };
+              }
+              return { content: res.content, finish_reason: res.finish_reason };
+            };
+            const first = Math.random() < 0.5;
+            const a = await runBranch(pair, messages, first, plan, simulate);
+            const b = await runBranch(pair, messages, !first, plan, simulate);
+            const original = first ? 'A' : 'B';
+            let review: string | undefined;
+            if (plan.judge) {
+              try {
+                review = await ask(compareRules, JSON.stringify({ brief, plan, original, a, b }), 2200);
+              } catch {
+                check();
+                review = 'Review unavailable. Keep your own verdict or check Paige’s connection.';
+              }
+            }
+            const report = [
+              preview.label,
+              ...preview.warnings,
+              'Estimated lore · no live chat or Grimoire',
+              usageLine('Story', storyCalls, reported, total),
+              plan.judge && usageLine('Paige', 1, editorUsage ? 1 : 0, editorUsage),
+            ]
+              .filter(Boolean)
+              .join('\n');
+            return { comparison: { a, b, inputs: plan.turns, original, review, report } satisfies Comparison };
+          }
+          if (step !== 'analyze' && step !== 'audition' && step !== 'draft') throw new Error('Invalid editorial step.');
+          if (step !== 'analyze' && !brief.change) throw new Error('Type what you want changed first.');
+          const request = editorialRequest(current, brief, step, text(input.focus ?? '', 'piece', 128), settings.aboutMe);
+          const answer = await ask(request.system, request.content, step === 'draft' ? 12000 : 2400);
+          const report = [request.coverage, usageLine('Paige', 1, editorUsage ? 1 : 0, editorUsage)]
+            .filter(Boolean)
+            .join('\n');
+          if (step === 'draft') return { changes: request.parse(answer), report };
+          current.retheme = {
+            ...current.retheme,
+            brief,
+            [step === 'analyze' ? 'analysis' : 'audition']: [request.coverage, answer]
+              .filter(Boolean)
+              .join('\n')
+              .slice(0, 12000),
+          };
+          await persist();
+          return { session: current, report };
+        } finally {
+          clearTimeout(timer);
+          state.job = undefined;
+          broadcast();
+        }
+      }
 
       if (r.action === 'setMode') {
         session().mode = input.mode === 'quick' ? 'quick' : 'full';
@@ -645,6 +828,7 @@ export function setupBackend(api: SpindleAPI) {
       if (r.action === 'makeCard') {
         for (const permission of ['characters', 'world_books']) if (!api.permissions.has(permission)) throw new Error(`Grant Paige the ${permission} permission in Extensions to make the card.`);
         const current = session();
+        if (current.retheme?.applied && current.source && input.asCopy!==true && input.overwriteOriginal!==true) throw new Error('This retheme defaults to a copy. Choose explicitly before updating the original.');
         if (current.source) return await saveFixes(current, input.asCopy === true, typeof input.name === 'string' ? input.name : '', input.sendLooks === true, input.sendChanged === true);
         if (!current.blocks.some(b => b.type !== 'First message' && b.type !== 'Notes')) throw new Error('The notebook is empty. Build something with Paige first.');
         const plan = planCard(current.blocks, { name: typeof input.name === 'string' ? input.name : '' });
@@ -814,7 +998,7 @@ export function setupBackend(api: SpindleAPI) {
         for (const bookId of card.world_book_ids ?? []) {
           for (let offset = 0; offset < 5000; offset += 200) {
             const page = await api.world_books.entries.list(bookId, { offset, limit: 200, userId }).catch(() => null);
-            if (!page) break;
+            if (!page) throw new Error('Paige couldn’t read the whole lorebook. Check its availability and try again.');
             for (const e of page.data) entries.push({ id: e.id, world_book_id: e.world_book_id, key: e.key ?? [], content: e.content ?? '', comment: e.comment ?? '', constant: !!e.constant, disabled: !!e.disabled, extensions: record(e.extensions), group_name: e.group_name ?? '' });
             if (page.data.length < 200) break;
           }
@@ -842,12 +1026,16 @@ export function setupBackend(api: SpindleAPI) {
       /** Saves the notebook's changes back to the card it came from, or to a new copy of it. */
       async function saveFixes(current: Session, asCopy: boolean, copyName: string, looks: boolean, sendChanged: boolean): Promise<CardResult> {
         const source = current.source!;
-        const plan = planFix(current.blocks, source);
+        const plan = planFix(current.blocks, source, current.retheme?.applied);
         // Worked out now: after saving, the card is read in again and everything matches it.
         const lookNow = lookStatus(current.blocks, current.sentLooks);
         if (plan.persona && !api.permissions.has('personas')) throw new Error('Grant Paige the personas permission in Extensions to make your persona, or delete the persona from the notebook.');
         const original = await api.characters.get(source.characterId, userId);
         if (!original) throw new Error('That card isn’t in Lumiverse anymore. Tick “Save as a copy” to save the fixes as a new card.');
+        if (current.retheme?.applied && source.signature) {
+          const saved=await readCard(original as unknown as CardIn);
+          if(saved.source.signature!==source.signature)throw new Error('The original changed in Lumi. Back up the notebook before bringing it in again.');
+        }
         const mark = { sessionId: current.id };
         const notes = await pairTipOnce(plan.notes);
         const newEntry = (e: EntryPlan, i: number) =>
@@ -876,7 +1064,7 @@ export function setupBackend(api: SpindleAPI) {
           for (const bookId of original.world_book_ids) {
             for (let offset = 0; offset < 5000; offset += 200) {
               const page = await api.world_books.entries.list(bookId, { offset, limit: 200, userId }).catch(() => null);
-              if (!page) break;
+              if (!page) throw new Error('Paige couldn’t read the whole lorebook. Check its availability and try again.');
               for (const e of page.data) {
                 if (gone.has(e.id)) continue;
                 const { id: _id, world_book_id: _book, uid: _uid, created_at: _c, updated_at: _u, vectorized: _v, ...rest } = e;
@@ -906,6 +1094,7 @@ export function setupBackend(api: SpindleAPI) {
           delete current.undo;
           current.blocks = [...again.blocks, ...keep];
           current.source = again.source;
+          delete current.retheme;
         }
         if (asCopy && current.roleplay) current.roleplay.on = false;
         current.card = { characterId: target.id, worldBookId: current.source?.paigeBookId ?? '', personaId, name: target.name, savedAt: Date.now() };

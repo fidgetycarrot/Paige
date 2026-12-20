@@ -3,6 +3,8 @@ import type { PromptBlockSnapshotDTO as Prompt, PromptVariableDefDTO, SpindleAPI
 import type { Block } from './blocks';
 import { record } from './contracts';
 import { openingParts, PLAY_SYSTEM } from './review';
+import { CAST_SYSTEM, type Pair } from './compare';
+import { expandNames } from './editorial';
 import { uuid } from './safe-id';
 
 export interface PlayPreview {
@@ -69,7 +71,7 @@ type Value = ReturnType<typeof resolveValue> & { defaultText: string };
 /** Render an unsaved draft without a live chat. Never copy chat history into a
  * test, write a binding or evaluate the notebook as a Lumi macro template. */
 export async function presetTrial(api: SpindleAPI, userId: string | undefined, preset: UserPresetDTO,
-  blocks: Block[], context: unknown, connection: string, test?: CharacterTest) {
+  blocks: Block[], context: unknown, connection: string, test?: CharacterTest, pair?: Pair) {
   const profile = record(context);
   const warnings = new Set<string>();
   const match = record(profile.binding);
@@ -119,10 +121,10 @@ export async function presetTrial(api: SpindleAPI, userId: string | undefined, p
   if (!active.length) throw new Error('The story preset has no readable, enabled blocks. Check its settings or choose Quick.');
   // Assemble the preset once for both probes, including random macros.
   // A slot keeps all card text outside macro evaluation and other cast out.
-  const parts = test ? [{ slot: 'description', text: test.slot }] : openingParts(blocks);
+  const parts = pair ? pair.parts : test ? [{ slot: 'description', text: test.slot }] : openingParts(blocks);
   const char = test?.name || (blocks.find(b => b.type === 'Narrator') ?? blocks.find(b => b.type === 'Main character'))?.name || 'the cast';
   const player = test ? 'the player' : blocks.find(b => b.type === 'Persona')?.name || 'the player';
-  const names = (s: string) => s.replace(/\{\{\s*(char|user)\s*\}\}/gi, (_, key) => key.toLowerCase() === 'char' ? char : player);
+  const names = (s: string) => expandNames(s, char, player);
   const draft = new Map<string, string>();
   for (const p of parts) draft.set(p.slot, [draft.get(p.slot), names(p.text)].filter(Boolean).join('\n\n'));
   const token = uuid();
@@ -179,12 +181,12 @@ export async function presetTrial(api: SpindleAPI, userId: string | undefined, p
       : block.marker && history >= 0 ? i > history : block.position === 'post_history';
     (block.role?.endsWith('_append') ? append : late ? after : before).push({ role, content });
   }
-  const messages: Message[] = [{ role: 'system', content: test?.turnSlot ? SEQUENCE_SYSTEM : test ? CHARACTER_SYSTEM : PLAY_SYSTEM }, ...before];
+  const messages: Message[] = [{ role: 'system', content: pair ? CAST_SYSTEM : test?.turnSlot ? SEQUENCE_SYSTEM : test ? CHARACTER_SYSTEM : PLAY_SYSTEM }, ...before];
   for (const [key, content] of draft) {
     if (!consumed.has(key) && key !== 'opening') messages.push({ role: 'system', content });
   }
   if (draft.has('opening') && !consumed.has('opening')) messages.push({ role: 'assistant', content: draft.get('opening')! });
-  messages.push({ role: 'user', content: test ? test.turnSlot ?? PROBES : 'Run the three independent opening tests now. Reset to the same opening each time.' });
+  messages.push({ role: 'user', content: pair ? pair.turn : test ? test.turnSlot ?? PROBES : 'Run the three independent opening tests now. Reset to the same opening each time.' });
   for (const extra of append) {
     const target = [...messages].reverse().find(m => m.role === extra.role);
     if (target) target.content += '\n\n' + extra.content;

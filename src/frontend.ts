@@ -1,3 +1,5 @@
+import { editorCss, rethemePanel, type EditorResult } from './retheme-view';
+import { titleOnly } from './editorial';
 import { storyCalls, type Sequence } from './evaluation';
 import { PLAY_STYLES, ideaRequest, OPENINGS } from './creative';
 import { playContext } from './play-profile';
@@ -704,6 +706,7 @@ const STYLES = `
 .pg-make{margin-top:28px;padding-top:22px;border-top:1px solid var(--pg-edge-hi);position:relative}
 .pg-make h3{font:650 20px/1.2 var(--pg-serif);color:#f5f6fb;margin:0 0 6px}
 .pg-make-meter{margin:14px 0}
+${editorCss}
 .pg-checks{margin-bottom:20px;padding:12px 14px;border-radius:10px;background:var(--pg-card);border:1px solid var(--pg-edge)}
 .pg-checks h3{font:650 18px/1.2 var(--pg-serif);margin:0}
 .pg-checks .pg-note{margin:6px 0 10px}
@@ -1392,13 +1395,51 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
   });
   decisions.append(decisionLabel, choices, keepLabel, choiceActions, decisionStatus);
   checks.append(el('h3', 'Review with Paige'), el('p', 'Playtest uses two calls. Open a character to compare Short and full profiles in three calls.', 'pg-note'), reviewRow, decisions, el('hr'), draftRow, el('p', 'Adds new greetings for an offer, an encounter, an investigation and an ordinary day. Keeps existing openings.', 'pg-note'));
-  sheetScroll.append(checks, pieces, make);
+  let rethemeKey = '',
+    overwriteOriginal = false;
+  function defaultCopy() {
+    overwriteOriginal = false;
+    copyBox.checked = true;
+    if (session?.source) cardName.value = session.source.name + ' (rethemed)';
+    renderSheet();
+  }
+  copyBox.addEventListener('change', () => {
+    overwriteOriginal = !!session?.retheme?.applied && !copyBox.checked;
+  });
+  const editor = rethemePanel({
+    copy: defaultCopy,
+    stop: () => {
+      lookingUp?.abort();
+      void rpc.request('stop').catch(() => {});
+    },
+    run: async (input) => {
+      if (busy || remoteBusy || closed || !snapshot) throw new Error('Paige is busy. Try again shortly.');
+      busy = true;
+      update();
+      try {
+        if (input.step === 'compare') {
+          lookingUp = new AbortController();
+          input.playContext = await playContext(ctx, snapshot, snapshot.settings, lookingUp.signal);
+          if (lookingUp.signal.aborted || closed) throw new Error('Stopped.');
+          lookingUp = undefined;
+        }
+        const result = await rpc.request<EditorResult>('retheme', input);
+        if (result.session) session = result.session;
+        return result;
+      } finally {
+        lookingUp = undefined;
+        busy = false;
+        if (!closed) render();
+      }
+    },
+  });
+  sheetScroll.append(editor.root, checks, pieces, make);
   views.sheet.append(sheetScroll);
 
   makeButton.addEventListener('click', () => void act(async () => {
     const fixing = !!session?.source, asCopy = fixing && copyBox.checked;
     makeNotify(fixing ? (asCopy ? 'Saving the copy…' : 'Saving the fixes…') : 'Making the card…');
-    const result = await rpc.request<CardResult>('makeCard', { name: cardName.value, sendLooks: looks.checked, sendChanged: lookAgain.checked && !lookAgainRow.hidden, asCopy, ...(cardPicture ? { pictureId: cardPicture } : {}) });
+    const result = await rpc.request<CardResult>('makeCard', { name: cardName.value, overwriteOriginal, sendLooks: looks.checked, sendChanged: lookAgain.checked && !lookAgainRow.hidden, asCopy, ...(cardPicture ? { pictureId: cardPicture } : {}) });
     session = result.session;
     lookAgain.checked = false;
     if (cardPicture && !result.notes.some(n => n.includes('picture couldn’t'))) { result.notes.push('The card’s picture is set.'); cardPicture = ''; }
@@ -1881,10 +1922,12 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
       return { input, row: field(title, input, hint) };
     };
     const tests = el('div', undefined, 'pg-tests');
-    const detail = paired(block, narrator) ? publicCues(block.body).length + '/3 public cues in Short.' : 'Always on. Short is hypothetical.';
+    const sparse=!!session?.source && titleOnly(shortText(block));
+    const detail = sparse ? 'Short contains only the title. Use Retheme for a whole-card comparison. Full tests here isolate the description and omit scenario, examples and openings.' : paired(block, narrator) ? publicCues(block.body).length + '/3 public cues in Short.' : 'Always on. Short is hypothetical.';
     const expect = area('expectation', 'What would they do? (optional)', 'For Paige’s review only. Include exceptions or a line they would cross.', 1000);
     const trial = el('button', 'Test this character', 'pg-btn pg-btn-sm pg-piece-test');
     trial.onclick = () => runCheck('character', 'Test this character — ' + block.name, block.id, { expectation: draft.expectation });
+    if(sparse)trial.textContent='Test isolated profiles anyway';
     tests.append(expect.row, el('p', detail + ' Five independent situations. Two story calls and one review.', 'pg-note pg-test-note'), trial);
     const panel = el('details', undefined, 'pg-preview');
     const option = (title: string, value: string) => { const o = el('option', title); o.value = value; return o; };
@@ -2116,6 +2159,14 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     }
     const open = new Set([...pieces.querySelectorAll<HTMLDetailsElement>('details[open]')].map(d => d.dataset.id));
     pieces.replaceChildren();
+    editor.draw(session);
+    const currentKey = [session?.id, session?.source?.characterId, !!session?.retheme?.applied].join('|');
+    if (rethemeKey !== currentKey) {
+      rethemeKey = currentKey;
+      overwriteOriginal = false;
+      copyBox.checked = !!session?.retheme?.applied;
+      if (copyBox.checked && session?.source) cardName.value = session.source.name + ' (rethemed)';
+    }
     const blocks = session?.blocks ?? [];
     const narratorCard = blocks.some(b => b.type === 'Narrator');
     loadChoices();
@@ -2179,6 +2230,8 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
 
   function update() {
     const working = busy || remoteBusy;
+    editor.update(working || dirty);
+    copyBox.disabled = working;
     ideaStart.disabled = working;
     moreOpenings.disabled = working || dirty || !session?.blocks.some(b => ['Main character', 'Narrator', 'Scenario', 'Side character'].includes(b.type));
     for (const button of pieces.querySelectorAll<HTMLButtonElement>('.pg-piece-test')) button.disabled = working || dirty || button.dataset.invalid === 'true';

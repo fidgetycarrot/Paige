@@ -1,6 +1,6 @@
 import { FIDELITY, IDEAS, PROBES } from './creative';
 import { LORE_TYPES, paired, shortEntry, storyText, tokens, type Block } from './blocks';
-import { entryFor } from './fix';
+import { changed, entryFor, type CardSource } from './fix';
 
 export const REVIEWS = {
   sequence: 'Test a sequence',
@@ -24,17 +24,24 @@ export function opening(blocks: Block[]) {
   return openingParts(blocks).map(p => p.text).join('\n\n');
 }
 
-export function openingParts(blocks: Block[]) {
+export function openingParts(blocks: Block[], extraScan = '', saved?: CardSource) {
   const narrator = blocks.some(b => b.type === 'Narrator');
   const greeting = blocks.find(b => b.type === 'First message' && b.keep !== false)?.body ?? '';
-  const scan = greeting || blocks.find(b => b.type === 'Scenario')?.body || '';
+  const scan = [greeting || blocks.find(b => b.type === 'Scenario')?.body, extraScan].filter(Boolean).join('\n');
   const parts: { slot: string; text: string }[] = [];
+  if (saved?.cast) parts.push({slot: "lore", text: saved.cast});
   for (const b of blocks) {
     if (b.type === 'Notes' || b.type === 'First message') continue;
     if (paired(b, narrator) || b.type === 'Lore' || LORE_TYPES.includes(b.type)) {
       const full = entryFor(b, narrator, blocks);
-      if (full.constant || full.key.some(k => mentioned(k, scan))) parts.push({ slot: 'lore', text: full.content });
-      else if (paired(b, narrator)) parts.push({ slot: 'lore', text: shortEntry(b).content });
+      const retained = !!saved && !!b.source?.entryId && !changed(b);
+      const keys = retained && b.source?.keys ? b.source.keys : full.key;
+      if (full.constant || keys.some(k => mentioned(k, scan))) parts.push({ slot: 'lore', text: full.content });
+      else if (paired(b, narrator)) {
+        const short = shortEntry(b);
+        const content = retained ? saved?.shorts?.find(s => s.group.toLowerCase() === short.group!.toLowerCase())?.content : short.content;
+        if (content) parts.push({ slot: 'lore', text: content });
+      }
     } else {
       const slot = b.source?.field ?? (b.type === 'Persona' ? 'persona' : b.type === 'Scenario' ? 'scenario' : 'description');
       parts.push({ slot, text: `[${b.type}]\n${storyText(b.type, b.body)}` });

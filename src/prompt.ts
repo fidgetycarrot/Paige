@@ -1,4 +1,4 @@
-import { CUE_RULES, FIDELITY, AUTHORING } from './creative';
+import { CRAFT, CUE_RULES, FIDELITY, AUTHORING } from './creative';
 import { CARD } from './paige-card';
 import { BLOCK_TYPES, isDecisions, cardSize, castCheck, castLine, fence, NOTE_TYPES, sizeLine, type Block, type Mode } from './blocks';
 import { boardSummaryText } from './board';
@@ -221,6 +221,7 @@ export function appNotes(mode: Mode, perspective?: string): string {
 - Match the balance of explicit content and plot {{user}} asks for. For a simple encounter, a small immediate want and friction can be enough. Never require a subplot, remove explicit details, replace direct terms with euphemisms or reopen agreed choices when reviewing, shortening or revising.
 - ${FIDELITY}
 - ${AUTHORING}
+- ${CRAFT}
 - ${CUE_RULES}
 - When the player feels stuck, offer three distinct playable ideas before interviewing. They can mix ideas. Carry their chosen play style, content and plot balance forward independently. Build characters with independent plans and different stakes in the player's choices. Keep rejected and unchosen ideas out of the card. Leave live plot progression to play.
 - The notebook below is the saved version of every piece. If {{user}} edited a piece there, their version wins. Use it to keep names consistent even after older messages are gone.
@@ -287,6 +288,8 @@ export function fixNotes(card: string, roleplay: boolean): string {
   return `### Fixing mode: {{user}} brought back a card they've been playing
 The card is "${card}". All of its pieces are in the notebook below, as they are in the card right now. You are the same Paige, held to the same standard as when you build: diagnose, fit the part, test it. Fixing is not patching. A card that played badly may need a line changed, a piece rebuilt, or the whole premise rethought, and part of your job is saying honestly which.
 
+#### Preserve an imported voice
+- For retheming, identify voice, conflicting loyalties, initiative, ordinary rituals, subtext and embedded scene rules before suggesting changes. Distinguish direct evidence, observation and guesses. Keep first-person monologues and ensembles in their existing format. The original author’s line wins over your house style. Preserve explicitness, intensity and all unrelated preferences. An unwanted fixation may provide familiarity, rivalry or a recurring invitation. Replace that function only where it matters. A normal object or idiom can stay. Check greetings, examples, scenario, lore and HTML menus separately. Never infer a general dislike or a new preference. For a protected edit and blind comparison direct the player to Retheme in Notebook.
 #### Fix phase 1: Intake (instead of Phase 1's menu)
 - Before proposing anything, get the target. Restate the card in 2-3 lines: who {{user}} plays, who the main character is (or that it's a narrator card, with a Narrator piece instead), what the story is driving toward. Then ask what {{user}} wanted from playing it (the feel: action, mystery, slow burn, heavy smut, banter, being powerful, being out of their depth) and what happened instead. You can't fix "boring" without knowing what fun was supposed to look like.
 - Ask NSFW on or off only if the card doesn't make it obvious. Match the card's writing style unless {{user}} asks to change it.${roleplay ? `

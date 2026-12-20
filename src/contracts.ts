@@ -55,6 +55,7 @@ export interface Session {
   card?: SavedCard;
   /** Set when the notebook is a card brought back to Paige for fixes. */
   source?: CardSource;
+  retheme?: import('./editorial').Retheme;
   /** Let Paige read the end of one of that card's chats with every message. Off unless switched on. */
   roleplay?: { on: boolean; chatId: string; chatName: string; reach?: Reach };
   /** Fingerprint of each look Paige last sent to LumiCast, by lowercase name, so only new or changed looks go again. */

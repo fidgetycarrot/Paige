@@ -35,7 +35,7 @@ export function usageLine(label: string, calls: number, reported: number, usage:
     (usage.cached ? ' (' + usage.cached + ' cached)' : '') + ' · ' + usage.out + ' out';
 }
 
-function reply(result: Result) {
+export function reply(result: Result) {
   const body = typeof result.content === 'string' ? result.content.trim() : '';
   const reason = String(result.finish_reason ?? '');
   if (/filter|safety|refus|blocked|prohibited/i.test(reason)) return { issue: 'filtered by provider' };

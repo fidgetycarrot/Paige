@@ -204,6 +204,14 @@ const api = {
   connections: { list: async () => [{ id: 'c1', name: 'Claude Sonnet', provider: 'openrouter', model: 'anthropic/claude-sonnet-4', is_default: true, preset_id: 'p1' }], get: async () => ({ id: 'c1', name: 'Claude Sonnet', provider: 'openrouter', model: 'anthropic/claude-sonnet-4' }) },
   generate: {
     raw: async (request: { messages: { content: string }[] }) => {
+      const role = request.messages[0].content;
+      if (role.startsWith('You are Paige, a character-card editor')) {
+        if (role.includes('Prepare only')) return { content: JSON.stringify({ edits: [{piece:1, start:7, end:7, replacement:'- She accepts the apology but keeps a second set of books.'}] }) };
+        if (role.includes('three short')) return { content: 'Try a withheld key, a ledger with a missing page, or a favor that will cost her.' };
+        if (role.includes('blind comparison')) return { content: 'The delayed answer keeps the tension alive.' };
+        return { content: 'Vesper is quick to forgive. Keep her practical voice and her life at the docks.' };
+      }
+      if (role.startsWith('Roleplay the cast of the supplied fictional card')) return {content:JSON.stringify(request).includes('second set of books')?'She closes the ledger. “All settled.”':'“Forget it.” She passes you the keys.'};
       if (request.messages[0].content.includes('Roleplay the cast')) return { content: '1. A\n2. B\n3. C\n4. D\n5. E' };
       await new Promise(r => setTimeout(r, 200)); return { content: '{"pov": "3rd-limited", "quote": "Third person limited. Never reveal {{char}}’s inner thoughts."}' }; },
     rawStream: async function* (request: { messages: { content: string }[] }) {
@@ -227,7 +235,7 @@ const api = {
       { id: 'm', name: 'Maren', updated_at: Date.now() / 1000 - 86400 * 3, extensions: {} },
       { id: 'g', name: 'Guild RPG', updated_at: Date.now() / 1000 - 86400 * 9, extensions: {} },
     ], total: 3 }),
-    get: async (id: string) => id === 'v' ? { id: 'v', name: 'Vesper Vance', description: 'Name: Vesper Vance\n## Identity\nFull name: Vesper Vance\nAge: 31\nOccupation: smuggler captain\n## Psychology & behavioral triggers\n- When someone apologizes, she forgives them on the spot.', scenario: '## Setting\nLocation: Port Hesk\nGenre: low fantasy', personality: '', mes_example: '', system_prompt: '', post_history_instructions: '', first_mes: '*Fog rolls in over Pier Nine.*', alternate_greetings: [], world_book_ids: ['bk'], extensions: { paige: {} }, updated_at: 1 } : null,
+    get: async (id: string) => id === 'v' ? { id: 'v', name: 'Vesper Vance', creator: '@Dockside', description: 'Name: Vesper Vance\n## Identity\nFull name: Vesper Vance\nAge: 31\nOccupation: smuggler captain\n## Psychology & behavioral triggers\n- When someone apologizes, she forgives them on the spot.', scenario: '## Setting\nLocation: Port Hesk\nGenre: low fantasy', personality: '', mes_example: '', system_prompt: '', post_history_instructions: '', first_mes: '*Fog rolls in over Pier Nine.*', alternate_greetings: [], world_book_ids: ['bk'], extensions: { paige: {} }, updated_at: 1 } : null,
     create: async (i: object) => ({ ...i, id: `c${++n}` }), update: async (id: string, i: object) => ({ id, name: 'Jory Kett', ...i }),
   },
   world_books: { get: async () => null, create: async (i: object) => ({ ...i, id: `b${++n}` }), entries: {
