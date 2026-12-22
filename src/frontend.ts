@@ -8,7 +8,7 @@ import { playContext } from './play-profile';
 import type { PlayPreview } from './playtest';
 import { REVIEWS, reviewText, type Review } from './review';
 import type { SpindleFrontendContext } from 'lumiverse-spindle-types';
-import { anyCovered, buildStage, coverReply, maskedNames, nextStep, publicLabel, publicLook, publicSaved } from './surprise';
+import { anyCovered, buildStage, coverReply, hiding, maskedNames, nextStep, publicLabel, publicLook, publicSaved } from './surprise';
 import { publicCues, suggestedCues, isDecisions, keepsCast, shortText, storyText, tokens, BLOCK_TYPES, fieldOf, isRemember, labelOf, lookStatus, NOTE_TYPES, looksFrom, paired, sections, type Block, type BlockType, type Mode } from './blocks';
 import { extractSignature, extractSwatches, parseDrive, parseThreads } from './board';
 import { createDesk, DESK_STYLES } from './desk/desk';
@@ -20,6 +20,7 @@ import { FALLBACK_POV, POV_NAMES, POVS, type PovSetting } from './perspective';
 import { changed, entryFor } from './fix';
 import { uuid } from './safe-id';
 import { planningBrief } from './planning';
+import { premisePanel } from './premise-view';
 
 export function createRpc(ctx: Pick<SpindleFrontendContext, 'sendToBackend' | 'onBackendMessage'>, onSession: (session: Session, busy: boolean) => void, timeout = 320_000) {
   let closed = false;
@@ -799,6 +800,17 @@ ${editorCss}
 .pg-empty{color:var(--pg-pencil);padding:18px;border:1px dashed var(--pg-edge);border-radius:9px;font-size:13.5px;text-align:center}
 .pg-app hr{border:0;border-top:1px solid var(--pg-edge);margin:22px 0}
 .pg-credit{margin-top:22px}
+.pg-app .pg-hold{display:grid;gap:7px;margin:10px 0;padding:12px;font:13px/1.5 var(--pg-sans);border-left:3px solid var(--pg-amber);background:#ffbb5410;border-radius:6px}
+.pg-app .pg-hold strong{color:var(--pg-amber)}
+.pg-app .pg-hold small{color:var(--pg-pencil);font-size:12px}
+.pg-app .pg-premise{width:min(600px,94vw);max-height:86dvh;overflow:auto;padding:20px;color:var(--pg-ink);background:var(--pg-desk);border:1px solid var(--pg-edge-hi);border-radius:13px;margin:auto;font:14px/1.5 var(--pg-sans)}
+.pg-app .pg-premise::backdrop{background:#060712bc}
+.pg-premise h3{margin:0 0 14px}.pg-premise label{display:flex;gap:8px;align-items:center}
+.pg-premise textarea{width:100%;min-height:96px}
+.pg-premise summary{padding:10px 0;border-top:1px solid var(--pg-edge);cursor:pointer;color:var(--pg-violet)}
+.pg-premise .pg-row{justify-content:flex-end;margin-top:16px}
+.pg-premise pre{font:13px/1.5 var(--pg-sans);white-space:pre-wrap;overflow-wrap:anywhere;padding:10px;background:#ffffff08}
+.pg-app .pg-chips .pg-pin[aria-pressed=true]{border-color:var(--pg-amber);color:var(--pg-amber)}
 .pg-app [hidden]{display:none!important}
 
 .pg-full-btn{display:flex;align-items:center;gap:6px;background:#161925;border:1px solid var(--pg-edge);border-radius:8px;color:var(--pg-pencil);padding:5px 10px;font:500 12.5px/1.3 var(--pg-sans);cursor:pointer;flex-shrink:0}
@@ -1109,7 +1121,19 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     b.addEventListener('click', () => { if (session?.mode !== m) void act(() => rpc.request<Session>('setMode', { mode: m }).then(s => { session = s; notify(said); })); });
     mode.append(b); return b;
   });
-  chips.append(mode);
+  const premise = premisePanel({
+    save: (s, enabled, brief) => act(async () => {
+      session = await rpc.request<Session>('setAdultPremise', { sessionId: s.id, previous: s.adultPremise ?? null, enabled, brief });
+      notify(enabled ? 'Adult premise pinned for this card.' : 'Premise unpinned. Your notebook is unchanged.');
+    }),
+    decide: (s, turn, apply) => act(async () => {
+      session = await rpc.request<Session>('resolveDraft', { sessionId: s.id, at: turn.at, key: turn.holdKey, apply });
+      notify(apply ? 'Draft saved to the notebook.' : 'Original pieces kept.');
+    }),
+  });
+  premise.pin.classList.add('pg-pin');
+  app.append(premise.dialog);
+  chips.append(premise.pin, mode);
   const box = el('textarea'); box.rows = 1; box.placeholder = 'Answer Paige…'; box.setAttribute('aria-label', 'Your message');
   const sendButton = el('button', undefined, 'pg-icon-btn pg-send'); sendButton.type = 'button'; sendButton.setAttribute('aria-label', 'Send'); sendButton.title = 'Send';
   sendButton.insertAdjacentHTML('afterbegin', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="M6 11l6-6 6 6"/></svg>');
@@ -1802,7 +1826,10 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
       });
       session = result.session;
       if (picture) { const saved = [...session.turns].reverse().find(t => t.role === 'user')?.picture; if (saved) pictureUrls.set(saved.id, picture.url); }
-      if (result.session.turns.at(-1)?.cut?.why === 'timeout') notify('Paige reached the five-minute limit. Completed pieces were kept.');
+      if (result.session.turns.at(-1)?.hold) {
+        renderLog(true);
+        notify(result.session.turns.at(-1)?.hold === 'declined' ? 'Model declined. No changes saved.' : 'Draft awaiting review. No changes saved.');
+      } else if (result.session.turns.at(-1)?.cut?.why === 'timeout') notify('Paige reached the five-minute limit. Completed pieces were kept.');
       else if (result.cutOff) notify('Paige’s reply was cut short. Completed pieces were kept.');
       else if (result.stopped) notify('Stopped. What she wrote so far is kept.');
     } catch (e) {
@@ -1939,7 +1966,13 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
         if (turn.testReport) node.append(el('div', (turn.incomplete ? 'Incomplete evidence · ' : '') + turn.testReport, 'pg-note pg-report'));
         const cardChanges = publicSaved(turn.saved ?? [], session!.blocks).filter(line => !/^(?:Added|Updated) notes:/i.test(line));
         const savedNotes = !!turn.saved?.some(line => /^(?:Added|Updated) notes:/i.test(line));
-        message(node, coverReply(turn.content, session!), false, savedNotes);
+        if (turn.hold) {
+          if (!hiding(session) && (turn.hold === 'declined' || (index === lastSaved && turn.hold === 'pending'))) {
+            const lead = reviewText(turn.content).replace(/^\s*\*{0,2}PAIGE_LIMIT\*{0,2}\s*:?\s*/i,'');
+            if (lead) message(node, lead, false);
+          }
+          node.append(premise.status(session!, turn, index === lastSaved));
+        } else message(node, coverReply(turn.content, session!), false, savedNotes);
         if (turn.review === 'character' && !turn.cut && !turn.incomplete) {
           const target = session!.blocks.find(b => b.id === turn.targetId);
           const cues = suggestedCues(turn.content);
@@ -1972,8 +2005,8 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
         if (!turn.testReport && (turn.usage || (index === lastSaved && session?.turns[index - 1]?.role === 'user'))) {
           node.append(el('div', turn.usage ? usageLine(turn.usage) : 'Token counts unavailable', 'pg-usage'));
         }
-        if (turn.cut) node.append(cutNote(turn.cut, index === lastSaved && !turn.review));
-        if (index === lastSaved && index > 0 && turn.review !== 'recap' && (turn.cut || reviewText(turn.content).length > 600)) {
+        if (turn.cut && !turn.hold) node.append(cutNote(turn.cut, index === lastSaved && !turn.review));
+        if (!turn.hold && index === lastSaved && index > 0 && turn.review !== 'recap' && (turn.cut || reviewText(turn.content).length > 600)) {
           const recap = el('button', 'Short version · 1 Paige call', 'pg-btn pg-btn-sm pg-recap');
           recap.type = 'button';
           recap.title = 'Summarize just this reply. Your notebook stays unchanged.';
@@ -2420,6 +2453,7 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     const last = [...(session?.turns ?? [])].reverse().find(t => t.role === 'assistant' && !t.review);
     const warn = !!last?.cut && (!!last.cut.lost || last.cut.why !== 'stopped');
     if (dirty || continuity.dirty) lines.push('Save or cancel your changes in Paige’s notes first.');
+    if (session?.turns.at(-1)?.hold === 'pending') lines.push('Review the draft in Chat. Only saved pieces go on the card.');
     if (warn) lines.push('A reply ended early. Check for any missing pieces before saving.');
     const cardPieces = blocks.filter(b => !NOTE_TYPES.includes(b.type));
     const pendingBlocks = session?.source ? cardPieces.filter(changed) : session?.card ? cardPieces.filter(b => b.updatedAt > session!.card!.savedAt) : [];
@@ -2430,6 +2464,8 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
 
   function update() {
     const working = busy || remoteBusy;
+    premise.update(session);
+    premise.pin.disabled = busy || remoteBusy || !session;
     continuity.update(working, dirty);
     renderUnsaved(session?.blocks ?? []);
     editor.update(working || dirty || continuity.dirty);
@@ -2504,7 +2540,7 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
   busy = true; update();
   void load().catch(e => notify(e instanceof Error ? e.message : 'Paige couldn’t load.', true)).finally(() => { busy = false; if (!closed) update(); });
 
-  return () => { closed = true; boardCtrl?.close(); lookingUp?.abort(); stopCast(); document.removeEventListener('keydown', onKey); offActivate(); const openModal = modal; modal = null; openModal?.dismiss(); view?.removeEventListener('resize', fitSoon); view?.removeEventListener('scroll', fit); window.removeEventListener('resize', fitSoon); window.removeEventListener('lumiverse:keyboard-viewport', fitSoon); seen?.disconnect(); fitTimers.forEach(clearTimeout); if (castTimer) clearInterval(castTimer); if (armed) clearTimeout(armed); rpc.destroy(); removeStyle(); tab.destroy(); };
+  return () => { closed = true; premise.close(); boardCtrl?.close(); lookingUp?.abort(); stopCast(); document.removeEventListener('keydown', onKey); offActivate(); const openModal = modal; modal = null; openModal?.dismiss(); view?.removeEventListener('resize', fitSoon); view?.removeEventListener('scroll', fit); window.removeEventListener('resize', fitSoon); window.removeEventListener('lumiverse:keyboard-viewport', fitSoon); seen?.disconnect(); fitTimers.forEach(clearTimeout); if (castTimer) clearInterval(castTimer); if (armed) clearTimeout(armed); rpc.destroy(); removeStyle(); tab.destroy(); };
 }
 
 /** Shrinks a picture to at most 1280 pixels on its long side as a JPEG, so it's quick to send and store. */

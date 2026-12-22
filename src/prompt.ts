@@ -4,6 +4,7 @@ import { CARD } from './paige-card';
 import { SURPRISE_NOTES, SURPRISE_REMINDER } from './surprise';
 import { BLOCK_TYPES, isDecisions, cardSize, castCheck, castLine, fence, NOTE_TYPES, sizeLine, type Block, type Mode } from './blocks';
 import { boardSummaryText } from './board';
+import { PREMISE_RULES, premiseNote } from './premise';
 
 /** Swap one exact passage of Dei's text. Throws if the passage is missing, so a changed card can't silently skip an edit. */
 function replaceOnce(text: string, find: string, replace: string): string {
@@ -240,7 +241,7 @@ ${MODE_NOTES[mode]}`;
 /** Past this much text, the rest of a big notebook goes in as names and first lines only, so a huge lorebook doesn't blow up every message. */
 export const SHEET_BUDGET = 90_000;
 
-export function sheetText(blocks: Block[], fixing = false, audit = false, surprise = false): string {
+export function sheetText(blocks: Block[], fixing = false, audit = false, surprise = false, focus = ''): string {
   const pieces = blocks.filter(b => b.type !== 'First message');
   const firsts = blocks.filter(b => b.type === 'First message');
   if (!pieces.length && !firsts.length) return '### The notebook\n(empty so far)';
@@ -248,7 +249,18 @@ export function sheetText(blocks: Block[], fixing = false, audit = false, surpri
   const priority = (b: Block) => isContinuity(b) ? 3 : isDecisions(b) ? 2 : b.type === 'Notes' ? 1 : 0;
   pieces.sort((a, b) => priority(b) - priority(a));
   const kept = firsts.filter(b => b.keep !== false);
-  const shown = [...pieces, ...kept];
+  // Allocate space before formatting. A late opening or a named dossier
+  // should displace background lore, even for "just rewrite them".
+  const named = new Set(focus.toLowerCase().split(/[^\p{L}\p{N}]+/u));
+  const rank = (b: Block) => {
+    if (isContinuity(b) || isDecisions(b)) return 5;
+    const first = b.name.toLowerCase().split(/\s+/)[0];
+    if (first?.length >= 3 && !['the', 'first'].includes(first) && named.has(first) && b.type !== 'Notes') return 4;
+    if (b.type === 'First message') return 3;
+    if (['Scenario', 'Narrator', 'Main character', 'Persona'].includes(b.type)) return 2;
+    return b.type === 'Notes' ? 1 : 0;
+  };
+  const shown = [...pieces, ...kept].sort((a, b) => rank(b) - rank(a));
   const full: string[] = [], privateNotes: string[] = [], short: string[] = [];
   let used = 0;
   for (const block of shown) {
@@ -265,7 +277,7 @@ export function sheetText(blocks: Block[], fixing = false, audit = false, surpri
     boardSummaryText(blocks, surprise),
     ...(privateNotes.length ? ['### Paige’s notes (authoring only, never exported). Proposals and open questions are not established facts.', ...privateNotes, '### Card pieces'] : []),
     ...full,
-    ...(short.length ? [`More pieces, too many to show in full (names and first lines only; ask {{user}} to paste one if you need it):\n${short.join('\n')}`] : []),
+    ...(short.length ? [`More pieces, too many to show in full (names and first lines only; do not rewrite these from fragments, tell the player which source is missing):\n${short.join('\n')}`] : []),
     ...(!fixing && firsts.length ? [`First messages saved so far: ${firsts.length}. Only kept openings are shown. Check each as a separate start.`] : []),
   ].join('\n\n');
 }
@@ -538,7 +550,7 @@ function reminder(): string {
   return replaceOnce(text, "- Hint + tailored example + question for what's next.", "- For what's next, follow Deciding and asking below.");
 }
 
-export function buildMessages(input: { audit?: boolean; review?: string; mode: Mode; blocks: Block[]; turns: ChatTurn[]; userName?: string; fixing?: string; roleplay?: string; perspective?: string; aboutMe?: string; cache?: '5m' | '1h'; notebookLast?: boolean }): PromptMessage[] {
+export function buildMessages(input: { authoring?: boolean; adultPremise?: string; audit?: boolean; review?: string; mode: Mode; blocks: Block[]; turns: ChatTurn[]; userName?: string; fixing?: string; roleplay?: string; perspective?: string; aboutMe?: string; cache?: '5m' | '1h'; notebookLast?: boolean }): PromptMessage[] {
   const kept = chatHistory(input.turns);
   const imported = input.fixing !== undefined;
   const system = sessionPrefix(input.mode, imported) + '\n\n' + aboutMeText(input.aboutMe ?? '');
@@ -567,7 +579,7 @@ export function buildMessages(input: { audit?: boolean; review?: string; mode: M
   const toParts = (c: PromptMessage['content']): Part[] => typeof c === 'string' ? [{ type: 'text', text: c }] : c;
   const newest = messages.length - 1;
   const evidence = [imported ? 'Imported card: ' + input.fixing : '',
-    sheetText(input.blocks, imported || !!input.review, input.audit, input.mode === 'surprise')].filter(Boolean).join('\n\n');
+    sheetText(input.blocks, imported || !!input.review, input.audit, input.mode === 'surprise', input.turns.at(-1)?.content.slice(0, 2000))].filter(Boolean).join('\n\n');
   const notebook: Part = { type: 'text', text: `${evidence}\n\n(That's the notebook as it stands now. {{user}}'s newest message follows.)` };
   // GPT models save the cache at the end of the newest user message and only reuse it if everything up to there comes back
   // unchanged. So for them that message stays exactly as written, and the notebook goes after it with the reminders.
@@ -591,6 +603,7 @@ export function buildMessages(input: { audit?: boolean; review?: string; mode: M
   }
   const task = input.review ?? [reminder(), '- Finished blocks use the app\'s format: type label alone on the first line inside the code fence.', CHAT_STYLE, ...(input.mode === 'surprise' ? [SURPRISE_REMINDER] : [])].join('\n');
   const late = input.notebookLast ? `${evidence}\n\n(That's the notebook as it stands now. Answer {{user}}'s newest message, just above it.)\n` : '';
-  messages.push({ role: 'system', content: [late, input.perspective, task].filter(Boolean).join('\n') });
+  const guidance = !input.review || input.authoring ? [PREMISE_RULES, premiseNote(input.adultPremise)] : [];
+  messages.push({ role: 'system', content: [late, input.perspective, task, ...guidance].filter(Boolean).join('\n') });
   return messages;
 }

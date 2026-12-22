@@ -194,10 +194,83 @@ function listOf(value) {
   const seen = new Set;
   return value.split(/[,;\/]/).map((v) => v.replace(/^["'“”]+|["'“”.]+$/g, "").trim()).filter((v) => v && !/^(?:none|n\/a|-)$/i.test(v) && !seen.has(v.toLowerCase()) && seen.add(v.toLowerCase()));
 }
+var CLOSED_FENCES = /(^|\n)[ \t]*(```+|~~~+)([^\n]*)\n([\s\S]*?)\n[ \t]*\2[ \t]*(?=\n|$)/g;
 var REMEMBER = /^[ \t]*[*_#]*[ \t]*remember[ \t]*[*_:]*[ \t]*$/i;
 function isRemember(info, body) {
   return REMEMBER.test(info) || !info.trim() && REMEMBER.test(body.split(`
 `).find((l) => l.trim()) ?? "");
+}
+function parseBlocks(reply) {
+  const found = [];
+  for (const match of reply.matchAll(CLOSED_FENCES)) {
+    const info = match[3].trim();
+    let content = match[4].replace(/\r/g, "");
+    let type = info ? labelOf(info) : null;
+    let rawLabel = info;
+    if (!type) {
+      const lines = content.split(`
+`);
+      const first = lines.findIndex((l) => l.trim());
+      if (first < 0)
+        continue;
+      rawLabel = lines[first];
+      type = labelOf(lines[first]);
+      if (!type)
+        continue;
+      content = lines.slice(first + 1).join(`
+`);
+    }
+    let body = content.trim();
+    if (!body)
+      continue;
+    const firstName = type === "First message" ? /^[ \t]*[*_]*Name[*_]*[ \t]*:[*_]*[ \t]*(First message[^\n]*?)[ \t]*\n/i.exec(body) : null;
+    if (firstName)
+      body = body.slice(firstName[0].length).trim();
+    if (!body)
+      continue;
+    const defaultNoteName = type === "Notes" && /cast\s+map/i.test(rawLabel) ? "Cast map" : type;
+    const name = type === "Scenario" ? fieldOf(body, "Name") || "Scenario" : type === "First message" ? firstName?.[1].replace(/[*_]+/g, "").trim() ?? "" : nameLine.exec(body)?.[1]?.replace(/[*_]+/g, "").trim() ?? "";
+    found.push({ type, name: name.slice(0, 120) || (type === "First message" ? "" : defaultNoteName), body });
+  }
+  return found;
+}
+var same = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
+function upsertBlocks(sheet, parsed, now = Date.now(), id = () => uuid()) {
+  const next = sheet.map((b) => ({ ...b }));
+  const added = [], replaced = [];
+  for (const p of parsed) {
+    let name = p.name;
+    if (p.type !== "First message") {
+      const index = next.findIndex((b) => b.type === p.type && (p.type === "Scenario" || same(b.name, p.name)));
+      if (index >= 0) {
+        next[index] = { ...next[index], name: p.name, body: p.body, updatedAt: now, edited: false };
+        replaced.push(next[index]);
+        continue;
+      }
+    } else {
+      const matches = p.name ? next.filter((b) => b.type === "First message" && same(b.name, p.name)) : [];
+      const index = matches.length === 1 ? next.indexOf(matches[0]) : -1;
+      if (matches.length > 1)
+        name = "";
+      if (index >= 0) {
+        next[index] = { ...next[index], body: p.body, updatedAt: now, edited: false };
+        replaced.push(next[index]);
+        continue;
+      }
+      if (next.some((b) => b.type === "First message" && b.body.trim() === p.body.trim()))
+        continue;
+    }
+    if (p.type === "First message" && !name) {
+      let index = next.filter((b) => b.type === "First message").length + 1;
+      do {
+        name = "First message " + index++;
+      } while (next.some((b) => b.type === "First message" && same(b.name, name)));
+    }
+    const block = { id: id(), type: p.type, name: name || p.type, body: p.body, updatedAt: now, ...p.type === "First message" ? { keep: true } : {} };
+    next.push(block);
+    added.push(block);
+  }
+  return { sheet: next, added, replaced };
 }
 function withoutAddedName(block) {
   const body = block.body.trim();
@@ -206,6 +279,92 @@ function withoutAddedName(block) {
   if (had || block.type === "Main character" && block.origin === undefined)
     return body;
   return body.replace(/^[ \t]*[*_]*Name[*_]*[ \t]*:.*\n?/i, "").trim();
+}
+var INTIMATE = /intima|sexual|kink|turn-?ons?/i;
+var REMOVED = /^\W*removed\W*$/i;
+function splitSheet(body) {
+  const bits = body.split(/^(?=[ \t]*#{2,3}[ \t]+\S)/m);
+  const top = /^[ \t]*#{2,3}[ \t]/.test(bits[0] ?? "") ? "" : bits.shift() ?? "";
+  return { top, parts: bits.map((text) => ({ title: text.split(`
+`)[0].replace(/[#*_]+/g, "").trim(), text })) };
+}
+var inside = (text) => text.split(`
+`).slice(1).join(`
+`).trim();
+function labelled(text) {
+  const out = [];
+  for (const line of inside(text).split(`
+`)) {
+    const m = /^[ \t]*[*_]*([A-Z][^:\n*_]{1,50})[*_]*:/.exec(line);
+    if (m)
+      out.push({ label: m[1].trim(), text: line });
+    else if (out.length)
+      out[out.length - 1].text += `
+${line}`;
+  }
+  return out.map((f) => ({ ...f, text: f.text.trimEnd() }));
+}
+function keepIntimate(before, after) {
+  const old = splitSheet(before), now = splitSheet(after), kept = [], gone = [];
+  const at = (title) => now.parts.findIndex((p) => same(p.title, title));
+  old.parts.forEach((part, i) => {
+    const found = at(part.title);
+    if (!INTIMATE.test(part.title)) {
+      if (found < 0 && inside(part.text))
+        gone.push(part.title);
+      return;
+    }
+    if (found < 0) {
+      if (!inside(part.text))
+        return;
+      let place = 0;
+      for (let j = i - 1;j >= 0; j--) {
+        const k = at(old.parts[j].title);
+        if (k >= 0) {
+          place = k + 1;
+          break;
+        }
+      }
+      if (place > 0)
+        now.parts[place - 1].text = now.parts[place - 1].text.replace(/\n*$/, `
+`);
+      now.parts.splice(place, 0, { title: part.title, text: part.text.replace(/\n*$/, `
+`) });
+      kept.push(part.title);
+      return;
+    }
+    if (REMOVED.test(inside(now.parts[found].text)))
+      return;
+    const have = labelled(now.parts[found].text).map((f) => f.label);
+    for (const field of labelled(part.text)) {
+      if (have.some((h) => same(h, field.label)) || !field.text.slice(field.text.indexOf(":") + 1).trim())
+        continue;
+      now.parts[found].text = `${now.parts[found].text.trimEnd()}
+${field.text}
+`;
+      kept.push(field.label);
+    }
+  });
+  const parts = now.parts.filter((p) => !REMOVED.test(inside(p.text))).map((p) => INTIMATE.test(p.title) ? { ...p, text: p.text.split(`
+`).filter((l) => !/^[^:\n]{2,50}:\s*\(removed\)\s*$/i.test(l)).join(`
+`) } : p);
+  return { body: (now.top + parts.map((p) => p.text).join("")).trim(), kept, gone };
+}
+var SHEETS = ["Main character", "Side character", "Persona"];
+function guardRewrites(before, sheet, replaced) {
+  const notes = [];
+  for (const r of replaced) {
+    const old = before.find((b) => b.id === r.id), now = sheet.find((b) => b.id === r.id);
+    if (!old || !now || !SHEETS.includes(now.type))
+      continue;
+    const { body, kept, gone } = keepIntimate(old.body, now.body);
+    now.body = body;
+    if (kept.length)
+      notes.push(`Kept from ${now.name}’s old sheet: ${kept.join(", ")}`);
+    if (gone.length)
+      notes.push(`No longer on ${now.name}’s sheet: ${gone.join(", ")}`);
+  }
+  return notes;
 }
 function sections(body) {
   const out = new Map;
@@ -1590,6 +1749,12 @@ var staysOpen = (b) => b.type === "Persona" || b.type === "Notes" && /^(?:day on
 var dayOneText = (blocks) => (blocks.find(isDayOne)?.body ?? "").replace(/^Name:.*\n?/i, "").trim();
 var anyCovered = (blocks) => blocks.some((b) => b.covered);
 var hiding = (s) => !!s && (s.mode === "surprise" || anyCovered(s.blocks));
+function cover(blocks, fresh) {
+  const ids = new Set(fresh.map((b) => b.id));
+  for (const b of blocks)
+    if (ids.has(b.id) && !staysOpen(b))
+      b.covered = true;
+}
 var PEOPLE2 = ["Main character", "Side character"];
 var TITLES = /^(?:the|a|an|mr|mrs|ms|miss|dr|sir|lady|lord|captain|sergeant|professor|father|mother|sister|brother|uncle|aunt|old|young)$/i;
 var words = (s) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
@@ -4393,6 +4558,210 @@ ${PLAN_FORMAT}
 `);
 }
 
+// src/premise.ts
+var PREMISE_MAX = 1200;
+var PREMISE_RULES = [
+  "Respect NSFW off. For NSFW on with adult participants, preserve the requested level of explicitness and limits across the playable scenario, narrator, relationships, drives and openings. Keep everyday scenes natural. When revising openings, retain at least one that delivers the agreed hook unless the player changes it. Keep the catalyst distinct from past events and leave the response to the player. A continuity fix never authorizes changing the premise. Private notes alone cannot carry it.",
+  "If you cannot fulfill the request as agreed, start with PAIGE_LIMIT and explain briefly. Return no blocks or substituted premise. Ask before changing the relationship, hook or content level. Never switch to a different genre to finish a batch."
+].join(`
+`);
+var shift = /\b(?:I(?:['’]m|['’]ll|['’]ve)?\s+(?:keep(?:ing)? (?:it|this|things|the story)|mak(?:e|ing)|made|chang(?:e|ed|ing)|remov(?:e|ed|ing)|switch(?:ed|ing)?|replac(?:e|ed|ing))|instead|different)\b[^.\n]{0,125}\b(?:non[- ]?sexual|non[- ]?explicit|platonic|sfw|unrelated adults?|different (?:dare|premise)|sexual (?:content|elements)|premise|dare)\b/i;
+var announcedShift = (reply) => shift.test(reviewText(reply));
+function adultSignals(blocks) {
+  return blocks.some((b) => /(?:^#{2,3}\s+(?:body & intimate details|sexual preferences|sexuality|sexual dynamics|intimacy|kinks)\b|^[-* ]*kinks? & turn-ons:|\bnsfw\s*(?::|=)?\s*(?:yes|on|enabled)\b|\b(?:smut|erotica|pornographic|explicit sex|erotic romance)\b)/im.test(b.body));
+}
+function prepareDraft(s, reply, four) {
+  let parsed = parseBlocks(reply);
+  if (four)
+    parsed = parsed.filter((p) => p.type === "First message").slice(0, 4).map((p) => ({ ...p, name: "" }));
+  const result = upsertBlocks(s.blocks, parsed);
+  const guarded = guardRewrites(s.blocks, result.sheet, result.replaced);
+  if (s.mode === "surprise")
+    cover(result.sheet, result.added);
+  const saved = [
+    ...result.added.map((b) => "Added " + b.type.toLowerCase() + ": " + b.name),
+    ...result.replaced.map((b) => "Updated " + b.type.toLowerCase() + ": " + b.name),
+    ...guarded
+  ];
+  const touched = new Set([...result.replaced, ...result.added].map((b) => b.id));
+  const changes = result.sheet.filter((b) => touched.has(b.id)).map((after) => ({
+    before: s.blocks.find((b) => b.id === after.id),
+    after
+  })).filter((c) => c.before?.body !== c.after.body || c.before?.name !== c.after.name);
+  return { sheet: result.sheet, saved, changes, guarded };
+}
+var core = ["Main character", "Side character", "Persona", "Scenario", "Narrator", "First message", "Card field"];
+function holdReason(s, reply, draft) {
+  if (!draft.changes.length)
+    return "";
+  if (announcedShift(reply))
+    return "The reply mentions a possible change to the premise.";
+  const pinned = s.adultPremise !== undefined;
+  if (!pinned && !adultSignals(s.blocks))
+    return "";
+  if (draft.guarded.length)
+    return "The rewrite omitted parts of an existing sheet. Compare the proposed result before saving.";
+  if (draft.changes.some(({ before, after }) => core.includes(after.type) && (before || pinned || after.type === "First message" && s.blocks.some((b) => b.type === "First message"))))
+    return "Check the adult premise, relationships and boundaries before saving this batch.";
+  return "";
+}
+function draftKey(s, reply, at) {
+  return digest([
+    s.id,
+    s.mode,
+    s.adultPremise,
+    s.blocks.map((b) => ({
+      ...b,
+      edited: !!b.edited,
+      covered: !!b.covered,
+      keep: b.type === "First message" ? b.keep !== false : undefined
+    })),
+    reply,
+    at,
+    s.turns.at(-1)?.role === "user" ? s.turns.at(-1)?.content : s.turns.at(-2)?.content
+  ]);
+}
+function heldDraft(s, t) {
+  return prepareDraft(s, t.content, s.turns.at(-2)?.content === OPENINGS);
+}
+
+// src/premise-view.ts
+function panelElement(tag, text = "", cls = "") {
+  const node = document.createElement(tag);
+  node.className = cls;
+  node.textContent = text;
+  return node;
+}
+function button4(label, action, primary = false) {
+  const b = panelElement("button", label, "pg-btn pg-btn-sm" + (primary ? " pg-primary" : ""));
+  b.type = "button";
+  b.onclick = action;
+  return b;
+}
+function premisePanel(host) {
+  const dialog = panelElement("dialog", "", "pg-premise");
+  const panel = panelElement("div");
+  dialog.append(panel);
+  const close = () => {
+    if (dialog.open)
+      dialog.close();
+    panel.replaceChildren();
+  };
+  dialog.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      e.stopPropagation();
+      e.preventDefault();
+      close();
+    }
+  });
+  dialog.addEventListener("close", () => {
+    if (!dialog.open)
+      panel.replaceChildren();
+  });
+  function open(title) {
+    const h = panelElement("h3", title);
+    dialog.setAttribute("aria-label", title);
+    panel.replaceChildren(h);
+    dialog.showModal();
+  }
+  const pin = button4("Adult premise", () => {
+    const s = current;
+    if (!s)
+      return;
+    open("Adult premise");
+    const enabled = panelElement("input");
+    enabled.type = "checkbox";
+    enabled.checked = true;
+    const label = panelElement("label");
+    label.append(enabled, document.createTextNode(" Pin NSFW on for this card"));
+    const brief = panelElement("textarea");
+    brief.value = s.adultPremise ?? "";
+    brief.placeholder = "What must survive a rewrite? Include the hook, tone and any hard limits.";
+    brief.rows = 4;
+    brief.maxLength = PREMISE_MAX;
+    brief.setAttribute("aria-label", "Adult premise and boundaries");
+    enabled.onchange = () => {
+      brief.disabled = !enabled.checked;
+    };
+    panel.append(label, panelElement("p", "Your writing model receives this note. It stays in this session and its backups, outside the card. Unpinning clears the note.", "pg-note"), brief, panelElement("p", "Review cast, narrator, scenario and opening drafts before saving in Chat. A model can still decline.", "pg-note"));
+    if (adultSignals(s.blocks))
+      panel.append(panelElement("p", "Existing adult material also triggers automatic rewrite checks without a pinned note.", "pg-note"));
+    const actions = panelElement("div", "", "pg-row");
+    actions.append(button4("Cancel", close), button4("Save for this card", async () => {
+      await host.save(s, enabled.checked, brief.value);
+      close();
+    }, true));
+    panel.append(actions);
+  });
+  let current = null;
+  function update(s) {
+    current = s;
+    const active = s?.adultPremise !== undefined;
+    pin.textContent = active ? "NSFW · pinned" : "Adult premise";
+    pin.setAttribute("aria-pressed", String(active));
+    pin.title = "Set the adult premise and boundaries for this card";
+  }
+  function status(s, turn, latest) {
+    const box = panelElement("div", "", "pg-hold");
+    box.setAttribute("role", "status");
+    if (turn.hold === "declined") {
+      box.append(panelElement("strong", "The model declined. Nothing saved."), panelElement("div", "The notebook and openings are unchanged."));
+      return box;
+    }
+    if (!latest || turn.hold === "discarded") {
+      box.append(panelElement("strong", "Draft left out of the notebook."));
+      return box;
+    }
+    const stale = draftKey(s, turn.content, turn.at) !== turn.holdKey;
+    const safe = hiding(s);
+    const draft = heldDraft(s, turn);
+    box.append(panelElement("strong", "Draft only · notebook unchanged"), panelElement("div", stale ? "The notebook or premise changed. This draft is out of date." : safe ? "The proposed changes are covered. You can keep them covered." : holdReason(s, turn.content, draft)));
+    if (turn.cut)
+      box.append(panelElement("div", "This reply ended early. Only complete pieces are in the draft."));
+    const actions = panelElement("div", "", "pg-row");
+    actions.append(button4("Keep original", () => host.decide(s, turn, false)));
+    if (!stale) {
+      const use = button4("Save this draft", async () => {
+        await host.decide(s, turn, true);
+        close();
+      }, true);
+      const compare = () => {
+        open("Compare with the notebook");
+        if (s.adultPremise)
+          panel.append(panelElement("p", s.adultPremise, "pg-note"));
+        for (const line of draft.guarded)
+          panel.append(panelElement("p", line, "pg-note"));
+        for (const { before, after } of draft.changes) {
+          const item = panelElement("details");
+          const oldSections = sections(before?.body ?? ""), newSections = sections(after.body);
+          const changed = before ? [...new Set([...oldSections.keys(), ...newSections.keys()])].filter((key) => oldSections.get(key) !== newSections.get(key)) : [];
+          const summary = panelElement("summary", (before ? "Change · " : "Add · ") + after.name);
+          if (changed.length)
+            summary.append(panelElement("div", "Changed sections · " + changed.join(", "), "pg-note"));
+          item.append(summary);
+          if (before)
+            item.append(panelElement("strong", "Current"), panelElement("pre", before.body));
+          item.append(panelElement("strong", "Proposed"), panelElement("pre", after.body));
+          panel.append(item);
+        }
+        const footer = panelElement("div", "", "pg-row");
+        footer.append(button4("Back", close), button4("Keep original", async () => {
+          await host.decide(s, turn, false);
+          close();
+        }), use);
+        panel.append(footer);
+      };
+      if (safe)
+        actions.append(use);
+      else
+        actions.append(button4("Review changes", compare, true));
+    }
+    box.append(actions, panelElement("small", "Sending another message leaves this draft out."));
+    return box;
+  }
+  return { dialog, pin, update, close, status };
+}
+
 // src/frontend.ts
 function createRpc(ctx, onSession, timeout = 320000) {
   let closed = false;
@@ -5264,6 +5633,17 @@ ${editorCss}
 .pg-empty{color:var(--pg-pencil);padding:18px;border:1px dashed var(--pg-edge);border-radius:9px;font-size:13.5px;text-align:center}
 .pg-app hr{border:0;border-top:1px solid var(--pg-edge);margin:22px 0}
 .pg-credit{margin-top:22px}
+.pg-app .pg-hold{display:grid;gap:7px;margin:10px 0;padding:12px;font:13px/1.5 var(--pg-sans);border-left:3px solid var(--pg-amber);background:#ffbb5410;border-radius:6px}
+.pg-app .pg-hold strong{color:var(--pg-amber)}
+.pg-app .pg-hold small{color:var(--pg-pencil);font-size:12px}
+.pg-app .pg-premise{width:min(600px,94vw);max-height:86dvh;overflow:auto;padding:20px;color:var(--pg-ink);background:var(--pg-desk);border:1px solid var(--pg-edge-hi);border-radius:13px;margin:auto;font:14px/1.5 var(--pg-sans)}
+.pg-app .pg-premise::backdrop{background:#060712bc}
+.pg-premise h3{margin:0 0 14px}.pg-premise label{display:flex;gap:8px;align-items:center}
+.pg-premise textarea{width:100%;min-height:96px}
+.pg-premise summary{padding:10px 0;border-top:1px solid var(--pg-edge);cursor:pointer;color:var(--pg-violet)}
+.pg-premise .pg-row{justify-content:flex-end;margin-top:16px}
+.pg-premise pre{font:13px/1.5 var(--pg-sans);white-space:pre-wrap;overflow-wrap:anywhere;padding:10px;background:#ffffff08}
+.pg-app .pg-chips .pg-pin[aria-pressed=true]{border-color:var(--pg-amber);color:var(--pg-amber)}
 .pg-app [hidden]{display:none!important}
 
 .pg-full-btn{display:flex;align-items:center;gap:6px;background:#161925;border:1px solid var(--pg-edge);border-radius:8px;color:var(--pg-pencil);padding:5px 10px;font:500 12.5px/1.3 var(--pg-sans);cursor:pointer;flex-shrink:0}
@@ -5689,7 +6069,19 @@ function setup(ctx, options = {}) {
     mode.append(b);
     return b;
   });
-  chips.append(mode);
+  const premise = premisePanel({
+    save: (s, enabled, brief) => act(async () => {
+      session = await rpc.request("setAdultPremise", { sessionId: s.id, previous: s.adultPremise ?? null, enabled, brief });
+      notify(enabled ? "Adult premise pinned for this card." : "Premise unpinned. Your notebook is unchanged.");
+    }),
+    decide: (s, turn, apply) => act(async () => {
+      session = await rpc.request("resolveDraft", { sessionId: s.id, at: turn.at, key: turn.holdKey, apply });
+      notify(apply ? "Draft saved to the notebook." : "Original pieces kept.");
+    })
+  });
+  premise.pin.classList.add("pg-pin");
+  app.append(premise.dialog);
+  chips.append(premise.pin, mode);
   const box = el2("textarea");
   box.rows = 1;
   box.placeholder = "Answer Paige…";
@@ -6785,7 +7177,10 @@ function setup(ctx, options = {}) {
         if (saved)
           pictureUrls.set(saved.id, picture.url);
       }
-      if (result.session.turns.at(-1)?.cut?.why === "timeout")
+      if (result.session.turns.at(-1)?.hold) {
+        renderLog(true);
+        notify(result.session.turns.at(-1)?.hold === "declined" ? "Model declined. No changes saved." : "Draft awaiting review. No changes saved.");
+      } else if (result.session.turns.at(-1)?.cut?.why === "timeout")
         notify("Paige reached the five-minute limit. Completed pieces were kept.");
       else if (result.cutOff)
         notify("Paige’s reply was cut short. Completed pieces were kept.");
@@ -6994,7 +7389,15 @@ function setup(ctx, options = {}) {
           node.append(el2("div", (turn.incomplete ? "Incomplete evidence · " : "") + turn.testReport, "pg-note pg-report"));
         const cardChanges = publicSaved(turn.saved ?? [], session.blocks).filter((line) => !/^(?:Added|Updated) notes:/i.test(line));
         const savedNotes = !!turn.saved?.some((line) => /^(?:Added|Updated) notes:/i.test(line));
-        message(node, coverReply(turn.content, session), false, savedNotes);
+        if (turn.hold) {
+          if (!hiding(session) && (turn.hold === "declined" || index === lastSaved && turn.hold === "pending")) {
+            const lead = reviewText(turn.content).replace(/^\s*\*{0,2}PAIGE_LIMIT\*{0,2}\s*:?\s*/i, "");
+            if (lead)
+              message(node, lead, false);
+          }
+          node.append(premise.status(session, turn, index === lastSaved));
+        } else
+          message(node, coverReply(turn.content, session), false, savedNotes);
         if (turn.review === "character" && !turn.cut && !turn.incomplete) {
           const target = session.blocks.find((b) => b.id === turn.targetId);
           const cues = suggestedCues(turn.content);
@@ -7030,9 +7433,9 @@ function setup(ctx, options = {}) {
         if (!turn.testReport && (turn.usage || index === lastSaved && session?.turns[index - 1]?.role === "user")) {
           node.append(el2("div", turn.usage ? usageLine(turn.usage) : "Token counts unavailable", "pg-usage"));
         }
-        if (turn.cut)
+        if (turn.cut && !turn.hold)
           node.append(cutNote(turn.cut, index === lastSaved && !turn.review));
-        if (index === lastSaved && index > 0 && turn.review !== "recap" && (turn.cut || reviewText(turn.content).length > 600)) {
+        if (!turn.hold && index === lastSaved && index > 0 && turn.review !== "recap" && (turn.cut || reviewText(turn.content).length > 600)) {
           const recap = el2("button", "Short version · 1 Paige call", "pg-btn pg-btn-sm pg-recap");
           recap.type = "button";
           recap.title = "Summarize just this reply. Your notebook stays unchanged.";
@@ -7627,6 +8030,8 @@ function setup(ctx, options = {}) {
     const warn = !!last?.cut && (!!last.cut.lost || last.cut.why !== "stopped");
     if (dirty || continuity.dirty)
       lines.push("Save or cancel your changes in Paige’s notes first.");
+    if (session?.turns.at(-1)?.hold === "pending")
+      lines.push("Review the draft in Chat. Only saved pieces go on the card.");
     if (warn)
       lines.push("A reply ended early. Check for any missing pieces before saving.");
     const cardPieces = blocks.filter((b) => !NOTE_TYPES.includes(b.type));
@@ -7642,6 +8047,8 @@ function setup(ctx, options = {}) {
   }
   function update() {
     const working = busy || remoteBusy;
+    premise.update(session);
+    premise.pin.disabled = busy || remoteBusy || !session;
     continuity.update(working, dirty);
     renderUnsaved(session?.blocks ?? []);
     editor.update(working || dirty || continuity.dirty);
@@ -7764,6 +8171,7 @@ function setup(ctx, options = {}) {
   });
   return () => {
     closed = true;
+    premise.close();
     boardCtrl?.close();
     lookingUp?.abort();
     stopCast();

@@ -23,6 +23,9 @@ export interface Settings {
 export const ABOUT_MAX = 4000;
 
 export interface Turn {
+  /** Proposals stay outside the notebook and out of subsequent authoring context. */
+  hold?: 'pending' | 'declined' | 'discarded';
+  holdKey?: string;
   playLabel?: string;
   moments?: import('./moments').Moment[];
   sequence?: import('./evaluation').Sequence;
@@ -52,6 +55,8 @@ export const PICTURE_MIMES: PictureMime[] = ['image/jpeg', 'image/png', 'image/w
 export const PICTURE_MAX_BYTES = 3_000_000;
 export interface SavedCard { characterId: string; worldBookId: string; personaId?: string; name: string; savedAt: number }
 export interface Session {
+  /** Only the player sets this. An empty string enables protection without a custom brief. */
+  adultPremise?: string;
   version: 1; id: string; mode: Mode; startedAt: number; turns: Turn[]; blocks: Block[];
   /** The Sheet as it was before Paige's last reply, so Retry can take that reply back cleanly. */
   undo?: Block[];

@@ -1,6 +1,6 @@
 # Paige
 
-Paige is a Lumiverse extension that builds a character card with you. She interviews you one piece at a time (main character, side characters, scenario, locations, items, factions, history, concepts), pushes back on vague answers, and tapes every finished piece into your notebook. When you're done, **Make my card** builds the card, its lorebook and your persona in one go.
+Paige is a Lumiverse extension that builds a character card with you. She interviews you one piece at a time (main character, side characters, scenario, locations, items, factions, history, concepts), pushes back on vague answers, and saves finished pieces in your notebook. When you're done, **Make my card** builds the card, its lorebook and your persona in one go.
 
 Paige, her personality and her whole interview are by **Deiomo** ([deiomo.github.io](https://deiomo.github.io/)), from the card "Paige (All-in-one writing assistant)", used with permission. This extension runs her inside Lumiverse so nothing has to be copied and pasted.
 
@@ -27,6 +27,12 @@ Give it these permissions: generation, characters, world_books, personas, preset
    - Pressing it again later updates the same card instead of making a second one. Lorebook entries you added by hand stay.
 
 **Notebook → Card pieces** holds the playable material. **Paige’s notes** holds the starting state, decisions, board notes and any findings from a complex repair. Paige can record evidence and open questions there while you discuss one decision at a time. Edit the latest version there. The notes stay with this project, appear in backups and go to Paige for authoring. They stay out of exported cards and story simulations. Older notebooks use the same storage format and need no conversion. Review buttons remain read-only.
+
+**Adult premise.** Open **Chat → Adult premise** and pin NSFW on for this project. Optionally specify the hook, relationship, intensity and limits that must survive edits. Only you can change this note. Paige sends it with writing requests and Surprise me builds. It’s stored in the session and backups, outside the playable card. Unpinning clears it. This does not change your connection, override provider limits or restore previous edits.
+
+For a pinned project, Chat holds drafts that change or add characters, the persona, narrator, scenario, card fields or openings. **Review changes** compares the whole reply with the notebook. Choose **Save this draft** or **Keep original**. Sending another message leaves the draft out. Covered projects let you decide without revealing details. Approval is local and costs no model call. Your card still uses the saved notebook until you update it.
+
+Even without a pin, Paige looks for adult markers in saved pieces and checks core rewrites and extra openings. A detected refusal leaves the whole reply out of the notebook. Automatic Surprise me builds stop on detected refusals, announced premise substitutions or loss of recognized adult markers from an existing piece. These checks use text patterns and can miss subtle changes.
 
 **Short replies.** In either mode, Paige aims for one to three plain sentences. She can add one brief gesture. When you say “you decide,” she should make that choice within your limits. She keeps established facts in the notebook. Ask for a detailed explanation whenever you want one. Dossiers, opening scenes and story simulations keep their full writing budget and requested level of explicitness.
 

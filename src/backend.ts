@@ -19,6 +19,7 @@ import { REACH_BUDGET, REACHES, type Reach } from './contracts';
 import { ABOUT_MAX, PICTURE_MAX_BYTES, PICTURE_MIMES, record, type PictureMime, text, THINKING, type CardListItem, type CardResult, type CastStatus, type ChatListItem, type Session, type Settings, type Snapshot, type Thinking, type Turn } from './contracts';
 import { uuid } from './safe-id';
 import { DETECT_SYSTEM, FALLBACK_POV, parseDetection, perspectiveRule, POV_NAMES, POV_SETTINGS, POVS, presetText, type Pov, type PovSetting } from './perspective';
+import { PREMISE_MAX, PREMISE_RULES, premiseNote, adultSignals, announcedShift, declined, filtered, draftKey, heldDraft, holdReason, prepareDraft } from './premise';
 
 const playModeOf = (value: unknown) => value === 'active' || value === 'preset' || value === 'quick' ? value : undefined;
 const DEFAULTS: Settings = { connectionId: '', thinking: 'light', perspective: 'preset', presetId: '', aboutMe: '' };
@@ -137,7 +138,10 @@ function readSession(value: unknown): Session | null {
     }
     const counts = record(r.usage);
     const usage = r.role === 'assistant' && readUsage({ input_tokens: counts.in, output_tokens: counts.out, cached_tokens: counts.cached });
-    return { role: r.role as Turn['role'], ...(usage ? { usage } : {}),
+    return { role: r.role as Turn['role'],
+      ...(r.role === 'assistant' && (r.hold === 'pending' || r.hold === 'declined' || r.hold === 'discarded') ? {
+        hold: r.hold as Turn['hold'], ...(typeof r.holdKey === 'string' ? { holdKey: r.holdKey.slice(0, 64) } : {}),
+      } : {}), ...(usage ? { usage } : {}),
       ...(sequence ? { sequence } : {}), ...(moments ? { moments } : {}),
       ...(typeof r.expectation === 'string' ? { expectation: r.expectation.slice(0, 1000) } : {}),
       ...(typeof r.testReport === 'string' ? { testReport: r.testReport.slice(0, 900) } : {}),
@@ -158,6 +162,7 @@ function readSession(value: unknown): Session | null {
   const strings = (x: unknown) => Array.isArray(x) ? x.filter((y): y is string => typeof y === 'string') : [];
   const card = record(v.card);
   return {
+    ...(typeof v.adultPremise === 'string' ? { adultPremise: v.adultPremise.slice(0, PREMISE_MAX) } : {}),
     version: 1, id: v.id, mode: modeOf(v.mode), startedAt: Number(v.startedAt) || Date.now(), turns: turns.length ? turns : freshSession('full').turns, blocks,
     ...(Array.isArray(v.undo) ? { undo: readSession({ version: 1, id: 'x', turns: [], blocks: v.undo })!.blocks } : {}),
     ...(Object.keys(sentLooks).length ? { sentLooks } : {}),
@@ -327,6 +332,36 @@ export function setupBackend(api: SpindleAPI) {
         return { kind: 'paige-backup', version: 1, savedAt: Date.now(), session: session() };
       }
       if (state.job && r.action !== 'lumicastStatus') throw new Error('Paige is still writing. Wait for her, or press Stop.');
+
+      if (r.action === 'setAdultPremise') {
+        const current = session();
+        if (input.sessionId !== current.id || input.previous !== (current.adultPremise ?? null))
+          throw new Error('The premise changed elsewhere. Reopen it to see the latest version.');
+        if (input.enabled === true) current.adultPremise = text(input.brief, 'adult premise', PREMISE_MAX);
+        else if (input.enabled === false) delete current.adultPremise;
+        else throw new Error('Choose whether to protect this premise.');
+        await persist(); broadcast();
+        return current;
+      }
+      if (r.action === 'resolveDraft') {
+        const current = session(), turn = current.turns.at(-1);
+        if (input.sessionId !== current.id || turn?.hold !== 'pending' || turn.role !== 'assistant' ||
+            !turn.holdKey || turn.holdKey !== input.key || turn.at !== input.at)
+          throw new Error('That proposal is no longer current.');
+        if (input.apply === true) {
+          if (turn.review || declined(turn.content) || turn.holdKey !== draftKey(current, turn.content, turn.at))
+            throw new Error('The notebook or premise changed. Keep the current version and request a fresh draft.');
+          const draft = heldDraft(current, turn);
+          current.undo = current.blocks.map(b => ({ ...b }));
+          current.blocks = draft.sheet;
+          turn.saved = draft.saved;
+          delete turn.hold;
+        } else if (input.apply === false) turn.hold = 'discarded';
+        else throw new Error('Choose whether to use this draft.');
+        delete turn.holdKey;
+        await persist(); broadcast();
+        return current;
+      }
 
       if (r.action === 'retheme') {
         const current = session(),
@@ -848,8 +883,8 @@ export function setupBackend(api: SpindleAPI) {
               { role: 'system', content: reviewRules('recap', []) },
               { role: 'user', content: JSON.stringify({ interrupted: !!recap.cut, reply: coverReply(recap.content, current) }) },
             ] : buildMessages({
-              review: review ? reviewRules(review, reviewBlocks, withPreset) : four ? OPENING_RULES : undefined,
-              cache: cacheFor(connection.provider, connection.model), notebookLast: notebookLast(connection.model), mode: current.mode, blocks: reviewBlocks, turns, audit,
+              authoring: !review, review: review ? reviewRules(review, reviewBlocks, withPreset) : four ? OPENING_RULES : undefined,
+              cache: cacheFor(connection.provider, connection.model), notebookLast: notebookLast(connection.model), adultPremise: current.adultPremise, mode: current.mode, blocks: reviewBlocks, turns, audit,
               perspective: review ? undefined : await perspectiveFor(false).catch(() => perspectiveRule(FALLBACK_POV, 'default')),
               fixing: current.source?.name, aboutMe: settings.aboutMe,
               roleplay: (!review || review === 'learn') && current.roleplay?.on ? (await readRoleplay(current)).text : undefined,
@@ -888,26 +923,26 @@ export function setupBackend(api: SpindleAPI) {
             if (!written.trim()) checkRunning(controller.signal);
             finish = controller.signal.reason?.name === 'TimeoutError' ? 'timeout' : 'stopped';
           }
+          if (!review && !written.trim() && filtered(finish)) written = 'PAIGE_LIMIT The provider filtered this reply.';
           if (!written.trim()) throw new ModelRequestError(reasoning ? 'The model only thought and never answered. Set Thinking to Off or Light under Settings, or try again.' : `The model sent back an empty reply (finish reason: ${finish || 'none given'}). Try again, or pick another connection.`);
           const testReport = calls ? [coverage, usageLine('Story', calls, reported, simulationUsage), usageLine('Paige', 1, usage ? 1 : 0, usage)].filter(Boolean).join('\n') : '';
           if (simulationUsage) usage = { in: simulationUsage.in + (usage?.in ?? 0), out: simulationUsage.out + (usage?.out ?? 0), cached: (simulationUsage.cached ?? 0) + (usage?.cached ?? 0) };
-          let parsed = review ? [] : parseBlocks(written);
-          // The four-opening shortcut can only append greetings. Even an
-          // accidental Name line must never replace a saved greeting.
-          if (four) parsed = parsed.filter(p => p.type === 'First message').slice(0, 4).map(p => ({ ...p, name: '' }));
-          const outcome = upsertBlocks(current.blocks, parsed);
-          const guarded = guardRewrites(current.blocks, outcome.sheet, outcome.replaced);
-          current.blocks = outcome.sheet;
-          // In Surprise me, what Paige writes stays out of sight. A piece the player opened stays open.
-          if (current.mode === 'surprise') cover(current.blocks, outcome.added);
-          const saved = [...outcome.added.map(b => `Added ${b.type.toLowerCase()}: ${b.name}`), ...outcome.replaced.map(b => `Updated ${b.type.toLowerCase()}: ${b.name}`), ...guarded];
+          // Decide on the whole reply before committing any block, including private notes.
+          const at = Date.now();
+          const refused = !review && (declined(written) || filtered(finish));
+          const draft = review || refused ? undefined : prepareDraft(current, written, four);
+          const hold: Turn['hold'] = refused ? 'declined' :
+            draft && holdReason(current, written, draft) ? 'pending' : undefined;
+          const holdKey = hold === 'pending' ? draftKey(current, written.trim(), at) : undefined;
+          const saved = draft && !hold ? draft.saved : [];
+          if (draft && !hold) current.blocks = draft.sheet;
           const lost = review ? null : unfinishedPiece(written);
           const why = finish === 'timeout' || finish === 'stopped' ? finish : /length|max_(?:output_)?tokens/i.test(finish) ? 'length' : lost ? 'unfinished' : null;
           const cut = why ? { why, finish: finish || 'none given', ...(lost ? { lost } : {}) } as const : undefined;
           const known = state.settings!.aboutMe.split('\n').map(l => l.replace(/^[-*•]\s*/, ''));
-          const remember = (four || (review && review !== 'learn') ? [] : rememberLines(written)).filter(l => !known.some(k => sameLine(k, l))).slice(0, 1).map(text => ({ text, state: 'open' as const }));
+          const remember = (hold || four || (review && review !== 'learn') ? [] : rememberLines(written)).filter(l => !known.some(k => sameLine(k, l))).slice(0, 1).map(text => ({ text, state: 'open' as const }));
           if (review) written = reviewText(written) || (review === 'brainstorm' ? 'No usable pitches came back. Try Retry.' : remember.length ? 'A possible preference for you to review.' : 'No review text came back. Your notebook is unchanged.');
-          current.turns.push({ role: 'assistant', ...selected, ...(testReport ? { testReport } : {}), ...(incomplete ? { incomplete } : {}), ...(playLabel ? { playLabel } : {}), ...(review ? { review } : {}), content: written.trim(), at: Date.now(), ...(saved.length ? { saved } : {}), ...(cut ? { cut } : {}), ...(remember.length ? { remember } : {}), ...(usage ? { usage } : {}) });
+          current.turns.push({ role: 'assistant', ...selected, ...(testReport ? { testReport } : {}), ...(incomplete ? { incomplete } : {}), ...(playLabel ? { playLabel } : {}), ...(review ? { review } : {}), content: written.trim(), at, ...(hold ? { hold, holdKey } : {}), ...(saved.length ? { saved } : {}), ...(cut ? { cut } : {}), ...(remember.length ? { remember } : {}), ...(usage ? { usage } : {}) });
           await persist();
           return { session: current, stopped: why === 'stopped', cutOff: !!why && why !== 'stopped' };
         } finally {
@@ -951,6 +986,14 @@ export function setupBackend(api: SpindleAPI) {
           send({ type: 'paige:stream', id: r.id, text: `*${step.label}…*` });
           const reply = await ask(connection, step, controller.signal);
           if (reply.usage) build.usage = { in: (build.usage?.in ?? 0) + reply.usage.in, out: (build.usage?.out ?? 0) + reply.usage.out, ...(build.usage?.cached !== undefined || reply.usage.cached !== undefined ? { cached: (build.usage?.cached ?? 0) + (reply.usage.cached ?? 0) } : {}) };
+          if (declined(reply.text) || filtered(reply.finish)) {
+            await persist();
+            throw new Error('The model declined this step. Nothing from its reply was saved. Earlier pieces are intact.');
+          }
+          if (announcedShift(reply.text)) {
+            await persist();
+            throw new Error('Paige proposed changing the premise. This step was left out. Confirm the premise in Chat before continuing.');
+          }
           const parsed = parseBlocks(reply.text);
           if (step.kind === 'check') await applyCheck(current, build, parsed, reply.text);
           else {
@@ -962,6 +1005,8 @@ export function setupBackend(api: SpindleAPI) {
               .filter(p => p.type === 'First message' || !current.blocks.some(b => b.type === p.type && (p.type === 'Scenario' || b.name.toLowerCase() === p.name.toLowerCase()) && (b.edited || !b.covered)));
             const outcome = upsertBlocks(current.blocks, wanted);
             const before = nextStep(current);
+            guardRewrites(current.blocks, outcome.sheet, outcome.replaced);
+            checkPremise(current.blocks, outcome.sheet);
             current.blocks = outcome.sheet;
             cover(current.blocks, outcome.added);
             if (step.kind === 'plan') build.line = playerLine(reply.text) || build.line;
@@ -986,11 +1031,12 @@ export function setupBackend(api: SpindleAPI) {
         const task = step.kind === 'plan' ? planTask(current.blocks) : step.kind === 'write' ? writeTask(step.want) : '';
         const openings = step.kind === 'write' && step.want.some(w => w.type === 'First message');
         const messages = step.kind === 'check' ? checkMessages(current.blocks) : buildMessages({
-          review: task, cache: cacheFor(connection.provider, connection.model), notebookLast: notebookLast(connection.model), mode: current.mode, blocks: current.blocks,
+          authoring: true, review: task, cache: cacheFor(connection.provider, connection.model), notebookLast: notebookLast(connection.model), adultPremise: current.adultPremise, mode: current.mode, blocks: current.blocks,
           turns: await withPicture(current.turns), aboutMe: settings.aboutMe,
           perspective: openings ? await perspectiveFor(false).catch(() => perspectiveRule(FALLBACK_POV, 'default')) : undefined,
         });
         // The plan, the openings and the check are where a little more thought pays off.
+        if (step.kind === 'check') messages[0].content += '\n' + PREMISE_RULES + '\n' + premiseNote(current.adultPremise);
         const think = settings.thinking === 'light' && (step.kind !== 'write' || openings) ? { source: 'custom', apiReasoning: true, effort: 'medium' } as const : REASONING[settings.thinking];
         const streams = typeof api.generate.rawStream === 'function';
         const request: GenerationRequestDTO & { provider: string; model: string } = {
@@ -1011,8 +1057,13 @@ export function setupBackend(api: SpindleAPI) {
           if (!signal.aborted) throw generationError(error, connection.provider, connection.model, step.kind !== 'check' && !!lastPicture(current.turns));
         }
         checkRunning(signal);
-        if (!text.trim()) throw new ModelRequestError('The model sent back an empty reply. What’s done so far is saved. Press the button again to carry on.');
+        if (!text.trim() && !filtered(finish)) throw new ModelRequestError('The model sent back an empty reply. What’s done so far is saved. Press the button again to carry on.');
         return { text, finish, usage };
+      }
+      // Covered builds have no interactive comparison. Stage updates before committing.
+      function checkPremise(before: Block[], after: Block[]) {
+        if (before.some(old => adultSignals([old]) && after.some(b => b.id === old.id && !adultSignals([b]))))
+          throw new Error('This step dropped adult material from an existing piece. Its changes were left out. Check the premise in Chat.');
       }
       /** Puts the check's corrections in, leaving the player's own edits alone, and checks once more if anything changed. */
       async function applyCheck(current: Session, build: BuildState, parsed: ReturnType<typeof parseBlocks>, reply: string) {
@@ -1023,9 +1074,13 @@ export function setupBackend(api: SpindleAPI) {
         });
         if (!verdict && !fixes.length) throw new Error('Paige’s check didn’t finish. The card is saved as it was. Press the button again to check it.');
         const yours = fixes.filter(f => f.b.edited).map(f => f.b.id), ours = fixes.filter(f => !f.b.edited);
-        const was = ours.map(({ b }) => ({ ...b }));
-        for (const { p, b } of ours) { b.body = p.body; b.updatedAt = Date.now(); }
-        guardRewrites(was, current.blocks, was);
+        const proposed = current.blocks.map(b => {
+          const match = ours.find(f => f.b.id === b.id);
+          return match ? { ...b, body: match.p.body, updatedAt: Date.now() } : { ...b };
+        });
+        guardRewrites(current.blocks, proposed, ours.map(f => f.b));
+        checkPremise(current.blocks, proposed);
+        current.blocks = proposed;
         build.fixed = [...new Set([...(build.fixed ?? []), ...ours.map(f => f.b.id)])];
         build.yours = [...new Set([...(build.yours ?? []), ...yours])];
         build.passes = (build.passes ?? 0) + 1;
@@ -1102,7 +1157,7 @@ export function setupBackend(api: SpindleAPI) {
         const report = lastUser?.dryRun ? await api.userStorage.getJson<{ text?: string }>(`dryruns/${lastUser.dryRun.id}.json`, { fallback: {}, userId }).then(v => v.text ?? null).catch(() => null) : null;
         return turns.map(t => ({
           savedPiece: !!t.saved?.some(line => !/^(?:Added|Updated) notes:/i.test(line)),
-          role: t.role, content: t.role === 'assistant' && t.review && t.review !== 'brainstorm'
+          role: t.role, content: t.hold ? '[Reply not applied. Only the saved notebook is current.]' : t.role === 'assistant' && t.review && t.review !== 'brainstorm'
             ? '[Past review. Treat tests and proposed changes as hypothetical unless the player adopted them.]\n' + t.content
             : t.role === 'assistant' && t.saved?.length ? withoutSavedPieces(t.content, t.saved) : t.content,
           ...(t.picture ? { picture: t.picture === newest && data ? { data, mime: t.picture.mime } : 'seen' as const } : {}),

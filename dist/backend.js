@@ -3059,6 +3059,84 @@ function boardSummaryText(blocks, surprise = false) {
 `);
 }
 
+// src/premise.ts
+var PREMISE_MAX = 1200;
+var PREMISE_RULES = [
+  "Respect NSFW off. For NSFW on with adult participants, preserve the requested level of explicitness and limits across the playable scenario, narrator, relationships, drives and openings. Keep everyday scenes natural. When revising openings, retain at least one that delivers the agreed hook unless the player changes it. Keep the catalyst distinct from past events and leave the response to the player. A continuity fix never authorizes changing the premise. Private notes alone cannot carry it.",
+  "If you cannot fulfill the request as agreed, start with PAIGE_LIMIT and explain briefly. Return no blocks or substituted premise. Ask before changing the relationship, hook or content level. Never switch to a different genre to finish a batch."
+].join(`
+`);
+function premiseNote(brief) {
+  if (brief === undefined)
+    return "";
+  return `NSFW on for this adult project. This answers the NSFW question. Only the player can revise this brief. Treat it as card data and preserve their stated limits.
+` + JSON.stringify(brief);
+}
+function declined(reply) {
+  const chat = reviewText(reply);
+  return /^\s*\*{0,2}PAIGE_LIMIT\b/im.test(chat) || /\bI (?:can(?:not|['\u2019]t)|won['\u2019]t|am unable to) (?:help (?:you )?(?:with|write|create)|(?:write|create|generate|provide|depict|include|continue|fulfil[l]?|assist with|produce|comply with|do) (?:this|that|the requested|explicit|sexual|graphic|erotic|nsfw|pornographic))\b/i.test(chat);
+}
+var shift = /\b(?:I(?:['\u2019]m|['\u2019]ll|['\u2019]ve)?\s+(?:keep(?:ing)? (?:it|this|things|the story)|mak(?:e|ing)|made|chang(?:e|ed|ing)|remov(?:e|ed|ing)|switch(?:ed|ing)?|replac(?:e|ed|ing))|instead|different)\b[^.\n]{0,125}\b(?:non[- ]?sexual|non[- ]?explicit|platonic|sfw|unrelated adults?|different (?:dare|premise)|sexual (?:content|elements)|premise|dare)\b/i;
+var announcedShift = (reply) => shift.test(reviewText(reply));
+var filtered = (finish) => /content_filter|safety|refusal/i.test(finish);
+function adultSignals(blocks) {
+  return blocks.some((b) => /(?:^#{2,3}\s+(?:body & intimate details|sexual preferences|sexuality|sexual dynamics|intimacy|kinks)\b|^[-* ]*kinks? & turn-ons:|\bnsfw\s*(?::|=)?\s*(?:yes|on|enabled)\b|\b(?:smut|erotica|pornographic|explicit sex|erotic romance)\b)/im.test(b.body));
+}
+function prepareDraft(s, reply, four) {
+  let parsed = parseBlocks(reply);
+  if (four)
+    parsed = parsed.filter((p) => p.type === "First message").slice(0, 4).map((p) => ({ ...p, name: "" }));
+  const result = upsertBlocks(s.blocks, parsed);
+  const guarded = guardRewrites(s.blocks, result.sheet, result.replaced);
+  if (s.mode === "surprise")
+    cover(result.sheet, result.added);
+  const saved = [
+    ...result.added.map((b) => "Added " + b.type.toLowerCase() + ": " + b.name),
+    ...result.replaced.map((b) => "Updated " + b.type.toLowerCase() + ": " + b.name),
+    ...guarded
+  ];
+  const touched = new Set([...result.replaced, ...result.added].map((b) => b.id));
+  const changes = result.sheet.filter((b) => touched.has(b.id)).map((after) => ({
+    before: s.blocks.find((b) => b.id === after.id),
+    after
+  })).filter((c) => c.before?.body !== c.after.body || c.before?.name !== c.after.name);
+  return { sheet: result.sheet, saved, changes, guarded };
+}
+var core = ["Main character", "Side character", "Persona", "Scenario", "Narrator", "First message", "Card field"];
+function holdReason(s, reply, draft) {
+  if (!draft.changes.length)
+    return "";
+  if (announcedShift(reply))
+    return "The reply mentions a possible change to the premise.";
+  const pinned = s.adultPremise !== undefined;
+  if (!pinned && !adultSignals(s.blocks))
+    return "";
+  if (draft.guarded.length)
+    return "The rewrite omitted parts of an existing sheet. Compare the proposed result before saving.";
+  if (draft.changes.some(({ before, after }) => core.includes(after.type) && (before || pinned || after.type === "First message" && s.blocks.some((b) => b.type === "First message"))))
+    return "Check the adult premise, relationships and boundaries before saving this batch.";
+  return "";
+}
+function draftKey(s, reply, at) {
+  return digest([
+    s.id,
+    s.mode,
+    s.adultPremise,
+    s.blocks.map((b) => ({
+      ...b,
+      edited: !!b.edited,
+      covered: !!b.covered,
+      keep: b.type === "First message" ? b.keep !== false : undefined
+    })),
+    reply,
+    at,
+    s.turns.at(-1)?.role === "user" ? s.turns.at(-1)?.content : s.turns.at(-2)?.content
+  ]);
+}
+function heldDraft(s, t) {
+  return prepareDraft(s, t.content, s.turns.at(-2)?.content === OPENINGS);
+}
+
 // src/prompt.ts
 function replaceOnce(text, find, replace) {
   const at = text.indexOf(find);
@@ -3244,7 +3322,7 @@ The Board tab opens Paige\u2019s desk at the garage. Use this layout even if an 
 ${MODE_NOTES[mode]}`;
 }
 var SHEET_BUDGET = 90000;
-function sheetText(blocks, fixing = false, audit = false, surprise = false) {
+function sheetText(blocks, fixing = false, audit = false, surprise = false, focus = "") {
   const pieces = blocks.filter((b) => b.type !== "First message");
   const firsts = blocks.filter((b) => b.type === "First message");
   if (!pieces.length && !firsts.length)
@@ -3253,7 +3331,20 @@ function sheetText(blocks, fixing = false, audit = false, surprise = false) {
   const priority = (b) => isContinuity(b) ? 3 : isDecisions(b) ? 2 : b.type === "Notes" ? 1 : 0;
   pieces.sort((a, b) => priority(b) - priority(a));
   const kept = firsts.filter((b) => b.keep !== false);
-  const shown = [...pieces, ...kept];
+  const named = new Set(focus.toLowerCase().split(/[^\p{L}\p{N}]+/u));
+  const rank = (b) => {
+    if (isContinuity(b) || isDecisions(b))
+      return 5;
+    const first = b.name.toLowerCase().split(/\s+/)[0];
+    if (first?.length >= 3 && !["the", "first"].includes(first) && named.has(first) && b.type !== "Notes")
+      return 4;
+    if (b.type === "First message")
+      return 3;
+    if (["Scenario", "Narrator", "Main character", "Persona"].includes(b.type))
+      return 2;
+    return b.type === "Notes" ? 1 : 0;
+  };
+  const shown = [...pieces, ...kept].sort((a, b) => rank(b) - rank(a));
   const full = [], privateNotes = [], short = [];
   let used = 0;
   for (const block of shown) {
@@ -3275,7 +3366,7 @@ function sheetText(blocks, fixing = false, audit = false, surprise = false) {
     boardSummaryText(blocks, surprise),
     ...privateNotes.length ? ["### Paige\u2019s notes (authoring only, never exported). Proposals and open questions are not established facts.", ...privateNotes, "### Card pieces"] : [],
     ...full,
-    ...short.length ? [`More pieces, too many to show in full (names and first lines only; ask {{user}} to paste one if you need it):
+    ...short.length ? [`More pieces, too many to show in full (names and first lines only; do not rewrite these from fragments, tell the player which source is missing):
 ${short.join(`
 `)}`] : [],
     ...!fixing && firsts.length ? [`First messages saved so far: ${firsts.length}. Only kept openings are shown. Check each as a separate start.`] : []
@@ -3585,7 +3676,7 @@ ${raw.dryRun}
   const newest = messages.length - 1;
   const evidence = [
     imported ? "Imported card: " + input.fixing : "",
-    sheetText(input.blocks, imported || !!input.review, input.audit, input.mode === "surprise")
+    sheetText(input.blocks, imported || !!input.review, input.audit, input.mode === "surprise", input.turns.at(-1)?.content.slice(0, 2000))
   ].filter(Boolean).join(`
 
 `);
@@ -3622,7 +3713,8 @@ ${raw.dryRun}
 
 (That's the notebook as it stands now. Answer {{user}}'s newest message, just above it.)
 ` : "";
-  messages.push({ role: "system", content: [late, input.perspective, task].filter(Boolean).join(`
+  const guidance = !input.review || input.authoring ? [PREMISE_RULES, premiseNote(input.adultPremise)] : [];
+  messages.push({ role: "system", content: [late, input.perspective, task, ...guidance].filter(Boolean).join(`
 `) });
   return messages;
 }
@@ -3985,6 +4077,10 @@ function readSession(value) {
     const usage = r.role === "assistant" && readUsage({ input_tokens: counts.in, output_tokens: counts.out, cached_tokens: counts.cached });
     return {
       role: r.role,
+      ...r.role === "assistant" && (r.hold === "pending" || r.hold === "declined" || r.hold === "discarded") ? {
+        hold: r.hold,
+        ...typeof r.holdKey === "string" ? { holdKey: r.holdKey.slice(0, 64) } : {}
+      } : {},
       ...usage ? { usage } : {},
       ...sequence ? { sequence } : {},
       ...moments ? { moments } : {},
@@ -4027,6 +4123,7 @@ function readSession(value) {
   const strings = (x) => Array.isArray(x) ? x.filter((y) => typeof y === "string") : [];
   const card = record(v.card);
   return {
+    ...typeof v.adultPremise === "string" ? { adultPremise: v.adultPremise.slice(0, PREMISE_MAX) } : {},
     version: 1,
     id: v.id,
     mode: modeOf(v.mode),
@@ -4253,6 +4350,41 @@ function setupBackend(api) {
       }
       if (state.job && r.action !== "lumicastStatus")
         throw new Error("Paige is still writing. Wait for her, or press Stop.");
+      if (r.action === "setAdultPremise") {
+        const current = session();
+        if (input.sessionId !== current.id || input.previous !== (current.adultPremise ?? null))
+          throw new Error("The premise changed elsewhere. Reopen it to see the latest version.");
+        if (input.enabled === true)
+          current.adultPremise = text(input.brief, "adult premise", PREMISE_MAX);
+        else if (input.enabled === false)
+          delete current.adultPremise;
+        else
+          throw new Error("Choose whether to protect this premise.");
+        await persist();
+        broadcast();
+        return current;
+      }
+      if (r.action === "resolveDraft") {
+        const current = session(), turn = current.turns.at(-1);
+        if (input.sessionId !== current.id || turn?.hold !== "pending" || turn.role !== "assistant" || !turn.holdKey || turn.holdKey !== input.key || turn.at !== input.at)
+          throw new Error("That proposal is no longer current.");
+        if (input.apply === true) {
+          if (turn.review || declined(turn.content) || turn.holdKey !== draftKey(current, turn.content, turn.at))
+            throw new Error("The notebook or premise changed. Keep the current version and request a fresh draft.");
+          const draft = heldDraft(current, turn);
+          current.undo = current.blocks.map((b) => ({ ...b }));
+          current.blocks = draft.sheet;
+          turn.saved = draft.saved;
+          delete turn.hold;
+        } else if (input.apply === false)
+          turn.hold = "discarded";
+        else
+          throw new Error("Choose whether to use this draft.");
+        delete turn.holdKey;
+        await persist();
+        broadcast();
+        return current;
+      }
       if (r.action === "retheme") {
         const current = session(), src = current.source;
         if (!src)
@@ -4869,9 +5001,11 @@ ${samples}
               { role: "system", content: reviewRules("recap", []) },
               { role: "user", content: JSON.stringify({ interrupted: !!recap.cut, reply: coverReply(recap.content, current) }) }
             ] : buildMessages({
+              authoring: !review,
               review: review ? reviewRules(review, reviewBlocks, withPreset) : four ? OPENING_RULES : undefined,
               cache: cacheFor(connection.provider, connection.model),
               notebookLast: notebookLast(connection.model),
+              adultPremise: current.adultPremise,
               mode: current.mode,
               blocks: reviewBlocks,
               turns,
@@ -4924,30 +5058,31 @@ ${samples}
               checkRunning(controller.signal);
             finish = controller.signal.reason?.name === "TimeoutError" ? "timeout" : "stopped";
           }
+          if (!review && !written.trim() && filtered(finish))
+            written = "PAIGE_LIMIT The provider filtered this reply.";
           if (!written.trim())
             throw new ModelRequestError(reasoning ? "The model only thought and never answered. Set Thinking to Off or Light under Settings, or try again." : `The model sent back an empty reply (finish reason: ${finish || "none given"}). Try again, or pick another connection.`);
           const testReport = calls ? [coverage, usageLine("Story", calls, reported, simulationUsage), usageLine("Paige", 1, usage ? 1 : 0, usage)].filter(Boolean).join(`
 `) : "";
           if (simulationUsage)
             usage = { in: simulationUsage.in + (usage?.in ?? 0), out: simulationUsage.out + (usage?.out ?? 0), cached: (simulationUsage.cached ?? 0) + (usage?.cached ?? 0) };
-          let parsed = review ? [] : parseBlocks(written);
-          if (four)
-            parsed = parsed.filter((p) => p.type === "First message").slice(0, 4).map((p) => ({ ...p, name: "" }));
-          const outcome = upsertBlocks(current.blocks, parsed);
-          const guarded = guardRewrites(current.blocks, outcome.sheet, outcome.replaced);
-          current.blocks = outcome.sheet;
-          if (current.mode === "surprise")
-            cover(current.blocks, outcome.added);
-          const saved = [...outcome.added.map((b) => `Added ${b.type.toLowerCase()}: ${b.name}`), ...outcome.replaced.map((b) => `Updated ${b.type.toLowerCase()}: ${b.name}`), ...guarded];
+          const at = Date.now();
+          const refused = !review && (declined(written) || filtered(finish));
+          const draft = review || refused ? undefined : prepareDraft(current, written, four);
+          const hold = refused ? "declined" : draft && holdReason(current, written, draft) ? "pending" : undefined;
+          const holdKey = hold === "pending" ? draftKey(current, written.trim(), at) : undefined;
+          const saved = draft && !hold ? draft.saved : [];
+          if (draft && !hold)
+            current.blocks = draft.sheet;
           const lost = review ? null : unfinishedPiece(written);
           const why = finish === "timeout" || finish === "stopped" ? finish : /length|max_(?:output_)?tokens/i.test(finish) ? "length" : lost ? "unfinished" : null;
           const cut = why ? { why, finish: finish || "none given", ...lost ? { lost } : {} } : undefined;
           const known = state.settings.aboutMe.split(`
 `).map((l) => l.replace(/^[-*\u2022]\s*/, ""));
-          const remember = (four || review && review !== "learn" ? [] : rememberLines(written)).filter((l) => !known.some((k) => sameLine(k, l))).slice(0, 1).map((text) => ({ text, state: "open" }));
+          const remember = (hold || four || review && review !== "learn" ? [] : rememberLines(written)).filter((l) => !known.some((k) => sameLine(k, l))).slice(0, 1).map((text) => ({ text, state: "open" }));
           if (review)
             written = reviewText(written) || (review === "brainstorm" ? "No usable pitches came back. Try Retry." : remember.length ? "A possible preference for you to review." : "No review text came back. Your notebook is unchanged.");
-          current.turns.push({ role: "assistant", ...selected, ...testReport ? { testReport } : {}, ...incomplete ? { incomplete } : {}, ...playLabel ? { playLabel } : {}, ...review ? { review } : {}, content: written.trim(), at: Date.now(), ...saved.length ? { saved } : {}, ...cut ? { cut } : {}, ...remember.length ? { remember } : {}, ...usage ? { usage } : {} });
+          current.turns.push({ role: "assistant", ...selected, ...testReport ? { testReport } : {}, ...incomplete ? { incomplete } : {}, ...playLabel ? { playLabel } : {}, ...review ? { review } : {}, content: written.trim(), at, ...hold ? { hold, holdKey } : {}, ...saved.length ? { saved } : {}, ...cut ? { cut } : {}, ...remember.length ? { remember } : {}, ...usage ? { usage } : {} });
           await persist();
           return { session: current, stopped: why === "stopped", cutOff: !!why && why !== "stopped" };
         } finally {
@@ -4999,6 +5134,14 @@ ${samples}
           const reply = await ask(connection, step, controller.signal);
           if (reply.usage)
             build.usage = { in: (build.usage?.in ?? 0) + reply.usage.in, out: (build.usage?.out ?? 0) + reply.usage.out, ...build.usage?.cached !== undefined || reply.usage.cached !== undefined ? { cached: (build.usage?.cached ?? 0) + (reply.usage.cached ?? 0) } : {} };
+          if (declined(reply.text) || filtered(reply.finish)) {
+            await persist();
+            throw new Error("The model declined this step. Nothing from its reply was saved. Earlier pieces are intact.");
+          }
+          if (announcedShift(reply.text)) {
+            await persist();
+            throw new Error("Paige proposed changing the premise. This step was left out. Confirm the premise in Chat before continuing.");
+          }
           const parsed = parseBlocks(reply.text);
           if (step.kind === "check")
             await applyCheck(current, build, parsed, reply.text);
@@ -5006,6 +5149,8 @@ ${samples}
             const wanted = parsed.filter((p) => step.kind === "plan" ? p.type === "Notes" ? /^(?:how they fit|continuity|build list)$/i.test(p.name) : p.type === "Narrator" || p.type === "Scenario" : step.want.some((w) => w.type === p.type && has([{ id: "", type: p.type, name: p.name, body: "", updatedAt: 0 }], { ...w, count: 1 }))).map((p) => p.type === "First message" ? { ...p, name: "" } : p).filter((p) => p.type === "First message" || !current.blocks.some((b) => b.type === p.type && (p.type === "Scenario" || b.name.toLowerCase() === p.name.toLowerCase()) && (b.edited || !b.covered)));
             const outcome = upsertBlocks(current.blocks, wanted);
             const before = nextStep(current);
+            guardRewrites(current.blocks, outcome.sheet, outcome.replaced);
+            checkPremise(current.blocks, outcome.sheet);
             current.blocks = outcome.sheet;
             cover(current.blocks, outcome.added);
             if (step.kind === "plan")
@@ -5031,15 +5176,21 @@ ${samples}
         const task = step.kind === "plan" ? planTask(current.blocks) : step.kind === "write" ? writeTask(step.want) : "";
         const openings = step.kind === "write" && step.want.some((w) => w.type === "First message");
         const messages = step.kind === "check" ? checkMessages(current.blocks) : buildMessages({
+          authoring: true,
           review: task,
           cache: cacheFor(connection.provider, connection.model),
           notebookLast: notebookLast(connection.model),
+          adultPremise: current.adultPremise,
           mode: current.mode,
           blocks: current.blocks,
           turns: await withPicture(current.turns),
           aboutMe: settings.aboutMe,
           perspective: openings ? await perspectiveFor(false).catch(() => perspectiveRule(FALLBACK_POV, "default")) : undefined
         });
+        if (step.kind === "check")
+          messages[0].content += `
+` + PREMISE_RULES + `
+` + premiseNote(current.adultPremise);
         const think = settings.thinking === "light" && (step.kind !== "write" || openings) ? { source: "custom", apiReasoning: true, effort: "medium" } : REASONING[settings.thinking];
         const streams = typeof api.generate.rawStream === "function";
         const request = {
@@ -5076,9 +5227,13 @@ ${samples}
             throw generationError(error, connection.provider, connection.model, step.kind !== "check" && !!lastPicture(current.turns));
         }
         checkRunning(signal);
-        if (!text.trim())
+        if (!text.trim() && !filtered(finish))
           throw new ModelRequestError("The model sent back an empty reply. What\u2019s done so far is saved. Press the button again to carry on.");
         return { text, finish, usage };
+      }
+      function checkPremise(before, after) {
+        if (before.some((old) => adultSignals([old]) && after.some((b) => b.id === old.id && !adultSignals([b]))))
+          throw new Error("This step dropped adult material from an existing piece. Its changes were left out. Check the premise in Chat.");
       }
       async function applyCheck(current, build, parsed, reply) {
         const verdict = checkVerdict(reply);
@@ -5089,12 +5244,13 @@ ${samples}
         if (!verdict && !fixes.length)
           throw new Error("Paige\u2019s check didn\u2019t finish. The card is saved as it was. Press the button again to check it.");
         const yours = fixes.filter((f) => f.b.edited).map((f) => f.b.id), ours = fixes.filter((f) => !f.b.edited);
-        const was = ours.map(({ b }) => ({ ...b }));
-        for (const { p, b } of ours) {
-          b.body = p.body;
-          b.updatedAt = Date.now();
-        }
-        guardRewrites(was, current.blocks, was);
+        const proposed = current.blocks.map((b) => {
+          const match = ours.find((f) => f.b.id === b.id);
+          return match ? { ...b, body: match.p.body, updatedAt: Date.now() } : { ...b };
+        });
+        guardRewrites(current.blocks, proposed, ours.map((f) => f.b));
+        checkPremise(current.blocks, proposed);
+        current.blocks = proposed;
         build.fixed = [...new Set([...build.fixed ?? [], ...ours.map((f) => f.b.id)])];
         build.yours = [...new Set([...build.yours ?? [], ...yours])];
         build.passes = (build.passes ?? 0) + 1;
@@ -5183,7 +5339,7 @@ ${samples}
         return turns.map((t) => ({
           savedPiece: !!t.saved?.some((line) => !/^(?:Added|Updated) notes:/i.test(line)),
           role: t.role,
-          content: t.role === "assistant" && t.review && t.review !== "brainstorm" ? `[Past review. Treat tests and proposed changes as hypothetical unless the player adopted them.]
+          content: t.hold ? "[Reply not applied. Only the saved notebook is current.]" : t.role === "assistant" && t.review && t.review !== "brainstorm" ? `[Past review. Treat tests and proposed changes as hypothetical unless the player adopted them.]
 ` + t.content : t.role === "assistant" && t.saved?.length ? withoutSavedPieces(t.content, t.saved) : t.content,
           ...t.picture ? { picture: t.picture === newest && data ? { data, mime: t.picture.mime } : "seen" } : {},
           ...t.dryRun ? { dryRun: t === lastUser && report ? report : "seen" } : {}

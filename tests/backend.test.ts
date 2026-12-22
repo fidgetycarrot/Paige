@@ -1009,6 +1009,23 @@ describe('Surprise me', () => {
   };
   const finish = async (host: Awaited<ReturnType<typeof start>>) => { for (let i = 0; i < 12; i++) { const r = await host.call<Step>('build', {}); if (!r.next) return r.session; } throw new Error('never finished'); };
 
+  test('a covered build stops before applying a declined reply or a declared substitution', async () => {
+    for (const lead of ['PAIGE_LIMIT', 'I changed the premise to keep it platonic.']) {
+      const host = await start([lead + '\n' + PLAN]);
+      await expect(host.call('build', {})).rejects.toThrow(/declined|premise/);
+      expect((host.store.get('session.json') as Session).blocks.map(b => b.name)).toEqual(['Day one']);
+    }
+  });
+
+  test('a covered day-one check cannot silently strip the genre or apply half its fixes', async () => {
+    const scenario = PLAN.slice(PLAN.indexOf('\x60\x60\x60Scenario'), PLAN.indexOf('\x60\x60\x60Notes\nName: Build list'));
+    const host = await start([PLAN.replace('Location:', 'Genre: Erotica\nLocation:'), ODILE, TEAGUE, OPEN, scenario + FIX]);
+    await expect(finish(host)).rejects.toThrow('dropped adult material');
+    const s = host.store.get('session.json') as Session;
+    expect(s.blocks.find(b => b.type === 'Scenario')!.body).toContain('Genre: Erotica');
+    expect(JSON.stringify(s.blocks)).not.toContain('FIXED_WANT');
+  });
+
   test('builds out of sight, checks twice when something changed, and says nothing about it', async () => {
     const host = await start([PLAN, ODILE, TEAGUE, OPEN, FIX, 'CHECK: clean']);
     const s = await finish(host);
@@ -1076,5 +1093,106 @@ describe('Surprise me', () => {
     const r = await host.call<Step>('retry', {});
     expect(r.session.blocks.map(b => b.name)).not.toContain('Odile Farrow');
     expect(r.next).toContain('Writing');
+  });
+});
+
+describe('Adult premise protection', () => {
+  const fence = (s: string) => '\x60\x60\x60\n' + s + '\n\x60\x60\x60';
+  const scenario = fence('Scenario\n## Setting\nGenre: NEW_GENRE');
+  const note = fence('Notes\nName: Continuity\nNEW_NOTE');
+  const opening = fence('First message\nNEW_OPENING');
+  const batch = [scenario, note, opening].join('\n');
+  const start = async (replies: string[], adult = true) => {
+    const h = fakeHost(replies);
+    await h.call('saveSettings', { connectionId: 'c1', perspective: '1st' });
+    const s = await h.call<Session>('importSession', { backup: {
+      version: 1, id: 'original', mode: 'full', startedAt: 1, turns: [{ role: 'assistant', content: 'Hi', at: 1 }],
+      blocks: [
+        { id: 's', type: 'Scenario', name: 'Scenario', body: adult ? 'Genre: Adult erotica' : 'Genre: Mystery', updatedAt: 1 },
+        { id: 'o', type: 'First message', name: 'First message 1', body: 'ORIGINAL_OPENING', updatedAt: 1, keep: true },
+      ],
+    } });
+    const send = async () => (await h.call<{ session: Session }>('send', { text: 'Fix the timeline.' })).session;
+    const request = (i: number) => allText((h.requests[i] as { messages: { content: string }[] }).messages);
+    const pin = (brief: string) => h.call<Session>('setAdultPremise', { sessionId: s.id, previous: null, enabled: true, brief });
+    return { ...h, send, request, pin, original: structuredClone(s.blocks) };
+  };
+  const choice = (s: Session, apply: boolean) => ({ sessionId: s.id, at: s.turns.at(-1)!.at, key: s.turns.at(-1)!.holdKey, apply });
+
+  test('existing adult project holds a silent genre change and its entire batch across restore until approval', async () => {
+    const h = await start([batch]);
+    const s = await h.send();
+    expect(s.turns.at(-1)?.hold).toBe('pending');
+    expect(s.turns.at(-1)?.saved).toBeUndefined();
+    expect(s.blocks).toEqual(h.original);
+    const restored = await h.call<Session>('importSession', { backup: JSON.parse(JSON.stringify(s)) });
+    const decision = choice(restored, true);
+    const saved = await h.call<Session>('resolveDraft', decision);
+    expect(saved.turns.at(-1)?.saved).toHaveLength(3);
+    expect(saved.turns.at(-1)?.hold).toBeUndefined();
+    expect(saved.blocks[0].body).toContain('NEW_GENRE');
+    expect(saved.undo).toEqual(h.original);
+    expect(JSON.stringify(saved.blocks)).toContain('NEW_NOTE');
+    expect(saved.blocks.filter(b => b.type === 'First message')).toHaveLength(2);
+    await expect(h.call('resolveDraft', decision)).rejects.toThrow('no longer current');
+    expect(h.requests).toHaveLength(1);
+  });
+
+  test('a rejected alternate opening is absent from exports and future prompts', async () => {
+    const h = await start([opening, 'Understood.']);
+    const s = await h.send();
+    expect(s.turns.at(-1)?.hold).toBe('pending');
+    await h.call('makeCard', { name: 'Test' });
+    expect(JSON.stringify([...h.characters.values()])).not.toContain('NEW_OPENING');
+    expect(JSON.stringify([...h.characters.values()])).toContain('ORIGINAL_OPENING');
+    await h.call('resolveDraft', choice(s, false));
+    await h.send();
+    expect(h.request(1)).not.toContain('NEW_OPENING');
+    expect(h.request(1)).toContain('ORIGINAL_OPENING');
+    expect(h.requests).toHaveLength(2);
+  });
+
+  test('the pin follows this session into writing requests, never the card, and stale approval fails', async () => {
+    const h = await start([batch], false);
+    const pinned = await h.pin('PRIVATE_BRIEF');
+    await h.call('importSession', { backup: JSON.parse(JSON.stringify(pinned)) });
+    const s = await h.send();
+    expect(h.request(0)).toContain('PRIVATE_BRIEF');
+    expect(s.turns.at(-1)?.hold).toBe('pending');
+    await h.call('makeCard', { name: 'Test' });
+    expect(JSON.stringify([...h.characters.values()])).not.toContain('PRIVATE_BRIEF');
+    await h.call('setAdultPremise', { sessionId: s.id, previous: 'PRIVATE_BRIEF', enabled: false });
+    await expect(h.call('resolveDraft', choice(s, true))).rejects.toThrow('premise changed');
+    expect((h.store.get('session.json') as Session).blocks).toEqual(h.original);
+  });
+
+  test('a refusal mixed with usable blocks saves nothing even without a pin', async () => {
+    const h = await start(["I can’t write explicit material.\n" + batch, 'PAIGE_LIMIT\n' + batch, 'Okay.'], false);
+    for (let i = 0; i < 2; i++) {
+      const s = await h.send();
+      expect(s.turns.at(-1)?.hold).toBe('declined');
+      expect(s.blocks).toEqual(h.original);
+      await expect(h.call('resolveDraft', choice(s, true))).rejects.toThrow('no longer current');
+    }
+    await h.send();
+    expect(h.request(2)).not.toMatch(/NEW_NOTE|NEW_OPENING|NEW_GENRE/);
+  });
+
+  test('a normal SFW revision with in-character refusal dialogue still saves as usual', async () => {
+    const h = await start([scenario + '\n' + fence("First message\nI can't do this.")], false);
+    const s = await h.send();
+    expect(s.turns.at(-1)?.hold).toBeUndefined();
+    expect(s.turns.at(-1)?.saved).toHaveLength(2);
+  });
+
+  test('pinning works without a written brief and protects the append-only shortcut', async () => {
+    const h = await start([batch], false);
+    await h.pin('');
+    const {session} = await h.call<{ session: Session }>('send', { text: OPENINGS });
+    expect(session.turns.at(-1)?.hold).toBe('pending');
+    const accepted = await h.call<Session>('resolveDraft', choice(session, true));
+    expect(accepted.blocks.slice(0, 2)).toEqual(h.original);
+    expect(accepted.blocks).toHaveLength(3);
+    expect(accepted.blocks.at(-1)?.body).toContain('NEW_OPENING');
   });
 });
