@@ -21,6 +21,7 @@ import { uuid } from './safe-id';
 import { DETECT_SYSTEM, FALLBACK_POV, parseDetection, perspectiveRule, POV_NAMES, POV_SETTINGS, POVS, presetText, type Pov, type PovSetting } from './perspective';
 import { PREMISE_MAX, PREMISE_RULES, premiseNote, adultSignals, announcedShift, declined, filtered, draftKey, heldDraft, holdReason, prepareDraft } from './premise';
 
+const DRAFT_WAITING = 'Paige’s last draft is waiting. Save it or keep the original first.';
 const playModeOf = (value: unknown) => value === 'active' || value === 'preset' || value === 'quick' ? value : undefined;
 const DEFAULTS: Settings = { connectionId: '', thinking: 'light', perspective: 'preset', presetId: '', aboutMe: '' };
 const aboutMeIn = (v: string) => {
@@ -736,7 +737,10 @@ export function setupBackend(api: SpindleAPI) {
         await persist(); broadcast();
         return current;
       }
-      if (r.action === 'build') return await buildStep(session());
+      if (r.action === 'build') {
+        if (session().turns.at(-1)?.hold === 'pending') throw new Error(DRAFT_WAITING);
+        return await buildStep(session());
+      }
       // Taking back a build starts it over, one step at a time like the first time.
       if (r.action === 'retry' && [...session().turns].reverse().find(t => t.role === 'user')?.build) { input.restart = true; return await buildStep(session()); }
       if (r.action === 'send' || r.action === 'retry') {
@@ -756,6 +760,8 @@ export function setupBackend(api: SpindleAPI) {
         const expectation = personTest ? text(args?.expectation ?? '', 'expected behavior', 1000) : '';
         const target = personTest || review === 'play' ? current.blocks.find(b => b.id === targetId) : undefined;
         const four = !review && (r.action === 'send' ? input.text : lastUser?.content) === OPENINGS;
+        // Only the last reply can still be saved, so anything sent now would throw a waiting draft away.
+        if (r.action === 'send' && current.turns.at(-1)?.hold === 'pending') throw new Error(DRAFT_WAITING);
         if (personTest && (!target || !['Main character', 'Side character'].includes(target.type))) throw new Error('Pick a character in the notebook to test.');
         if (review === 'play' && targetId && target?.type !== 'First message') throw new Error('That opening is gone. Pick another one.');
         const selected = target ? { targetId: target.id, targetUpdatedAt: target.updatedAt } : {};

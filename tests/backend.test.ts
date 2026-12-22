@@ -1138,6 +1138,19 @@ describe('Adult premise protection', () => {
     expect(h.requests).toHaveLength(1);
   });
 
+  test('typing past a waiting draft never throws it away', async () => {
+    const h = await start([batch, 'Next.']);
+    const s = await h.send();
+    await expect(h.call('send', { text: 'Ok, lets do it' })).rejects.toThrow('draft is waiting');
+    await expect(h.call('build', {})).rejects.toThrow('draft is waiting');
+    expect(h.requests).toHaveLength(1);
+    expect((h.store.get('session.json') as Session).turns).toHaveLength(s.turns.length);
+    const saved = await h.call<Session>('resolveDraft', choice(s, true));
+    expect(JSON.stringify(saved.blocks)).toContain('NEW_GENRE');
+    await h.send();
+    expect(h.requests).toHaveLength(2);
+  });
+
   test('a rejected alternate opening is absent from exports and future prompts', async () => {
     const h = await start([opening, 'Understood.']);
     const s = await h.send();

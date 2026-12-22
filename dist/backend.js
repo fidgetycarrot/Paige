@@ -3076,11 +3076,24 @@ function declined(reply) {
   const chat = reviewText(reply);
   return /^\s*\*{0,2}PAIGE_LIMIT\b/im.test(chat) || /\bI (?:can(?:not|['\u2019]t)|won['\u2019]t|am unable to) (?:help (?:you )?(?:with|write|create)|(?:write|create|generate|provide|depict|include|continue|fulfil[l]?|assist with|produce|comply with|do) (?:this|that|the requested|explicit|sexual|graphic|erotic|nsfw|pornographic))\b/i.test(chat);
 }
-var shift = /\b(?:I(?:['\u2019]m|['\u2019]ll|['\u2019]ve)?\s+(?:keep(?:ing)? (?:it|this|things|the story)|mak(?:e|ing)|made|chang(?:e|ed|ing)|remov(?:e|ed|ing)|switch(?:ed|ing)?|replac(?:e|ed|ing))|instead|different)\b[^.\n]{0,125}\b(?:non[- ]?sexual|non[- ]?explicit|platonic|sfw|unrelated adults?|different (?:dare|premise)|sexual (?:content|elements)|premise|dare)\b/i;
-var announcedShift = (reply) => shift.test(reviewText(reply));
+var VERB = "I(?:['\u2019]m|['\u2019]ll|['\u2019]ve)?\\s+(?:mak(?:e|ing)|made|chang(?:e|ed|ing)|remov(?:e|ed|ing)|switch(?:ed|ing)?|replac(?:e|ed|ing))";
+var shift = new RegExp(`\\b(?:${VERB}|instead)\\b[^.\\n]{0,125}\\b(?:non[- ]?sexual|non[- ]?explicit|platonic|sfw|unrelated adults?|sexual (?:content|elements))\\b` + `|\\b${VERB}\\s+(?:the|this|that|your|its)\\s+(?:\\w+\\s+){0,2}(?:premise|dare|hook)\\b|\\bdifferent (?:dare|premise|hook)\\b`, "i");
+var kept = /\bI(?:['\u2019]m|['\u2019]ll|['\u2019]ve| am| will| have)?\s+(?:keep(?:ing)?|kept)\b([^.\n]{0,80}?)\b(?:non[- ]?sexual|non[- ]?explicit|platonic|sfw)\b/gi;
+var announcedShift = (reply) => {
+  const chat = reviewText(reply);
+  return shift.test(chat) || [...chat.matchAll(kept)].some((m) => !/\b(?:parents?|mom|mum|dad|mother|father|stepmom|stepdad)\b/i.test(m[1]));
+};
 var filtered = (finish) => /content_filter|safety|refusal/i.test(finish);
 function adultSignals(blocks) {
   return blocks.some((b) => /(?:^#{2,3}\s+(?:body & intimate details|sexual preferences|sexuality|sexual dynamics|intimacy|kinks)\b|^[-* ]*kinks? & turn-ons:|\bnsfw\s*(?::|=)?\s*(?:yes|on|enabled)\b|\b(?:smut|erotica|pornographic|explicit sex|erotic romance)\b)/im.test(b.body));
+}
+var EXPLICIT = /\b(?:cocks?|dicks?|puss(?:y|ies)|cunts?|clit|tits|cum(?:s|ming)?|porn|lube|smut|erotica|nsfw|sex|fuck(?:s|ed|ing)? (?:her|him|them|me|you|\{\{user\}\})|jerk(?:s|ed|ing)? off|blow ?jobs?|orgasms?|thongs?|kinks?)\b/gi;
+var explicitCount = (body) => (body.match(EXPLICIT) ?? []).length;
+function toned(changes) {
+  return changes.filter(({ before, after }) => {
+    const was = before ? explicitCount(before.body) : 0, now = explicitCount(after.body);
+    return was > 0 && now === 0 || was >= 4 && now < was / 3;
+  }).map((c) => c.after.name);
 }
 function prepareDraft(s, reply, four) {
   let parsed = parseBlocks(reply);
@@ -3106,6 +3119,9 @@ var core = ["Main character", "Side character", "Persona", "Scenario", "Narrator
 function holdReason(s, reply, draft) {
   if (!draft.changes.length)
     return "";
+  const cleaned = toned(draft.changes);
+  if (cleaned.length)
+    return `This draft takes out sexual content the old version had: ${cleaned.join(", ")}. Compare before saving.`;
   if (announcedShift(reply))
     return "The reply mentions a possible change to the premise.";
   const pinned = s.adultPremise !== undefined;
@@ -3949,6 +3965,7 @@ function parseDetection(reply) {
 }
 
 // src/backend.ts
+var DRAFT_WAITING = "Paige\u2019s last draft is waiting. Save it or keep the original first.";
 var playModeOf = (value) => value === "active" || value === "preset" || value === "quick" ? value : undefined;
 var DEFAULTS = { connectionId: "", thinking: "light", perspective: "preset", presetId: "", aboutMe: "" };
 var aboutMeIn = (v) => {
@@ -4806,8 +4823,11 @@ ${kept.dayOne.slice(0, 20000)}` }, ...typeof kept.decisions === "string" && kept
         broadcast();
         return current;
       }
-      if (r.action === "build")
+      if (r.action === "build") {
+        if (session().turns.at(-1)?.hold === "pending")
+          throw new Error(DRAFT_WAITING);
         return await buildStep(session());
+      }
       if (r.action === "retry" && [...session().turns].reverse().find((t) => t.role === "user")?.build) {
         input.restart = true;
         return await buildStep(session());
@@ -4832,6 +4852,8 @@ ${kept.dayOne.slice(0, 20000)}` }, ...typeof kept.decisions === "string" && kept
         const expectation = personTest ? text(args?.expectation ?? "", "expected behavior", 1000) : "";
         const target = personTest || review === "play" ? current.blocks.find((b) => b.id === targetId) : undefined;
         const four = !review && (r.action === "send" ? input.text : lastUser?.content) === OPENINGS;
+        if (r.action === "send" && current.turns.at(-1)?.hold === "pending")
+          throw new Error(DRAFT_WAITING);
         if (personTest && (!target || !["Main character", "Side character"].includes(target.type)))
           throw new Error("Pick a character in the notebook to test.");
         if (review === "play" && targetId && target?.type !== "First message")

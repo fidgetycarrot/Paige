@@ -181,7 +181,7 @@ export function premisePanel(host: {
       if (safe) actions.append(use);
       else actions.append(button('Review changes', compare, true));
     }
-    box.append(actions, panelElement('small', 'Sending another message leaves this draft out.'));
+    box.append(actions, panelElement('small', 'Pick one before you send your next message.'));
     return box;
   }
   return { dialog, pin, update, close, status };

@@ -1789,6 +1789,11 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
 
   async function talk(action: 'send' | 'retry', text?: string, dryRun = false, review?: Review, targetId?: string, test?: TestInput) {
     if (busy || closed || remoteBusy) return;
+    if (action === 'send' && session?.turns.at(-1)?.hold === 'pending') {
+      show('chat'); renderLog(true);
+      notify('First choose what to do with the draft above. Your message is still here.', true);
+      return;
+    }
     busy = true;
     if (action === 'retry') review = [...(session?.turns ?? [])].reverse().find(t => t.role === 'user')?.review;
     const picture = action === 'send' && !review && text !== OPENINGS ? pendingPicture : null;

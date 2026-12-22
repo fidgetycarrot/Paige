@@ -30,10 +30,20 @@ export function declined(reply: string) {
   );
 }
 
-const shift =
-  /\b(?:I(?:['’]m|['’]ll|['’]ve)?\s+(?:keep(?:ing)? (?:it|this|things|the story)|mak(?:e|ing)|made|chang(?:e|ed|ing)|remov(?:e|ed|ing)|switch(?:ed|ing)?|replac(?:e|ed|ing))|instead|different)\b[^.\n]{0,125}\b(?:non[- ]?sexual|non[- ]?explicit|platonic|sfw|unrelated adults?|different (?:dare|premise)|sexual (?:content|elements)|premise|dare)\b/i;
+const VERB = "I(?:['’]m|['’]ll|['’]ve)?\\s+(?:mak(?:e|ing)|made|chang(?:e|ed|ing)|remov(?:e|ed|ing)|switch(?:ed|ing)?|replac(?:e|ed|ing))";
+// A card can be about a dare, so the word alone means nothing. It has to be the thing that changed.
+const shift = new RegExp(
+  `\\b(?:${VERB}|instead)\\b[^.\\n]{0,125}\\b(?:non[- ]?sexual|non[- ]?explicit|platonic|sfw|unrelated adults?|sexual (?:content|elements))\\b` +
+    `|\\b${VERB}\\s+(?:the|this|that|your|its)\\s+(?:\\w+\\s+){0,2}(?:premise|dare|hook)\\b|\\bdifferent (?:dare|premise|hook)\\b`,
+  'i',
+);
 
-export const announcedShift = (reply: string) => shift.test(reviewText(reply));
+// "I'm keeping the family relationships nonsexual": said in passing, so the thing kept can be anything. Parents are often meant to be.
+const kept = /\bI(?:['’]m|['’]ll|['’]ve| am| will| have)?\s+(?:keep(?:ing)?|kept)\b([^.\n]{0,80}?)\b(?:non[- ]?sexual|non[- ]?explicit|platonic|sfw)\b/gi;
+export const announcedShift = (reply: string) => {
+  const chat = reviewText(reply);
+  return shift.test(chat) || [...chat.matchAll(kept)].some((m) => !/\b(?:parents?|mom|mum|dad|mother|father|stepmom|stepdad)\b/i.test(m[1]));
+};
 export const filtered = (finish: string) => /content_filter|safety|refusal/i.test(finish);
 
 export function adultSignals(blocks: Block[]) {
@@ -42,6 +52,18 @@ export function adultSignals(blocks: Block[]) {
       b.body,
     ),
   );
+}
+
+const EXPLICIT = /\b(?:cocks?|dicks?|puss(?:y|ies)|cunts?|clit|tits|cum(?:s|ming)?|porn|lube|smut|erotica|nsfw|sex|fuck(?:s|ed|ing)? (?:her|him|them|me|you|\{\{user\}\})|jerk(?:s|ed|ing)? off|blow ?jobs?|orgasms?|thongs?|kinks?)\b/gi;
+const explicitCount = (body: string) => (body.match(EXPLICIT) ?? []).length;
+/** Pieces of any type whose sexual content is gone, or nearly gone, in the new version. */
+export function toned(changes: { before?: Block; after: Block }[]) {
+  return changes
+    .filter(({ before, after }) => {
+      const was = before ? explicitCount(before.body) : 0, now = explicitCount(after.body);
+      return (was > 0 && now === 0) || (was >= 4 && now < was / 3);
+    })
+    .map((c) => c.after.name);
 }
 
 export function prepareDraft(s: Session, reply: string, four: boolean) {
@@ -75,6 +97,9 @@ export type Draft = ReturnType<typeof prepareDraft>;
 const core = ['Main character', 'Side character', 'Persona', 'Scenario', 'Narrator', 'First message', 'Card field'];
 export function holdReason(s: Session, reply: string, draft: Draft) {
   if (!draft.changes.length) return '';
+  const cleaned = toned(draft.changes);
+  if (cleaned.length)
+    return `This draft takes out sexual content the old version had: ${cleaned.join(', ')}. Compare before saving.`;
   if (announcedShift(reply)) return 'The reply mentions a possible change to the premise.';
   const pinned = s.adultPremise !== undefined;
   if (!pinned && !adultSignals(s.blocks)) return '';

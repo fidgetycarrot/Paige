@@ -4565,10 +4565,23 @@ var PREMISE_RULES = [
   "If you cannot fulfill the request as agreed, start with PAIGE_LIMIT and explain briefly. Return no blocks or substituted premise. Ask before changing the relationship, hook or content level. Never switch to a different genre to finish a batch."
 ].join(`
 `);
-var shift = /\b(?:I(?:['’]m|['’]ll|['’]ve)?\s+(?:keep(?:ing)? (?:it|this|things|the story)|mak(?:e|ing)|made|chang(?:e|ed|ing)|remov(?:e|ed|ing)|switch(?:ed|ing)?|replac(?:e|ed|ing))|instead|different)\b[^.\n]{0,125}\b(?:non[- ]?sexual|non[- ]?explicit|platonic|sfw|unrelated adults?|different (?:dare|premise)|sexual (?:content|elements)|premise|dare)\b/i;
-var announcedShift = (reply) => shift.test(reviewText(reply));
+var VERB = "I(?:['’]m|['’]ll|['’]ve)?\\s+(?:mak(?:e|ing)|made|chang(?:e|ed|ing)|remov(?:e|ed|ing)|switch(?:ed|ing)?|replac(?:e|ed|ing))";
+var shift = new RegExp(`\\b(?:${VERB}|instead)\\b[^.\\n]{0,125}\\b(?:non[- ]?sexual|non[- ]?explicit|platonic|sfw|unrelated adults?|sexual (?:content|elements))\\b` + `|\\b${VERB}\\s+(?:the|this|that|your|its)\\s+(?:\\w+\\s+){0,2}(?:premise|dare|hook)\\b|\\bdifferent (?:dare|premise|hook)\\b`, "i");
+var kept = /\bI(?:['’]m|['’]ll|['’]ve| am| will| have)?\s+(?:keep(?:ing)?|kept)\b([^.\n]{0,80}?)\b(?:non[- ]?sexual|non[- ]?explicit|platonic|sfw)\b/gi;
+var announcedShift = (reply) => {
+  const chat = reviewText(reply);
+  return shift.test(chat) || [...chat.matchAll(kept)].some((m) => !/\b(?:parents?|mom|mum|dad|mother|father|stepmom|stepdad)\b/i.test(m[1]));
+};
 function adultSignals(blocks) {
   return blocks.some((b) => /(?:^#{2,3}\s+(?:body & intimate details|sexual preferences|sexuality|sexual dynamics|intimacy|kinks)\b|^[-* ]*kinks? & turn-ons:|\bnsfw\s*(?::|=)?\s*(?:yes|on|enabled)\b|\b(?:smut|erotica|pornographic|explicit sex|erotic romance)\b)/im.test(b.body));
+}
+var EXPLICIT = /\b(?:cocks?|dicks?|puss(?:y|ies)|cunts?|clit|tits|cum(?:s|ming)?|porn|lube|smut|erotica|nsfw|sex|fuck(?:s|ed|ing)? (?:her|him|them|me|you|\{\{user\}\})|jerk(?:s|ed|ing)? off|blow ?jobs?|orgasms?|thongs?|kinks?)\b/gi;
+var explicitCount = (body) => (body.match(EXPLICIT) ?? []).length;
+function toned(changes) {
+  return changes.filter(({ before, after }) => {
+    const was = before ? explicitCount(before.body) : 0, now = explicitCount(after.body);
+    return was > 0 && now === 0 || was >= 4 && now < was / 3;
+  }).map((c) => c.after.name);
 }
 function prepareDraft(s, reply, four) {
   let parsed = parseBlocks(reply);
@@ -4594,6 +4607,9 @@ var core = ["Main character", "Side character", "Persona", "Scenario", "Narrator
 function holdReason(s, reply, draft) {
   if (!draft.changes.length)
     return "";
+  const cleaned = toned(draft.changes);
+  if (cleaned.length)
+    return `This draft takes out sexual content the old version had: ${cleaned.join(", ")}. Compare before saving.`;
   if (announcedShift(reply))
     return "The reply mentions a possible change to the premise.";
   const pinned = s.adultPremise !== undefined;
@@ -4756,7 +4772,7 @@ function premisePanel(host) {
       else
         actions.append(button4("Review changes", compare, true));
     }
-    box.append(actions, panelElement("small", "Sending another message leaves this draft out."));
+    box.append(actions, panelElement("small", "Pick one before you send your next message."));
     return box;
   }
   return { dialog, pin, update, close, status };
@@ -7119,6 +7135,12 @@ function setup(ctx, options = {}) {
   async function talk(action, text, dryRun = false, review, targetId, test) {
     if (busy || closed || remoteBusy)
       return;
+    if (action === "send" && session?.turns.at(-1)?.hold === "pending") {
+      show("chat");
+      renderLog(true);
+      notify("First choose what to do with the draft above. Your message is still here.", true);
+      return;
+    }
     busy = true;
     if (action === "retry")
       review = [...session?.turns ?? []].reverse().find((t) => t.role === "user")?.review;
