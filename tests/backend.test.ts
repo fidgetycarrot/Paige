@@ -991,3 +991,90 @@ test('a fresh adult premise keeps player limits and the corrected opening state 
   expect(prompt).not.toContain('They have already sailed together.');
   expect(prompt.match(/This is their first shared crossing\./g)).toHaveLength(1);
 });
+
+describe('Surprise me', () => {
+  const DAY = '```Notes\nName: Day one\nYou work nights at the ferry. **Odile** is your boss. You two fuck in the wheelhouse on Fridays. Nobody else knows.\n```';
+  const PLAN = '```Notes\nName: How they fit\n## Connections\nOdile Farrow -> {{user}} : HIDDEN_WANT [want]\n```\n```Notes\nName: Continuity\n## History\n- HIDDEN_HISTORY\n```\n```Narrator\nName: Night Ferry\n## Role\nThe narrator.\n```\n```Scenario\n## Setting\nLocation: The ferry\n```\n```Notes\nName: Build list\n- Main character: Odile Farrow\n- Side character: Teague Morrow\n- First messages: 1\n```\nTo the player: Bring a coat.';
+  const ODILE = '```Main character\nName: Odile Farrow\n## Look\nA tall redhead.\n## Drive\nWants: She still visits Teague at night.\n```';
+  const TEAGUE = '```Side character\nName: Teague Morrow\n## Look\nA thin man.\nA_SECRET\n```';
+  const OPEN = '```First message\nThe horn sounds.\n```';
+  const FIX = '```Main character\nName: Odile Farrow\n## Look\nA tall redhead.\n## Drive\nWants: FIXED_WANT\n```\nCHECK: fixed';
+  type Step = { session: Session; next: string | null };
+  const start = async (replies: string[]) => {
+    const host = fakeHost([DAY, ...replies]);
+    await host.call('saveSettings', { connectionId: 'c1', thinking: 'light', perspective: '1st' });
+    await host.call('setMode', { mode: 'surprise' });
+    await host.call('send', { text: 'Night ferry. Explicit. My boss and I.' });
+    return host;
+  };
+  const finish = async (host: Awaited<ReturnType<typeof start>>) => { for (let i = 0; i < 12; i++) { const r = await host.call<Step>('build', {}); if (!r.next) return r.session; } throw new Error('never finished'); };
+
+  test('builds out of sight, checks twice when something changed, and says nothing about it', async () => {
+    const host = await start([PLAN, ODILE, TEAGUE, OPEN, FIX, 'CHECK: clean']);
+    const s = await finish(host);
+    expect(host.requests).toHaveLength(7);
+    expect(s.blocks.filter(b => !b.covered).map(b => b.name)).toEqual(['Day one']);
+    expect(s.blocks.find(b => b.name === 'Odile Farrow')!.body).toContain('FIXED_WANT');
+    const last = s.turns.at(-1)!;
+    expect(last.content).toContain('Bring a coat.');
+    expect(last.content).toContain('2 people and 1 opening. The check against day one fixed 1 piece.');
+    expect(JSON.stringify(s.turns)).not.toMatch(/HIDDEN|SECRET|Teague|FIXED_WANT/);
+    expect(last.usage).toEqual({ in: 41000 * 6, out: 1200 * 6, cached: 38000 * 6 });
+    expect(s.turns.filter(t => t.build)).toHaveLength(1);
+    // The check reads the pieces and the page, not the chat that made them.
+    const check = host.requests[5] as { messages: { content: string }[] };
+    expect(check.messages).toHaveLength(2);
+    expect(check.messages[1].content).toContain('You two fuck in the wheelhouse on Fridays.');
+    expect(check.messages[1].content).not.toContain('Night ferry. Explicit.');
+    // Everything about it survives a reload.
+    const again = await host.call<Session>('importSession', { backup: s });
+    expect(again.mode).toBe('surprise'); expect(again.build?.checkedAt).toBeTruthy(); expect(again.blocks).toEqual(s.blocks);
+  });
+
+  test('a step that brings nothing back stops there, and the build carries on from it', async () => {
+    const host = await start([PLAN, 'Sorry, what?', ODILE, TEAGUE, OPEN, 'CHECK: clean']);
+    await host.call('build', {});
+    await expect(host.call('build', {})).rejects.toThrow('What’s done so far is saved');
+    const s = await finish(host);
+    expect(s.turns.filter(t => t.build)).toHaveLength(1);
+    expect(s.turns.at(-1)!.content).toContain('found nothing to fix');
+  });
+
+  test('ordinary fixes stay covered and need a new check; the player’s own edits are never overwritten', async () => {
+    const host = await start([PLAN, ODILE, TEAGUE, OPEN, 'CHECK: clean', `She'll be kinder.\n${TEAGUE.replace('A_SECRET', 'NEW')}`, FIX, 'CHECK: clean']);
+    let s = await finish(host);
+    s = (await host.call<{ session: Session }>('send', { text: 'Teague was too cold.' })).session;
+    expect(s.blocks.find(b => b.name === 'Teague Morrow')).toMatchObject({ covered: true });
+    const odile = s.blocks.find(b => b.name === 'Odile Farrow')!;
+    s = await host.call<Session>('uncover', { id: odile.id });
+    expect(s.blocks.find(b => b.id === odile.id)!.covered).toBeUndefined();
+    await host.call('editBlock', { id: odile.id, body: 'Name: Odile Farrow\nMINE' });
+    s = await finish(host);
+    expect(s.blocks.find(b => b.id === odile.id)!.body).toContain('MINE');
+    expect(s.turns.at(-1)!.content).toContain('You edited Odile Farrow yourself');
+  });
+
+  test('a covered card comes back covered, with its day one page, and stays covered after a save', async () => {
+    const host = await start([PLAN, ODILE, TEAGUE, OPEN, 'CHECK: clean', `Done.\n${TEAGUE.replace('A_SECRET', 'NEW')}`]);
+    await finish(host);
+    await host.call('makeCard', { name: '', sendLooks: false });
+    const card = [...host.characters.values()][0];
+    expect(card.name).toBe('Night Ferry');
+    expect(JSON.stringify([...host.entries.values()])).not.toMatch(/HIDDEN|Build list|wheelhouse on Fridays/);
+    const { session } = await host.call<{ session: Session }>('bringCard', { characterId: card.id });
+    expect(session.mode).toBe('surprise');
+    expect(session.blocks.filter(b => !b.covered).map(b => b.name)).toEqual(['Day one']);
+    await host.call('send', { text: 'Too cold.' });
+    const saved = await host.call<{ session: Session }>('makeCard', { name: '', sendLooks: false });
+    expect(saved.session.blocks.filter(b => !b.covered).map(b => b.name)).toEqual(['Day one']);
+    expect(JSON.stringify([...host.entries.values()])).toContain('NEW');
+  });
+
+  test('taking a build back starts it over', async () => {
+    const host = await start([PLAN, ODILE, TEAGUE, OPEN, 'CHECK: clean', PLAN]);
+    await finish(host);
+    const r = await host.call<Step>('retry', {});
+    expect(r.session.blocks.map(b => b.name)).not.toContain('Odile Farrow');
+    expect(r.next).toContain('Writing');
+  });
+});

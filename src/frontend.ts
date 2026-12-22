@@ -8,6 +8,7 @@ import { playContext } from './play-profile';
 import type { PlayPreview } from './playtest';
 import { REVIEWS, reviewText, type Review } from './review';
 import type { SpindleFrontendContext } from 'lumiverse-spindle-types';
+import { anyCovered, buildStage, coverReply, maskedNames, nextStep, publicBlocks, publicLabel, publicLook, publicSaved } from './surprise';
 import { publicCues, suggestedCues, isDecisions, keepsCast, shortText, storyText, tokens, BLOCK_TYPES, fieldOf, isRemember, labelOf, lookStatus, NOTE_TYPES, looksFrom, paired, sections, type Block, type BlockType, type Mode } from './blocks';
 import { extractSignature, extractSwatches, parseDrive, parseThreads } from './board';
 import { createBoardView, renderWeightMeter, trimWords } from './board-view';
@@ -259,6 +260,13 @@ function oocBox(note: string): HTMLElement {
 }
 
 /** Keeps diagrams out of the chat stream: board notes show as a compact studio link pill instead of inline diagrams. */
+/** What the player's character knows when the story starts, open and readable right in the chat. */
+function dayOneBox(body: string): HTMLElement {
+  const box = el('section', undefined, 'pg-dayone'); box.setAttribute('aria-label', 'What you know on day one');
+  box.append(el('h4', 'What you know on day one'));
+  prose(box, body.replace(/^\s*[*_]*Name[*_]*\s*:.*\n?/i, '').trim());
+  return box;
+}
 function boardNoticePill(name: string, open: boolean, live: boolean): HTMLElement {
   const pill = el('div', undefined, 'pg-board-pill');
   const dot = el('span', '✦', 'pg-board-pill-icon');
@@ -352,7 +360,8 @@ function message(target: HTMLElement, text: string, live = false, savedNotes = f
     }
     const open = !/\n[ \t]*(```+|~~~+)[ \t]*$/.test(m[0]);
     // The current note is available from the saved link, even on older turns.
-    if ((live || savedNotes) && !open && type === 'Notes' && !/^(?:how they fit|cast map|the plan)$/i.test(fieldOf(body, 'Name')) && !/cast\s+map/i.test(rawLabel)) continue;
+    if ((live || savedNotes) && !open && type === 'Notes' && !/^(?:how they fit|cast map|the plan|day one)$/i.test(fieldOf(body, 'Name')) && !/cast\s+map/i.test(rawLabel)) continue;
+    if (type === 'Notes' && /^day one$/i.test(fieldOf(body, 'Name'))) { target.append(dayOneBox(body)); continue; }
     target.append(type ? ticket(type, body, open ? (live ? 'writing…' : 'not finished') : 'saved', rawLabel) : el('pre', body, 'pg-pre'));
   }
   prose(target, text.slice(at));
@@ -661,6 +670,16 @@ const STYLES = `
 .pg-app .pg-test-note{margin:9px 0;overflow-wrap:anywhere}
 .pg-app .pg-cues{white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0;font:13px/1.5 var(--pg-sans)}
 .pg-chips button:hover:not(:disabled){border-color:var(--pg-violet)}
+.pg-dayone{border:1px solid #b993ff55;border-left:3px solid var(--pg-violet);border-radius:9px;background:#b993ff0d;padding:12px 14px;margin:10px 0}
+.pg-dayone h4{margin:0 0 6px;font:650 13px/1.3 var(--pg-sans);color:var(--pg-violet)}
+.pg-dayone p:last-child{margin-bottom:0}
+.pg-build{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:9px;font:13px/1.45 var(--pg-sans)}
+.pg-build[hidden]{display:none}
+.pg-build span{flex:1 1 200px;color:var(--pg-pencil)}
+.pg-app.pg-typing .pg-build{display:none}
+.pg-card.pg-covered{border-style:dashed}
+.pg-coverbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 14px;font:13px/1.45 var(--pg-sans)}
+.pg-coverbar span{flex:1 1 220px;color:var(--pg-pencil)}
 .pg-mode{margin-left:auto;display:flex;border:1px solid var(--pg-edge);border-radius:7px;overflow:hidden;font-size:12px}
 .pg-app .pg-mode button{border:0;border-radius:0;padding:3px 9px;color:var(--pg-pencil);background:transparent}
 .pg-app .pg-mode button[aria-pressed=true]{background:var(--pg-violet);color:var(--pg-violet-ink);font-weight:650}
@@ -1071,15 +1090,22 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
   for (const kind of ['wheel', 'touchmove']) log.addEventListener(kind, () => { if (!streaming) keepReading = false; }, { passive: true });
   const compose = el('div', undefined, 'pg-compose');
   const chips = el('div', undefined, 'pg-chips');
+  const commandButtons: HTMLButtonElement[] = [];
   for (const [label, command, hint] of COMMANDS) {
     const b = el('button', label); b.type = 'button'; b.title = hint;
     b.addEventListener('click', () => void sendText(command)); chips.append(b);
+    b.dataset.command = command; commandButtons.push(b);
   }
   const mode = el('div', undefined, 'pg-mode'); mode.setAttribute('role', 'group'); mode.setAttribute('aria-label', 'Interview');
-  const modeButtons = (['full', 'quick'] as Mode[]).map(m => {
-    const b = el('button', m === 'full' ? 'Full interview' : 'Quick draft'); b.type = 'button';
-    b.title = m === 'full' ? 'Paige asks one section at a time.' : 'Paige drafts the whole piece from your pitch, then fixes the weak spots with you.';
-    b.addEventListener('click', () => { if (session?.mode !== m) void act(() => rpc.request<Session>('setMode', { mode: m }).then(s => { session = s; notify(m === 'quick' ? 'Quick draft is on. Paige will rough out each piece, then go after the weak spots.' : 'Full interview is on. Paige asks one section at a time.'); })); });
+  const MODES: [Mode, string, string, string][] = [
+    ['full', 'Full interview', 'Paige asks one section at a time.', 'Full interview is on. Paige asks one section at a time.'],
+    ['quick', 'Quick draft', 'Paige drafts the whole piece from your pitch, then fixes the weak spots with you.', 'Quick draft is on. Paige will rough out each piece, then go after the weak spots.'],
+    ['surprise', 'Surprise me', 'You settle what your character knows on day one. Paige builds the rest out of sight, so you find it out by playing.', 'Surprise me is on. Tell Paige the idea and who’s in it. She’ll write what you know on day one, and keep the rest to herself.'],
+  ];
+  const modeButtons = MODES.map(([m, label, hint, said]) => {
+    const b = el('button', label); b.type = 'button';
+    b.title = hint;
+    b.addEventListener('click', () => { if (session?.mode !== m) void act(() => rpc.request<Session>('setMode', { mode: m }).then(s => { session = s; notify(said); })); });
     mode.append(b); return b;
   });
   chips.append(mode);
@@ -1099,7 +1125,15 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
   const pending = el('div', undefined, 'pg-pending'); pending.hidden = true;
   let pendingPicture: { data: string; mime: PictureMime; url: string } | null = null;
   const row = el('div', undefined, 'pg-inputbar'); row.append(picButton, box, sendButton, stopButton);
-  compose.append(chips, pending, row, status, picFile);
+  // Surprise me: one button that builds, finishes, checks, or points at Make my card, whichever comes next.
+  const buildBar = el('div', undefined, 'pg-build'); buildBar.hidden = true;
+  const buildText = el('span'), buildButton = el('button', 'Build the rest', 'pg-btn pg-primary'); buildButton.type = 'button';
+  buildBar.append(buildText, buildButton);
+  buildButton.addEventListener('click', () => {
+    if (session && buildStage(session) === 'done') { show('sheet'); selectNotebook(false); make.scrollIntoView({ block: 'start' }); return; }
+    void build();
+  });
+  compose.append(buildBar, chips, pending, row, status, picFile);
 
   const showPending = () => {
     pending.replaceChildren(); pending.hidden = !pendingPicture;
@@ -1296,10 +1330,10 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
   sendButton.addEventListener('click', () => void sendText(box.value));
   let lookingUp: AbortController | undefined;
   stopButton.addEventListener('click', () => {
-    lookingUp?.abort();
+    lookingUp?.abort(); buildStopped = true;
     void rpc.request('stop').catch(() => {});
   });
-  retryButton.addEventListener('click', () => void talk('retry'));
+  retryButton.addEventListener('click', () => void ([...(session?.turns ?? [])].reverse().find(t => t.role === 'user')?.build ? build(true) : talk('retry')));
 
   // ── Notebook (Case Dossiers + Make My Card) ──
   const sheetScroll = el('div', undefined, 'pg-scroll pg-page');
@@ -1497,7 +1531,7 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     if (cardPicture && !result.notes.some(n => n.includes('picture couldn’t'))) { result.notes.push('The card’s picture is set.'); cardPicture = ''; }
     if (asCopy) { copyBox.checked = false; }
     const made = [
-      fixing ? (result.changes?.length ? `${asCopy ? `Saved the copy “${result.name}”` : `Saved to “${result.name}”`}. Changed: ${result.changes.join(', ')}.` : asCopy ? `Saved the copy “${result.name}”. Nothing was changed from the original.` : 'Nothing changed since the last save, so the card was left alone.')
+      fixing ? (result.changes?.length ? `${asCopy ? `Saved the copy “${result.name}”` : `Saved to “${result.name}”`}. Changed: ${anyCovered(result.session.blocks) ? `${result.changes.length} ${result.changes.length === 1 ? 'thing' : 'things'}, out of sight` : result.changes.join(', ')}.` : asCopy ? `Saved the copy “${result.name}”. Nothing was changed from the original.` : 'Nothing changed since the last save, so the card was left alone.')
         : `${result.updated ? 'Updated' : 'Made'} “${result.name}” with ${result.entries} lorebook ${result.entries === 1 ? 'entry' : 'entries'} and ${result.greetings} ${result.greetings === 1 ? 'greeting' : 'greetings'}.`,
       asCopy ? 'From here on, Update saves to the copy.' : '',
       result.personaName ? `Persona “${result.personaName}” is ready.` : '', result.personaNote, ...result.notes,
@@ -1762,7 +1796,7 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
       const result = await rpc.request<{ session: Session; stopped: boolean; cutOff: boolean }>(action, action === 'send' ? { text, review, targetId, ...test, ...profile, ...(picture ? { picture: { data: picture.data, mime: picture.mime } } : {}), ...(dryRun ? { dryRun: true } : {}) } : profile, partial => {
         if (!streaming) return;
         const keep = log.scrollTop;
-        streaming.text = partial; streaming.node.replaceChildren(); message(streaming.node, partial, true);
+        streaming.text = partial; streaming.node.replaceChildren(); message(streaming.node, session ? coverReply(partial, session, true) : partial, true);
         log.scrollTop = keep;
       });
       session = result.session;
@@ -1779,6 +1813,35 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
       if (!closed) render();
     }
   }
+
+  /** Runs a Surprise me build one step at a time. Each step is saved, so stopping or an error never loses what's done. */
+  async function build(restart = false) {
+    if (busy || closed || remoteBusy || !session) return;
+    if (!snapshot?.settings.connectionId) { show('settings'); settingsNotify('Pick a model connection for Paige first.', true); return; }
+    busy = true; buildStopped = false;
+    show('chat'); renderLog();
+    const node = el('div', undefined, 'pg-msg pg-paige'), working = el('p', '', 'pg-working');
+    node.append(working); log.append(node);
+    streaming = { node, text: '' }; keepReading = false;
+    notify('');
+    let label: string | null = restart ? 'Starting over' : nextStep(session)?.label ?? null, first = restart;
+    try {
+      while (label && !closed && !buildStopped) {
+        working.textContent = `${label}…`;
+        log.scrollTop = log.scrollHeight; update();
+        const result: { session: Session; next: string | null } = await rpc.request('build', first ? { restart: true } : {});
+        first = false; session = result.session; label = result.next;
+      }
+      if (buildStopped) notify('Stopped. What’s done so far is saved.');
+    } catch (e) {
+      notify(e instanceof Error ? e.message : 'Paige didn’t answer.', true);
+      try { const fresh = await rpc.request<Snapshot>('snapshot'); snapshot = fresh; session = fresh.session; } catch { /* keep what we have */ }
+    } finally {
+      streaming = null; busy = false;
+      if (!closed) { render(); log.scrollTop = log.scrollHeight; }
+    }
+  }
+  let buildStopped = false;
 
   const failedLast = new Set<string>();
   let castClock: ReturnType<typeof setInterval> | null = null;
@@ -1873,9 +1936,9 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
           node.append(el('div', label, 'pg-dry-chip'));
         }
         if (turn.testReport) node.append(el('div', (turn.incomplete ? 'Incomplete evidence · ' : '') + turn.testReport, 'pg-note pg-report'));
-        const cardChanges = turn.saved?.filter(line => !/^(?:Added|Updated) notes:/i.test(line)) ?? [];
-        const savedNotes = cardChanges.length < (turn.saved?.length ?? 0);
-        message(node, turn.content, false, savedNotes);
+        const cardChanges = publicSaved(turn.saved ?? [], session!.blocks).filter(line => !/^(?:Added|Updated) notes:/i.test(line));
+        const savedNotes = !!turn.saved?.some(line => /^(?:Added|Updated) notes:/i.test(line));
+        message(node, coverReply(turn.content, session!), false, savedNotes);
         if (turn.review === 'character' && !turn.cut && !turn.incomplete) {
           const target = session!.blocks.find(b => b.id === turn.targetId);
           const cues = suggestedCues(turn.content);
@@ -2070,7 +2133,40 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     inner.append(tests);
   }
 
+  /** A covered piece: what you'd see on meeting them, and a way to look anyway. */
+  function coveredPiece(block: Block): HTMLDetailsElement {
+    const blocks = session?.blocks ?? [], meta = TYPE_BADGE[block.type];
+    const box = el('details', undefined, 'pg-card pg-covered');
+    box.style.setProperty('--pg-accent', meta.color);
+    const head = el('summary'), badge = el('span', meta.code, 'pg-badge');
+    badge.style.color = meta.color; badge.style.borderColor = `${meta.color}4d`;
+    head.append(badge, el('span', publicLabel(block, blocks), 'pg-card-name'), el('span', 'covered', 'pg-card-tag'));
+    const inner = el('div', undefined, 'pg-inner'), look = publicLook(block, blocks);
+    if (look) inner.append(el('p', look));
+    inner.append(el('p', 'The rest is covered so you can find it out by playing.', 'pg-note'));
+    const actions = el('div', undefined, 'pg-row');
+    if (block.type === 'First message') {
+      const keep = el('input'); keep.type = 'checkbox'; keep.checked = block.keep !== false;
+      const keepRow = el('label'); keepRow.append(keep, el('span', 'Use on the card'));
+      keep.addEventListener('change', () => void act(() => rpc.request<Session>('keepFirst', { id: block.id, keep: keep.checked }).then(s => { session = s; })));
+      actions.append(keepRow);
+    }
+    actions.append(pressTwice('Open it anyway', 'Press again to see everything', () => void act(() => rpc.request<Session>('uncover', { id: block.id }).then(s => { session = s; }))));
+    inner.append(actions); box.append(head, inner);
+    return box;
+  }
+  function pressTwice(label: string, again: string, run: () => void): HTMLButtonElement {
+    const b = el('button', label, 'pg-btn pg-btn-sm'); b.type = 'button';
+    let armed: ReturnType<typeof setTimeout> | null = null;
+    b.addEventListener('click', () => {
+      if (!armed) { b.textContent = again; armed = setTimeout(() => { armed = null; b.textContent = label; }, 4000); return; }
+      clearTimeout(armed); armed = null; run();
+    });
+    return b;
+  }
+
   function piece(block: Block, narratorCard: boolean): HTMLDetailsElement {
+    if (block.covered) return coveredPiece(block);
     const meta = TYPE_BADGE[block.type];
     const box = el('details', undefined, 'pg-card');
     box.style.setProperty('--pg-accent', meta.color);
@@ -2259,6 +2355,16 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     }
     const blocks = session?.blocks ?? [];
     const narratorCard = blocks.some(b => b.type === 'Narrator');
+    // Tests, reviews and scans quote the pieces, so they wait until nothing is covered.
+    const covered = blocks.filter(b => b.covered && b.type !== 'Notes').length, veiled = anyCovered(blocks);
+    checks.hidden = veiled;
+    if (veiled) continuity.preflight.hidden = continuity.baseline.hidden = editor.root.hidden = true;
+    if (covered) {
+      const bar = el('div', undefined, 'pg-coverbar');
+      bar.append(el('span', `${covered} ${covered === 1 ? 'piece is' : 'pieces are'} covered so you can find them out by playing. Tell Paige in Chat if something plays wrong and she’ll fix it out of sight.`),
+        pressTwice('Uncover everything', 'Press again to see it all', () => void act(() => rpc.request<Session>('uncover', { all: true }).then(s => { session = s; }))));
+      pieces.append(bar);
+    }
     loadChoices();
     const privateCount = blocks.filter(b => b.type === 'Notes').length;
     noteTab.textContent = privateCount ? 'Paige’s notes (' + privateCount + ')' : 'Paige’s notes';
@@ -2273,8 +2379,8 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     }
 
     // Update live Story Board + Make meter
-    boardCtrl?.render(blocks);
-    makeMeterSlot.replaceChildren(renderWeightMeter(blocks));
+    if (veiled) boardCtrl?.render(publicBlocks(blocks), maskedNames(blocks)); else boardCtrl?.render(blocks);
+    makeMeterSlot.replaceChildren(renderWeightMeter(maskedNames(blocks)));
 
     const main = blocks.find(b => b.type === 'Narrator') ?? blocks.find(b => b.type === 'Main character');
     cardName.placeholder = main?.name || 'Name the card';
@@ -2282,11 +2388,12 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     const fixing = session?.source;
     copyRow.hidden = !fixing;
     const lookNow = lookStatus(blocks, session?.sentLooks);
+    const safeName = (name: string) => { const b = blocks.find(x => x.covered && x.name.toLowerCase() === name.toLowerCase()); return b ? publicLabel(b, blocks) : name; };
     const firstTime = !fixing && !session?.card;
     looksText.textContent = firstTime ? 'Also send everyone’s looks to LumiCast, so they show up in Lumi Studio ready to draw'
-      : lookNow.added.length ? `Also send new looks to LumiCast: ${lookNow.added.join(', ')}` : 'Also send new looks to LumiCast (none right now)';
-    lookAgainText.dataset.names = firstTime ? '' : lookNow.changed.join(', ');
-    lookAgainText.textContent = `Also re-send changed looks: ${lookNow.changed.join(', ')}. LumiCast makes a new profile for each and leaves the old one alone.`;
+      : lookNow.added.length ? `Also send new looks to LumiCast: ${lookNow.added.map(safeName).join(', ')}` : 'Also send new looks to LumiCast (none right now)';
+    lookAgainText.dataset.names = firstTime ? '' : lookNow.changed.map(safeName).join(', ');
+    lookAgainText.textContent = `Also re-send changed looks: ${lookNow.changed.map(safeName).join(', ')}. LumiCast makes a new profile for each and leaves the old one alone.`;
     lookAgainRow.hidden = !looks.checked || !lookAgainText.dataset.names;
     if (!fixing) copyBox.checked = false;
     nameField.hidden = !!fixing && !copyBox.checked;
@@ -2315,7 +2422,7 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     if (warn) lines.push('A reply ended early. Check for any missing pieces before saving.');
     const cardPieces = blocks.filter(b => !NOTE_TYPES.includes(b.type));
     const pendingBlocks = session?.source ? cardPieces.filter(changed) : session?.card ? cardPieces.filter(b => b.updatedAt > session!.card!.savedAt) : [];
-    if (pendingBlocks.length) lines.push(`Not on the card yet: ${pendingBlocks.map(b => b.name || b.type).join(', ')}.`);
+    if (pendingBlocks.length) lines.push(`Not on the card yet: ${[...new Set(pendingBlocks.map(b => publicLabel(b, blocks)))].join(', ')}.`);
     else if (session?.card || session?.source) lines.push('Everything in the notebook is on the card.');
     unsaved.textContent = lines.join('\n'); unsaved.hidden = !lines.length; unsaved.dataset.warn = String(warn);
   }
@@ -2338,13 +2445,19 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     sendButton.hidden = working && !!streaming; stopButton.hidden = !(working && (streaming || remoteBusy));
     sendButton.disabled = working; box.disabled = false;
     for (const b of chips.querySelectorAll('button')) (b as HTMLButtonElement).disabled = working;
+    // Only You decide means anything when there's no section-by-section interview.
+    for (const b of commandButtons) b.hidden = session?.mode === 'surprise' && b.dataset.command !== 'you decide';
+    const stage = session ? buildStage(session) : 'none';
+    buildBar.hidden = stage === 'none'; buildButton.disabled = working || dirty || continuity.dirty;
+    const say = { none: ['', ''], ready: ['Happy with day one? Paige builds everything else out of sight.', 'Build the rest'], partial: ['The build isn’t finished. What’s done is saved.', 'Finish building'], check: [session?.build?.checkedAt ? 'Something changed since the last check.' : 'Everything’s written. It still needs checking against day one.', 'Check it against day one'], done: ['Built and checked against day one.', 'Go to Make my card'] }[stage];
+    buildText.textContent = say[0]; buildButton.textContent = say[1];
     const retry = session?.turns.slice().reverse().find(t => t.role === 'user');
     const count = retry?.moments ? retry.moments.length : retry?.sequence ? storyCalls(retry.sequence) : retry?.review === 'character' ? 2 : retry?.review === 'play' ? 1 : 0;
     retryButton.textContent = count ? '↻ Retry (' + count + ' story + 1 review)' : '↻ Retry';
     retryButton.disabled = working || continuity.dirty || !retry;
     const recap = log.querySelector<HTMLButtonElement>('.pg-recap');
     if (recap) recap.disabled = working;
-    modeButtons.forEach((b, i) => b.setAttribute('aria-pressed', String((session?.mode ?? 'full') === (['full', 'quick'] as Mode[])[i])));
+    modeButtons.forEach((b, i) => b.setAttribute('aria-pressed', String((session?.mode ?? 'full') === MODES[i][0])));
     makeButton.disabled = working || dirty || continuity.dirty || (!session?.source && !session?.blocks.some(b => b.type !== 'First message' && b.type !== 'Notes'));
     bringButton.disabled = working; readBox.disabled = working; chatPick.disabled = working;
     resendButton.disabled = working || !!castTimer; saveSettings.disabled = working; startOver.disabled = working; saveBackup.disabled = working; loadBackup.disabled = working; confirmLoad.disabled = working;

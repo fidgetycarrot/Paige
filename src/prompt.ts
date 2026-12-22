@@ -1,6 +1,7 @@
 import { continuityGuide, isContinuity, openingName } from './continuity';
 import { CRAFT, CUE_RULES, FIDELITY, AUTHORING } from './creative';
 import { CARD } from './paige-card';
+import { SURPRISE_NOTES, SURPRISE_REMINDER } from './surprise';
 import { BLOCK_TYPES, isDecisions, cardSize, castCheck, castLine, fence, NOTE_TYPES, sizeLine, type Block, type Mode } from './blocks';
 import { boardSummaryText } from './board';
 
@@ -198,6 +199,7 @@ const MODE_NOTES: Record<Mode, string> = {
 - Then go through only the weak, generic or guessed spots, one or two per message: say what you guessed and why it matters, offer a sharper version, ask keep or change. Push back the same way you would in a full interview.
 - Whenever something changes, output the whole updated block again (same label and Name) so the notebook gets the new version.
 - NSFW sections follow the NSFW setting as usual. {{user}} can switch back to the full interview on the panel.`,
+  surprise: SURPRISE_NOTES,
 };
 
 export function appNotes(mode: Mode, perspective?: string): string {
@@ -385,6 +387,7 @@ export function greeting(mode: Mode): string {
   text = replaceOnce(text, ' Direct gets you \'green.\' And NSFW on, or keep it SFW?"', ' Direct gets you \'green.\' Third, NSFW on, or keep it SFW?"');
   text = replaceOnce(text, '\n\n"Then give me the pitch in a few sentences."', '');
   if (mode === 'quick') text += '\n\n*She flips to a fresh page.* "Quick mode, huh. Give me the pitch and I\'ll rough out the whole piece myself. Then we go after the weak spots."';
+  if (mode === 'surprise') text += '\n\n*She turns the clipboard face down.* "Surprise mode. Tell me the idea and who\'s in it. We\'ll settle what you know on day one, and I\'ll keep the rest to myself."';
   return text;
 }
 
@@ -559,7 +562,7 @@ export function buildMessages(input: { audit?: boolean; review?: string; mode: M
     };
     messages[1] = { role: 'user', content: [transcript, ...toParts(messages[1].content)] };
   }
-  const task = input.review ?? [CARD.post_history_instructions, '- Finished blocks use the app\'s format: type label alone on the first line inside the code fence.', CHAT_STYLE].join('\n');
+  const task = input.review ?? [CARD.post_history_instructions, '- Finished blocks use the app\'s format: type label alone on the first line inside the code fence.', CHAT_STYLE, ...(input.mode === 'surprise' ? [SURPRISE_REMINDER] : [])].join('\n');
   messages.push({ role: 'system', content: [input.perspective, task].filter(Boolean).join('\n') });
   return messages;
 }

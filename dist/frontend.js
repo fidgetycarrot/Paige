@@ -1581,6 +1581,183 @@ async function playContext(ctx, snapshot, settings, signal) {
   }
 }
 
+// src/surprise.ts
+var noteNamed = (b, rx) => b.type === "Notes" && rx.test(b.name.trim());
+var isDayOne = (b) => noteNamed(b, /^day one$/i);
+var isBuildList = (b) => noteNamed(b, /^build list$/i);
+var isMap = (b) => noteNamed(b, /^how they fit$/i);
+var staysOpen = (b) => b.type === "Persona" || b.type === "Notes" && /^(?:day one|decisions|the plan)$/i.test(b.name.trim());
+var dayOneText = (blocks) => (blocks.find(isDayOne)?.body ?? "").replace(/^Name:.*\n?/i, "").trim();
+var anyCovered = (blocks) => blocks.some((b) => b.covered);
+var hiding = (s) => !!s && (s.mode === "surprise" || anyCovered(s.blocks));
+var PEOPLE2 = ["Main character", "Side character"];
+var TITLES = /^(?:the|a|an|mr|mrs|ms|miss|dr|sir|lady|lord|captain|sergeant|professor|father|mother|sister|brother|uncle|aunt|old|young)$/i;
+var words = (s) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+function onDayOne(b, dayOne) {
+  const page = ` ${words(dayOne)} `;
+  const parts = words(b.name).split(" ").filter(Boolean);
+  while (parts.length > 1 && TITLES.test(parts[0]))
+    parts.shift();
+  if (!parts.length)
+    return false;
+  return page.includes(` ${parts.join(" ")} `) || PEOPLE2.includes(b.type) && parts[0].length > 1 && page.includes(` ${parts[0]} `);
+}
+function publicLabel(b, blocks) {
+  if (!b.covered || onDayOne(b, dayOneText(blocks)))
+    return b.name || b.type;
+  switch (b.type) {
+    case "Narrator":
+      return b.name || "The narrator";
+    case "Scenario":
+      return "The story";
+    case "Main character":
+    case "Side character":
+      return "Someone you haven’t met";
+    case "Location":
+      return "A place you haven’t seen";
+    case "First message":
+      return `Opening ${blocks.filter((x) => x.type === "First message").findIndex((x) => x.id === b.id) + 1}`;
+    case "Notes":
+      return isBuildList(b) ? "What Paige is building" : isMap(b) ? "How they fit" : isContinuity(b) ? "Starting state" : "A private note";
+    default:
+      return "Something to find out";
+  }
+}
+function publicLook(b, blocks) {
+  if (!PEOPLE2.includes(b.type) || !onDayOne(b, dayOneText(blocks)))
+    return "";
+  return sections(b.body).get("look")?.trim() ?? "";
+}
+function publicBlocks(blocks) {
+  const page = dayOneText(blocks);
+  return blocks.flatMap((b) => {
+    if (!b.covered)
+      return isBuildList(b) ? [] : [b];
+    if (!onDayOne(b, page) || !(PEOPLE2.includes(b.type) || b.type === "Location"))
+      return [];
+    const look = publicLook(b, blocks);
+    const seen = PEOPLE2.includes(b.type) ? ["Hair", "Eyes", "Usual outfit"].map((l) => [l, fieldOf(b.body, l)]).filter(([, v]) => v).map(([l, v]) => `${l}: ${v}`) : [];
+    return [{ ...b, body: [`Name: ${b.name}`, ...seen.length ? ["## Appearance", ...seen] : [], ...look ? ["## Look", look] : []].join(`
+`) }];
+  });
+}
+var maskedNames = (blocks) => blocks.map((b) => b.covered ? { ...b, name: publicLabel(b, blocks) } : b);
+var sameName = (a, b) => {
+  const x = words(a), y = words(b);
+  return !!x && !!y && (x === y || x.startsWith(`${y} `) || y.startsWith(`${x} `));
+};
+var FENCES = /(^|\n)[ \t]*(```+|~~~+)([^\n]*)\n([\s\S]*?)(?:(\n[ \t]*\2[ \t]*)(?=\n|$)|$)/g;
+function coverReply(text, s, live = false) {
+  if (!hiding(s))
+    return text;
+  let hidden = 0, writing = false;
+  const shown = text.replace(FENCES, (whole, lead, _f, rawInfo, inner, closed) => {
+    const info = rawInfo.trim(), first = inner.split(`
+`).find((l) => l.trim()) ?? "";
+    const type = labelOf(info) ?? labelOf(first);
+    if (!type) {
+      if (live && !closed && inner.trim().length < 40) {
+        writing = true;
+        return lead;
+      }
+      return whole;
+    }
+    const name = fieldOf(inner, "Name") || type;
+    if (staysOpen({ type, name }))
+      return whole;
+    const saved = s.blocks.find((b) => b.type === type && (type === "Scenario" || sameName(b.name, name)));
+    if (saved && !saved.covered)
+      return whole;
+    hidden++;
+    if (!closed)
+      writing = true;
+    return lead;
+  }).replace(/\n{3,}/g, `
+
+`).trim();
+  if (live && (writing || hidden))
+    return `${shown}
+
+*Writing out of sight…*`.trim();
+  return shown || (hidden ? "*Changed, out of sight.*" : shown);
+}
+function publicSaved(lines, blocks) {
+  let unknown = 0;
+  const kept = lines.filter((line) => {
+    const m = /^(?:Added|Updated) ([^:]+): (.*)$/i.exec(line);
+    if (!m || /^notes$/i.test(m[1]))
+      return true;
+    const b = blocks.find((x) => x.type.toLowerCase() === m[1].toLowerCase() && sameName(x.name, m[2]));
+    if (!b?.covered || onDayOne(b, dayOneText(blocks)) || ["Narrator", "Scenario", "First message"].includes(b.type))
+      return true;
+    unknown++;
+    return false;
+  });
+  return unknown ? [...kept, `${unknown} ${unknown === 1 ? "piece" : "pieces"} you haven’t come across yet`] : kept;
+}
+var listable = BLOCK_TYPES.filter((t) => !["Notes", "Narrator", "Scenario", "Lore", "Card field"].includes(t));
+function readBuildList(blocks) {
+  const list = blocks.find(isBuildList);
+  if (!list)
+    return [];
+  const out = [];
+  for (const line of list.body.split(`
+`)) {
+    const m = /^\s*(?:[-*•]|\d+[.)])\s*[*_]*([^:*_]+?)[*_]*\s*:\s*[*_]*(.+?)[*_]*\s*$/.exec(line);
+    if (!m)
+      continue;
+    const type = labelOf(m[1].trim()) ?? labelOf(m[1].trim().replace(/s$/i, ""));
+    if (!type || !listable.includes(type))
+      continue;
+    if (type === "First message") {
+      if (!out.some((w) => w.type === type))
+        out.push({ type, name: "", count: Math.min(4, Math.max(1, parseInt(m[2], 10) || 1)) });
+      continue;
+    }
+    const name = m[2].split(/\s+[—–-]\s+/)[0].trim().slice(0, 120);
+    if (name && !out.some((w) => w.type === type && sameName(w.name, name)))
+      out.push({ type, name });
+  }
+  return out.slice(0, 18);
+}
+var has = (blocks, w) => w.type === "First message" ? blocks.filter((b) => b.type === w.type).length >= (w.count ?? 1) : w.type === "Persona" ? blocks.some((b) => b.type === "Persona") : blocks.some((b) => b.type === w.type && sameName(b.name, w.name));
+var BATCHES = [
+  { types: ["Main character"], size: 2, label: "Writing the people who matter most" },
+  { types: ["Side character"], size: 3, label: "Writing everyone else" },
+  { types: ["Location", "Item", "Faction", "History", "Concept"], size: 5, label: "Writing the places and the rest of the world" },
+  { types: ["Persona", "First message"], size: 2, label: "Writing the openings" }
+];
+var isPiece = (b) => !["Notes", "Persona"].includes(b.type);
+function needsCheck(s) {
+  if (!s.blocks.some(isDayOne) || !s.blocks.some(isPiece))
+    return false;
+  const at = s.build?.checkedAt;
+  return !at || s.blocks.some((b) => (isPiece(b) || isDayOne(b)) && b.updatedAt > at);
+}
+function nextStep(s) {
+  if (!s.blocks.some(isDayOne))
+    return null;
+  if (!s.source) {
+    if (!s.blocks.some(isBuildList) || !s.blocks.some((b) => b.type === "Scenario"))
+      return { kind: "plan", label: "Working out what everyone wants" };
+    const missing = readBuildList(s.blocks).filter((w) => !has(s.blocks, w));
+    for (const batch of BATCHES) {
+      const want = missing.filter((w) => batch.types.includes(w.type)).slice(0, batch.size);
+      if (want.length)
+        return { kind: "write", label: batch.label, want };
+    }
+  }
+  return needsCheck(s) ? { kind: "check", label: "Checking every piece against day one" } : null;
+}
+function buildStage(s) {
+  if (s.mode !== "surprise" || !s.blocks.some(isDayOne))
+    return "none";
+  const step = nextStep(s);
+  if (!step)
+    return s.blocks.some(isPiece) ? "done" : "none";
+  return step.kind === "check" ? "check" : step.kind === "plan" ? "ready" : "partial";
+}
+
 // src/board.ts
 var COLOR_MAP = {
   black: "#1f2028",
@@ -2199,9 +2376,10 @@ function createBoardView(options) {
   let hoveredEdgeId = null;
   let castOnly = false;
   let showLabels = false;
-  let lastBlocks = [];
-  function draw(blocks) {
+  let lastBlocks = [], lastFull = [];
+  function draw(blocks, weighed = blocks) {
     lastBlocks = blocks;
+    lastFull = weighed;
     const expanded = !!options.isExpanded?.();
     const graph = buildBoardGraph(blocks);
     root.replaceChildren();
@@ -2222,7 +2400,7 @@ function createBoardView(options) {
         b.setAttribute("aria-pressed", String(castOnly === onlyCast));
         b.addEventListener("click", () => {
           castOnly = onlyCast;
-          draw(lastBlocks);
+          draw(lastBlocks, lastFull);
         });
         toggle.append(b);
       }
@@ -2234,7 +2412,7 @@ function createBoardView(options) {
       lblBtn.setAttribute("aria-pressed", String(showLabels));
       lblBtn.addEventListener("click", () => {
         showLabels = !showLabels;
-        draw(lastBlocks);
+        draw(lastBlocks, lastFull);
       });
       tools.append(lblBtn);
     }
@@ -2243,7 +2421,7 @@ function createBoardView(options) {
       reset.type = "button";
       reset.addEventListener("click", () => {
         pinnedCoords.clear();
-        draw(lastBlocks);
+        draw(lastBlocks, lastFull);
       });
       tools.append(reset);
     }
@@ -2544,7 +2722,7 @@ function createBoardView(options) {
             renderInspector();
           } else {
             if (pinnedCoords.size === 1)
-              draw(lastBlocks);
+              draw(lastBlocks, lastFull);
           }
         };
         g.addEventListener("pointerup", finishPointer);
@@ -2643,7 +2821,7 @@ function createBoardView(options) {
     const threadsSec = htmlEl("section", undefined, "pg-board-sec");
     threadsSec.append(htmlEl("h4", "Threads in Motion", "pg-sec-label"));
     if (!graph.threads.length) {
-      threadsSec.append(htmlEl("p", "Once the Scenario settles, the 2–3 active pressures moving behind the scenes show up here as step-by-step tracks.", "pg-board-muted"));
+      threadsSec.append(htmlEl("p", weighed !== blocks ? "Things are moving behind the scenes. You’ll find out as you play." : "Once the Scenario settles, the 2–3 active pressures moving behind the scenes show up here as step-by-step tracks.", "pg-board-muted"));
     } else {
       const tracks = htmlEl("div", undefined, "pg-tracks");
       graph.threads.forEach((thread, idx) => {
@@ -2664,7 +2842,7 @@ function createBoardView(options) {
       threadsSec.append(tracks);
     }
     const meterSec = htmlEl("section", undefined, "pg-board-sec");
-    meterSec.append(htmlEl("h4", "Card Weight & Cast Roster", "pg-sec-label"), renderWeightMeter(blocks));
+    meterSec.append(htmlEl("h4", "Card Weight & Cast Roster", "pg-sec-label"), renderWeightMeter(weighed));
     sideCol.append(threadsSec, meterSec);
     bodyGrid.append(mainCol, sideCol);
     root.append(bodyGrid);
@@ -3174,6 +3352,13 @@ function oocBox(note) {
   box.append(head, text);
   return box;
 }
+function dayOneBox(body) {
+  const box = el2("section", undefined, "pg-dayone");
+  box.setAttribute("aria-label", "What you know on day one");
+  box.append(el2("h4", "What you know on day one"));
+  prose(box, body.replace(/^\s*[*_]*Name[*_]*\s*:.*\n?/i, "").trim());
+  return box;
+}
 function boardNoticePill(name, open, live) {
   const pill = el2("div", undefined, "pg-board-pill");
   const dot = el2("span", "✦", "pg-board-pill-icon");
@@ -3273,8 +3458,12 @@ function message(target, text, live = false, savedNotes = false) {
 `);
     }
     const open = !/\n[ \t]*(```+|~~~+)[ \t]*$/.test(m[0]);
-    if ((live || savedNotes) && !open && type === "Notes" && !/^(?:how they fit|cast map|the plan)$/i.test(fieldOf(body, "Name")) && !/cast\s+map/i.test(rawLabel))
+    if ((live || savedNotes) && !open && type === "Notes" && !/^(?:how they fit|cast map|the plan|day one)$/i.test(fieldOf(body, "Name")) && !/cast\s+map/i.test(rawLabel))
       continue;
+    if (type === "Notes" && /^day one$/i.test(fieldOf(body, "Name"))) {
+      target.append(dayOneBox(body));
+      continue;
+    }
     target.append(type ? ticket(type, body, open ? live ? "writing…" : "not finished" : "saved", rawLabel) : el2("pre", body, "pg-pre"));
   }
   prose(target, text.slice(at));
@@ -3582,6 +3771,16 @@ var STYLES = `
 .pg-app .pg-test-note{margin:9px 0;overflow-wrap:anywhere}
 .pg-app .pg-cues{white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0;font:13px/1.5 var(--pg-sans)}
 .pg-chips button:hover:not(:disabled){border-color:var(--pg-violet)}
+.pg-dayone{border:1px solid #b993ff55;border-left:3px solid var(--pg-violet);border-radius:9px;background:#b993ff0d;padding:12px 14px;margin:10px 0}
+.pg-dayone h4{margin:0 0 6px;font:650 13px/1.3 var(--pg-sans);color:var(--pg-violet)}
+.pg-dayone p:last-child{margin-bottom:0}
+.pg-build{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:9px;font:13px/1.45 var(--pg-sans)}
+.pg-build[hidden]{display:none}
+.pg-build span{flex:1 1 200px;color:var(--pg-pencil)}
+.pg-app.pg-typing .pg-build{display:none}
+.pg-card.pg-covered{border-style:dashed}
+.pg-coverbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 14px;font:13px/1.45 var(--pg-sans)}
+.pg-coverbar span{flex:1 1 220px;color:var(--pg-pencil)}
 .pg-mode{margin-left:auto;display:flex;border:1px solid var(--pg-edge);border-radius:7px;overflow:hidden;font-size:12px}
 .pg-app .pg-mode button{border:0;border-radius:0;padding:3px 9px;color:var(--pg-pencil);background:transparent}
 .pg-app .pg-mode button[aria-pressed=true]{background:var(--pg-violet);color:var(--pg-violet-ink);font-weight:650}
@@ -4092,25 +4291,33 @@ function setup(ctx, options = {}) {
     }, { passive: true });
   const compose = el2("div", undefined, "pg-compose");
   const chips = el2("div", undefined, "pg-chips");
+  const commandButtons = [];
   for (const [label, command, hint] of COMMANDS) {
     const b = el2("button", label);
     b.type = "button";
     b.title = hint;
     b.addEventListener("click", () => void sendText(command));
     chips.append(b);
+    b.dataset.command = command;
+    commandButtons.push(b);
   }
   const mode = el2("div", undefined, "pg-mode");
   mode.setAttribute("role", "group");
   mode.setAttribute("aria-label", "Interview");
-  const modeButtons = ["full", "quick"].map((m) => {
-    const b = el2("button", m === "full" ? "Full interview" : "Quick draft");
+  const MODES = [
+    ["full", "Full interview", "Paige asks one section at a time.", "Full interview is on. Paige asks one section at a time."],
+    ["quick", "Quick draft", "Paige drafts the whole piece from your pitch, then fixes the weak spots with you.", "Quick draft is on. Paige will rough out each piece, then go after the weak spots."],
+    ["surprise", "Surprise me", "You settle what your character knows on day one. Paige builds the rest out of sight, so you find it out by playing.", "Surprise me is on. Tell Paige the idea and who’s in it. She’ll write what you know on day one, and keep the rest to herself."]
+  ];
+  const modeButtons = MODES.map(([m, label, hint, said]) => {
+    const b = el2("button", label);
     b.type = "button";
-    b.title = m === "full" ? "Paige asks one section at a time." : "Paige drafts the whole piece from your pitch, then fixes the weak spots with you.";
+    b.title = hint;
     b.addEventListener("click", () => {
       if (session?.mode !== m)
         act(() => rpc.request("setMode", { mode: m }).then((s) => {
           session = s;
-          notify(m === "quick" ? "Quick draft is on. Paige will rough out each piece, then go after the weak spots." : "Full interview is on. Paige asks one section at a time.");
+          notify(said);
         }));
     });
     mode.append(b);
@@ -4151,7 +4358,21 @@ function setup(ctx, options = {}) {
   let pendingPicture = null;
   const row = el2("div", undefined, "pg-inputbar");
   row.append(picButton, box, sendButton, stopButton);
-  compose.append(chips, pending, row, status, picFile);
+  const buildBar = el2("div", undefined, "pg-build");
+  buildBar.hidden = true;
+  const buildText = el2("span"), buildButton = el2("button", "Build the rest", "pg-btn pg-primary");
+  buildButton.type = "button";
+  buildBar.append(buildText, buildButton);
+  buildButton.addEventListener("click", () => {
+    if (session && buildStage(session) === "done") {
+      show("sheet");
+      selectNotebook(false);
+      make.scrollIntoView({ block: "start" });
+      return;
+    }
+    build();
+  });
+  compose.append(buildBar, chips, pending, row, status, picFile);
   const showPending = () => {
     pending.replaceChildren();
     pending.hidden = !pendingPicture;
@@ -4447,9 +4668,10 @@ function setup(ctx, options = {}) {
   let lookingUp;
   stopButton.addEventListener("click", () => {
     lookingUp?.abort();
+    buildStopped = true;
     rpc.request("stop").catch(() => {});
   });
-  retryButton.addEventListener("click", () => void talk("retry"));
+  retryButton.addEventListener("click", () => void ([...session?.turns ?? []].reverse().find((t) => t.role === "user")?.build ? build(true) : talk("retry")));
   const sheetScroll = el2("div", undefined, "pg-scroll pg-page");
   const pieces = el2("div");
   const notePieces = el2("div");
@@ -4726,7 +4948,7 @@ function setup(ctx, options = {}) {
       copyBox.checked = false;
     }
     const made = [
-      fixing ? result.changes?.length ? `${asCopy ? `Saved the copy “${result.name}”` : `Saved to “${result.name}”`}. Changed: ${result.changes.join(", ")}.` : asCopy ? `Saved the copy “${result.name}”. Nothing was changed from the original.` : "Nothing changed since the last save, so the card was left alone." : `${result.updated ? "Updated" : "Made"} “${result.name}” with ${result.entries} lorebook ${result.entries === 1 ? "entry" : "entries"} and ${result.greetings} ${result.greetings === 1 ? "greeting" : "greetings"}.`,
+      fixing ? result.changes?.length ? `${asCopy ? `Saved the copy “${result.name}”` : `Saved to “${result.name}”`}. Changed: ${anyCovered(result.session.blocks) ? `${result.changes.length} ${result.changes.length === 1 ? "thing" : "things"}, out of sight` : result.changes.join(", ")}.` : asCopy ? `Saved the copy “${result.name}”. Nothing was changed from the original.` : "Nothing changed since the last save, so the card was left alone." : `${result.updated ? "Updated" : "Made"} “${result.name}” with ${result.entries} lorebook ${result.entries === 1 ? "entry" : "entries"} and ${result.greetings} ${result.greetings === 1 ? "greeting" : "greetings"}.`,
       asCopy ? "From here on, Update saves to the copy." : "",
       result.personaName ? `Persona “${result.personaName}” is ready.` : "",
       result.personaNote,
@@ -5188,7 +5410,7 @@ function setup(ctx, options = {}) {
         const keep = log.scrollTop;
         streaming.text = partial;
         streaming.node.replaceChildren();
-        message(streaming.node, partial, true);
+        message(streaming.node, session ? coverReply(partial, session, true) : partial, true);
         log.scrollTop = keep;
       });
       session = result.session;
@@ -5222,6 +5444,54 @@ function setup(ctx, options = {}) {
         render();
     }
   }
+  async function build(restart = false) {
+    if (busy || closed || remoteBusy || !session)
+      return;
+    if (!snapshot?.settings.connectionId) {
+      show("settings");
+      settingsNotify("Pick a model connection for Paige first.", true);
+      return;
+    }
+    busy = true;
+    buildStopped = false;
+    show("chat");
+    renderLog();
+    const node = el2("div", undefined, "pg-msg pg-paige"), working = el2("p", "", "pg-working");
+    node.append(working);
+    log.append(node);
+    streaming = { node, text: "" };
+    keepReading = false;
+    notify("");
+    let label = restart ? "Starting over" : nextStep(session)?.label ?? null, first = restart;
+    try {
+      while (label && !closed && !buildStopped) {
+        working.textContent = `${label}…`;
+        log.scrollTop = log.scrollHeight;
+        update();
+        const result = await rpc.request("build", first ? { restart: true } : {});
+        first = false;
+        session = result.session;
+        label = result.next;
+      }
+      if (buildStopped)
+        notify("Stopped. What’s done so far is saved.");
+    } catch (e) {
+      notify(e instanceof Error ? e.message : "Paige didn’t answer.", true);
+      try {
+        const fresh = await rpc.request("snapshot");
+        snapshot = fresh;
+        session = fresh.session;
+      } catch {}
+    } finally {
+      streaming = null;
+      busy = false;
+      if (!closed) {
+        render();
+        log.scrollTop = log.scrollHeight;
+      }
+    }
+  }
+  let buildStopped = false;
   const failedLast = new Set;
   let castClock = null;
   const stopCast = () => {
@@ -5356,9 +5626,9 @@ function setup(ctx, options = {}) {
         }
         if (turn.testReport)
           node.append(el2("div", (turn.incomplete ? "Incomplete evidence · " : "") + turn.testReport, "pg-note pg-report"));
-        const cardChanges = turn.saved?.filter((line) => !/^(?:Added|Updated) notes:/i.test(line)) ?? [];
-        const savedNotes = cardChanges.length < (turn.saved?.length ?? 0);
-        message(node, turn.content, false, savedNotes);
+        const cardChanges = publicSaved(turn.saved ?? [], session.blocks).filter((line) => !/^(?:Added|Updated) notes:/i.test(line));
+        const savedNotes = !!turn.saved?.some((line) => /^(?:Added|Updated) notes:/i.test(line));
+        message(node, coverReply(turn.content, session), false, savedNotes);
         if (turn.review === "character" && !turn.cut && !turn.incomplete) {
           const target = session.blocks.find((b) => b.id === turn.targetId);
           const cues = suggestedCues(turn.content);
@@ -5612,7 +5882,59 @@ function setup(ctx, options = {}) {
     tests.append(panel, el2("p", "Test inputs and reviews stay in Paige’s chat and backups. Simulated replies are discarded. Tests never edit your card.", "pg-note"));
     inner.append(tests);
   }
+  function coveredPiece(block) {
+    const blocks = session?.blocks ?? [], meta = TYPE_BADGE[block.type];
+    const box = el2("details", undefined, "pg-card pg-covered");
+    box.style.setProperty("--pg-accent", meta.color);
+    const head = el2("summary"), badge = el2("span", meta.code, "pg-badge");
+    badge.style.color = meta.color;
+    badge.style.borderColor = `${meta.color}4d`;
+    head.append(badge, el2("span", publicLabel(block, blocks), "pg-card-name"), el2("span", "covered", "pg-card-tag"));
+    const inner = el2("div", undefined, "pg-inner"), look = publicLook(block, blocks);
+    if (look)
+      inner.append(el2("p", look));
+    inner.append(el2("p", "The rest is covered so you can find it out by playing.", "pg-note"));
+    const actions = el2("div", undefined, "pg-row");
+    if (block.type === "First message") {
+      const keep = el2("input");
+      keep.type = "checkbox";
+      keep.checked = block.keep !== false;
+      const keepRow = el2("label");
+      keepRow.append(keep, el2("span", "Use on the card"));
+      keep.addEventListener("change", () => void act(() => rpc.request("keepFirst", { id: block.id, keep: keep.checked }).then((s) => {
+        session = s;
+      })));
+      actions.append(keepRow);
+    }
+    actions.append(pressTwice("Open it anyway", "Press again to see everything", () => void act(() => rpc.request("uncover", { id: block.id }).then((s) => {
+      session = s;
+    }))));
+    inner.append(actions);
+    box.append(head, inner);
+    return box;
+  }
+  function pressTwice(label, again, run) {
+    const b = el2("button", label, "pg-btn pg-btn-sm");
+    b.type = "button";
+    let armed = null;
+    b.addEventListener("click", () => {
+      if (!armed) {
+        b.textContent = again;
+        armed = setTimeout(() => {
+          armed = null;
+          b.textContent = label;
+        }, 4000);
+        return;
+      }
+      clearTimeout(armed);
+      armed = null;
+      run();
+    });
+    return b;
+  }
   function piece(block, narratorCard) {
+    if (block.covered)
+      return coveredPiece(block);
     const meta = TYPE_BADGE[block.type];
     const box = el2("details", undefined, "pg-card");
     box.style.setProperty("--pg-accent", meta.color);
@@ -5868,6 +6190,17 @@ function setup(ctx, options = {}) {
     }
     const blocks = session?.blocks ?? [];
     const narratorCard = blocks.some((b) => b.type === "Narrator");
+    const covered = blocks.filter((b) => b.covered && b.type !== "Notes").length, veiled = anyCovered(blocks);
+    checks.hidden = veiled;
+    if (veiled)
+      continuity.preflight.hidden = continuity.baseline.hidden = editor.root.hidden = true;
+    if (covered) {
+      const bar = el2("div", undefined, "pg-coverbar");
+      bar.append(el2("span", `${covered} ${covered === 1 ? "piece is" : "pieces are"} covered so you can find them out by playing. Tell Paige in Chat if something plays wrong and she’ll fix it out of sight.`), pressTwice("Uncover everything", "Press again to see it all", () => void act(() => rpc.request("uncover", { all: true }).then((s) => {
+        session = s;
+      }))));
+      pieces.append(bar);
+    }
     loadChoices();
     const privateCount = blocks.filter((b) => b.type === "Notes").length;
     noteTab.textContent = privateCount ? "Paige’s notes (" + privateCount + ")" : "Paige’s notes";
@@ -5888,8 +6221,11 @@ function setup(ctx, options = {}) {
       }
       (type === "Notes" ? notePieces : pieces).append(section);
     }
-    boardCtrl?.render(blocks);
-    makeMeterSlot.replaceChildren(renderWeightMeter(blocks));
+    if (veiled)
+      boardCtrl?.render(publicBlocks(blocks), maskedNames(blocks));
+    else
+      boardCtrl?.render(blocks);
+    makeMeterSlot.replaceChildren(renderWeightMeter(maskedNames(blocks)));
     const main = blocks.find((b) => b.type === "Narrator") ?? blocks.find((b) => b.type === "Main character");
     cardName.placeholder = main?.name || "Name the card";
     if (!cardName.value && session?.card?.name)
@@ -5897,10 +6233,14 @@ function setup(ctx, options = {}) {
     const fixing = session?.source;
     copyRow.hidden = !fixing;
     const lookNow = lookStatus(blocks, session?.sentLooks);
+    const safeName = (name) => {
+      const b = blocks.find((x) => x.covered && x.name.toLowerCase() === name.toLowerCase());
+      return b ? publicLabel(b, blocks) : name;
+    };
     const firstTime = !fixing && !session?.card;
-    looksText.textContent = firstTime ? "Also send everyone’s looks to LumiCast, so they show up in Lumi Studio ready to draw" : lookNow.added.length ? `Also send new looks to LumiCast: ${lookNow.added.join(", ")}` : "Also send new looks to LumiCast (none right now)";
-    lookAgainText.dataset.names = firstTime ? "" : lookNow.changed.join(", ");
-    lookAgainText.textContent = `Also re-send changed looks: ${lookNow.changed.join(", ")}. LumiCast makes a new profile for each and leaves the old one alone.`;
+    looksText.textContent = firstTime ? "Also send everyone’s looks to LumiCast, so they show up in Lumi Studio ready to draw" : lookNow.added.length ? `Also send new looks to LumiCast: ${lookNow.added.map(safeName).join(", ")}` : "Also send new looks to LumiCast (none right now)";
+    lookAgainText.dataset.names = firstTime ? "" : lookNow.changed.map(safeName).join(", ");
+    lookAgainText.textContent = `Also re-send changed looks: ${lookNow.changed.map(safeName).join(", ")}. LumiCast makes a new profile for each and leaves the old one alone.`;
     lookAgainRow.hidden = !looks.checked || !lookAgainText.dataset.names;
     if (!fixing)
       copyBox.checked = false;
@@ -5929,7 +6269,7 @@ function setup(ctx, options = {}) {
     const cardPieces = blocks.filter((b) => !NOTE_TYPES.includes(b.type));
     const pendingBlocks = session?.source ? cardPieces.filter(changed) : session?.card ? cardPieces.filter((b) => b.updatedAt > session.card.savedAt) : [];
     if (pendingBlocks.length)
-      lines.push(`Not on the card yet: ${pendingBlocks.map((b) => b.name || b.type).join(", ")}.`);
+      lines.push(`Not on the card yet: ${[...new Set(pendingBlocks.map((b) => publicLabel(b, blocks)))].join(", ")}.`);
     else if (session?.card || session?.source)
       lines.push("Everything in the notebook is on the card.");
     unsaved.textContent = lines.join(`
@@ -5961,6 +6301,14 @@ function setup(ctx, options = {}) {
     box.disabled = false;
     for (const b of chips.querySelectorAll("button"))
       b.disabled = working;
+    for (const b of commandButtons)
+      b.hidden = session?.mode === "surprise" && b.dataset.command !== "you decide";
+    const stage = session ? buildStage(session) : "none";
+    buildBar.hidden = stage === "none";
+    buildButton.disabled = working || dirty || continuity.dirty;
+    const say = { none: ["", ""], ready: ["Happy with day one? Paige builds everything else out of sight.", "Build the rest"], partial: ["The build isn’t finished. What’s done is saved.", "Finish building"], check: [session?.build?.checkedAt ? "Something changed since the last check." : "Everything’s written. It still needs checking against day one.", "Check it against day one"], done: ["Built and checked against day one.", "Go to Make my card"] }[stage];
+    buildText.textContent = say[0];
+    buildButton.textContent = say[1];
     const retry = session?.turns.slice().reverse().find((t) => t.role === "user");
     const count = retry?.moments ? retry.moments.length : retry?.sequence ? storyCalls(retry.sequence) : retry?.review === "character" ? 2 : retry?.review === "play" ? 1 : 0;
     retryButton.textContent = count ? "↻ Retry (" + count + " story + 1 review)" : "↻ Retry";
@@ -5968,7 +6316,7 @@ function setup(ctx, options = {}) {
     const recap = log.querySelector(".pg-recap");
     if (recap)
       recap.disabled = working;
-    modeButtons.forEach((b, i) => b.setAttribute("aria-pressed", String((session?.mode ?? "full") === ["full", "quick"][i])));
+    modeButtons.forEach((b, i) => b.setAttribute("aria-pressed", String((session?.mode ?? "full") === MODES[i][0])));
     makeButton.disabled = working || dirty || continuity.dirty || !session?.source && !session?.blocks.some((b) => b.type !== "First message" && b.type !== "Notes");
     bringButton.disabled = working;
     readBox.disabled = working;

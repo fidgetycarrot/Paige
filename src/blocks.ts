@@ -5,7 +5,8 @@ export const BLOCK_TYPES = ['Narrator', 'Main character', 'Side character', 'Sce
 /** Paige's own working notes: kept in the notebook so she remembers them, never saved to the card. */
 export const NOTE_TYPES: BlockType[] = ['Notes'];
 export type BlockType = typeof BLOCK_TYPES[number];
-export type Mode = 'full' | 'quick';
+export type Mode = 'full' | 'quick' | 'surprise';
+export const modeOf = (v: unknown): Mode => v === 'quick' || v === 'surprise' ? v : 'full';
 export const LORE_TYPES: BlockType[] = ['Location', 'Item', 'Faction', 'History', 'Concept'];
 
 export interface Block {
@@ -19,6 +20,8 @@ export interface Block {
   keep?: boolean;
   /** True once the user changed it on the Sheet. */
   edited?: boolean;
+  /** Kept out of sight so the player can find it out in play. They can open it any time. */
+  covered?: boolean;
   /** Where a piece of a card brought back to Paige lives in Lumiverse, so a fix goes back to the same place. */
   source?: BlockSource;
   /** The text as it was when the card was brought in; anything different is a change to save. */

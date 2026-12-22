@@ -149,7 +149,8 @@ function orderRing(outer: BoardNode[], edges: BoardEdge[]): BoardNode[] {
 
 export interface BoardController {
   root: HTMLElement;
-  render(blocks: Block[]): void;
+  /** full: every piece with safe names, for the weight bar when some are covered. */
+  render(blocks: Block[], full?: Block[]): void;
 }
 
 export function createBoardView(options: {
@@ -164,10 +165,10 @@ export function createBoardView(options: {
   let hoveredEdgeId: string | null = null;
   let castOnly = false;
   let showLabels = false;
-  let lastBlocks: Block[] = [];
+  let lastBlocks: Block[] = [], lastFull: Block[] = [];
 
-  function draw(blocks: Block[]) {
-    lastBlocks = blocks;
+  function draw(blocks: Block[], weighed: Block[] = blocks) {
+    lastBlocks = blocks; lastFull = weighed;
     const expanded = !!options.isExpanded?.();
     const graph: BoardGraph = buildBoardGraph(blocks);
     root.replaceChildren();
@@ -192,7 +193,7 @@ export function createBoardView(options: {
       for (const [onlyCast, label] of [[false, 'Full wall'], [true, 'Cast only']] as const) {
         const b = htmlEl('button', label); b.type = 'button';
         b.setAttribute('aria-pressed', String(castOnly === onlyCast));
-        b.addEventListener('click', () => { castOnly = onlyCast; draw(lastBlocks); });
+        b.addEventListener('click', () => { castOnly = onlyCast; draw(lastBlocks, lastFull); });
         toggle.append(b);
       }
       tools.append(toggle);
@@ -200,12 +201,12 @@ export function createBoardView(options: {
     if (expanded && shownEdges.length > 0) {
       const lblBtn = htmlEl('button', showLabels ? 'Hide labels' : 'Show labels', 'pg-btn pg-btn-sm'); lblBtn.type = 'button';
       lblBtn.setAttribute('aria-pressed', String(showLabels));
-      lblBtn.addEventListener('click', () => { showLabels = !showLabels; draw(lastBlocks); });
+      lblBtn.addEventListener('click', () => { showLabels = !showLabels; draw(lastBlocks, lastFull); });
       tools.append(lblBtn);
     }
     if (pinnedCoords.size > 0) {
       const reset = htmlEl('button', 'Reset pins', 'pg-btn pg-btn-sm'); reset.type = 'button';
-      reset.addEventListener('click', () => { pinnedCoords.clear(); draw(lastBlocks); });
+      reset.addEventListener('click', () => { pinnedCoords.clear(); draw(lastBlocks, lastFull); });
       tools.append(reset);
     }
     if (options.onToggleExpand) {
@@ -506,7 +507,7 @@ export function createBoardView(options: {
             renderInspector();
           } else {
             // Re-render header if Reset pins wasn't shown yet
-            if (pinnedCoords.size === 1) draw(lastBlocks);
+            if (pinnedCoords.size === 1) draw(lastBlocks, lastFull);
           }
         };
         g.addEventListener('pointerup', finishPointer);
@@ -603,7 +604,7 @@ export function createBoardView(options: {
     const threadsSec = htmlEl('section', undefined, 'pg-board-sec');
     threadsSec.append(htmlEl('h4', 'Threads in Motion', 'pg-sec-label'));
     if (!graph.threads.length) {
-      threadsSec.append(htmlEl('p', 'Once the Scenario settles, the 2–3 active pressures moving behind the scenes show up here as step-by-step tracks.', 'pg-board-muted'));
+      threadsSec.append(htmlEl('p', weighed !== blocks ? 'Things are moving behind the scenes. You’ll find out as you play.' : 'Once the Scenario settles, the 2–3 active pressures moving behind the scenes show up here as step-by-step tracks.', 'pg-board-muted'));
     } else {
       const tracks = htmlEl('div', undefined, 'pg-tracks');
       graph.threads.forEach((thread, idx) => {
@@ -626,7 +627,7 @@ export function createBoardView(options: {
 
     // ── Section 3: Visual Card Weight & Cast Meter ──
     const meterSec = htmlEl('section', undefined, 'pg-board-sec');
-    meterSec.append(htmlEl('h4', 'Card Weight & Cast Roster', 'pg-sec-label'), renderWeightMeter(blocks));
+    meterSec.append(htmlEl('h4', 'Card Weight & Cast Roster', 'pg-sec-label'), renderWeightMeter(weighed));
     sideCol.append(threadsSec, meterSec);
     bodyGrid.append(mainCol, sideCol);
     root.append(bodyGrid);

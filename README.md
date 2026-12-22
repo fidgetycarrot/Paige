@@ -16,6 +16,7 @@ Give it these permissions: generation, characters, world_books, personas, preset
 2. **Chat:** answer Paige. The buttons above the box send her commands: Skip, You decide, Back, What's done, Next, Done.
    - **Full interview** (the default): one section at a time.
    - **Quick draft:** give her the pitch and she drafts the whole piece, then goes through the weak spots with you.
+   - **Surprise me:** you settle what your character knows on day one, and she builds the rest out of sight. See below.
 3. **Board:** a live dark-slate **Story Board** that pins your character at the center, pins leads, side characters, places and factions around you, and draws sketched tension wires between them (**want**, **clash**, **ally / tie**, **secret**) straight from Paige's "How they fit" notes and character sheets. Drag pins to rearrange the wall, hover a wire for its callout, or click any pin to inspect its Look color swatches, wants and ties (and jump to its dossier). Underneath sit numbered **Threads in motion** (`NOW → NEXT → THEN`) tracks and a segmented **Card Weight & Cast Roster** bar against the 6k comfort line. Paige gets a live snapshot of the Board on every turn, so she knows where everyone sits, spots floating pins or matching hair/eye/outfit colors, and comments on the wall as you build.
 4. **Notebook:** every finished piece lands here as a case dossier — with color swatch dots pulled from Hair, Eyes and Usual outfit, a Story Look quote + signature badge, a collapsible Full picture spec for LumiCast, and an **Engine & Drive** stakes box. Open any dossier to read, edit or delete it; your edits win from then on. First messages have a "Use on the card" box.
 5. **Make my card**, at the bottom of the Notebook:
@@ -84,6 +85,20 @@ If a reply ends before Paige finishes (it hits the length limit, or breaks off i
 **Start over** is at the top of the panel. Press it twice to clear the chat and notebook; the old chat stays in Paige's storage, and cards you made stay in Lumiverse.
 
 **Retry** takes back Paige's last reply (and anything it put in the notebook) and asks again.
+
+## Surprise me
+
+For when you want to make the characters and still get to know them by playing.
+
+1. Pick **Surprise me** in Chat and tell Paige the idea, who's in it, how they look and what's off limits. She asks three questions at most.
+2. She writes **What you know on day one**: where you are, who you know, what has already happened between you and who else knows. It uses plain words, sexual ones included, and says how far things have gone. Correct it in Chat until it's right.
+3. **Build the rest** writes everything else out of sight, a few pieces at a time. It usually takes six to eight Paige calls. Each step is saved, so you can stop and press **Finish building** later.
+4. A separate check then compares every piece to day one and fixes anything that treats something as already happened when it hasn't. It gets the page and the pieces, not the chat. It checks a second time if it changed something. Pieces you edited yourself are left alone, and you're told if one may not match.
+5. **Make my card** as usual.
+
+Covered pieces show a name only if day one mentions it, plus the person's Look. Reviews, tests and the wording scan are hidden while anything is covered, because they quote the pieces. **Open it anyway** shows one piece, and **Uncover everything** shows them all.
+
+If something plays wrong, tell Paige what happened. She fixes it out of sight and says what will feel different, not why, unless you ask. Then press **Check it against day one** and update the card. Bringing a covered card back later keeps it covered.
 
 ## Finding a premise and writing openings
 

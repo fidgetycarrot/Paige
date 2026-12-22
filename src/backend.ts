@@ -8,7 +8,8 @@ import { CHARACTER_SYSTEM, SEQUENCE_SYSTEM, PROBES, OPENINGS, OPENING_RULES, typ
 import { presetTrial, type PlayPreview } from './playtest';
 import { isReview, opening, PLAY_SYSTEM, reviewRules, reviewText } from './review';
 import type { SpindleAPI, GenerationRequestDTO } from 'lumiverse-spindle-types';
-import { longContent, paired, suggestedCues, sections, isDecisions, BLOCK_TYPES, lookHash, PAIR_NOTE, type EntryPlan, looksFrom, lookStatus, parseBlocks, planCard, withoutSavedPieces, rememberLines, unfinishedPiece, upsertBlocks, type Block, type BlockType, type Mode } from './blocks';
+import { anyCovered, checkMessages, checkVerdict, cover, coverReply, dayOneText, doneText, has, isDayOne, nextStep, planTask, playerLine, staysOpen, writeTask, type BuildState, type Step } from './surprise';
+import { modeOf, longContent, paired, suggestedCues, sections, isDecisions, BLOCK_TYPES, lookHash, PAIR_NOTE, type EntryPlan, looksFrom, lookStatus, parseBlocks, planCard, withoutSavedPieces, rememberLines, unfinishedPiece, upsertBlocks, type Block, type BlockType, type Mode } from './blocks';
 import { buildMessages, fixGreeting, greeting, roleplayText } from './prompt';
 import { cardToBlocks, planFix, type CardIn, type CardSource, type EntryIn } from './fix';
 import { generationError, ModelRequestError } from './errors';
@@ -89,6 +90,17 @@ export function freshSession(mode: Mode): Session {
 }
 
 /** Loose check of a saved session, so a damaged file can't break the panel. */
+const surpriseMark = (s: Session) => anyCovered(s.blocks) && s.blocks.some(isDayOne)
+  ? { surprise: { dayOne: dayOneText(s.blocks), decisions: s.blocks.find(isDecisions)?.body ?? '' } } : {};
+function readBuild(value: unknown): BuildState {
+  const b = record(value), ids = (x: unknown) => Array.isArray(x) ? x.filter((y): y is string => typeof y === 'string').slice(0, 200) : [];
+  const counts = record(b.usage), usage = readUsage({ input_tokens: counts.in, output_tokens: counts.out, cached_tokens: counts.cached });
+  return {
+    ...(typeof b.line === 'string' ? { line: b.line.slice(0, 240) } : {}), ...(usage ? { usage } : {}),
+    ...(typeof b.passes === 'number' ? { passes: b.passes } : {}), fixed: ids(b.fixed), yours: ids(b.yours),
+    ...(typeof b.checkedAt === 'number' ? { checkedAt: b.checkedAt } : {}),
+  };
+}
 function readSession(value: unknown): Session | null {
   const v = record(value);
   if (v.version !== 1 || typeof v.id !== 'string' || !Array.isArray(v.turns) || !Array.isArray(v.blocks)) return null;
@@ -128,11 +140,12 @@ function readSession(value: unknown): Session | null {
       ...(typeof r.expectation === 'string' ? { expectation: r.expectation.slice(0, 1000) } : {}),
       ...(typeof r.testReport === 'string' ? { testReport: r.testReport.slice(0, 900) } : {}),
       ...(r.incomplete === true ? { incomplete: true } : {}),
+      ...(r.build === true ? { build: true } : {}),
       ...(typeof r.targetId === 'string' ? { targetId: r.targetId.slice(0, 128) } : {}), ...(typeof r.targetUpdatedAt === 'number' ? { targetUpdatedAt: r.targetUpdatedAt } : {}), ...(typeof r.playLabel === 'string' ? { playLabel: r.playLabel.slice(0, 650) } : {}), ...(isReview(r.review) ? { review: r.review } : {}), content: String(r.content ?? ''), at: Number(r.at) || 0, ...(Array.isArray(r.saved) ? { saved: r.saved.map(String).slice(0, 40) } : {}), ...cutOf(r.cut), ...rememberOf(r.remember), ...pictureOf(r.picture), ...dryRunOf(r.dryRun) };
   });
   const blocks: Block[] = v.blocks.map(b => record(b)).filter(b => typeof b.id === 'string' && (BLOCK_TYPES as readonly string[]).includes(String(b.type))).map(b => ({
     id: String(b.id), type: b.type as BlockType, name: String(b.name ?? ''), body: String(b.body ?? ''), updatedAt: Number(b.updatedAt) || 0,
-    ...(b.type === 'First message' ? { keep: b.keep !== false } : {}), ...(b.edited ? { edited: true } : {}),
+    ...(b.type === 'First message' ? { keep: b.keep !== false } : {}), ...(b.edited ? { edited: true } : {}), ...(b.covered === true ? { covered: true } : {}),
     ...(typeof b.origin === 'string' ? { origin: b.origin } : {}),
     ...(Object.keys(record(b.source)).length ? { source: (({ field, entryId, bookId, foreign, keys }) => ({
       ...(Array.isArray(keys) ? { keys: keys.filter(k => typeof k === 'string') } : {}),
@@ -143,9 +156,10 @@ function readSession(value: unknown): Session | null {
   const strings = (x: unknown) => Array.isArray(x) ? x.filter((y): y is string => typeof y === 'string') : [];
   const card = record(v.card);
   return {
-    version: 1, id: v.id, mode: v.mode === 'quick' ? 'quick' : 'full', startedAt: Number(v.startedAt) || Date.now(), turns: turns.length ? turns : freshSession('full').turns, blocks,
+    version: 1, id: v.id, mode: modeOf(v.mode), startedAt: Number(v.startedAt) || Date.now(), turns: turns.length ? turns : freshSession('full').turns, blocks,
     ...(Array.isArray(v.undo) ? { undo: readSession({ version: 1, id: 'x', turns: [], blocks: v.undo })!.blocks } : {}),
     ...(Object.keys(sentLooks).length ? { sentLooks } : {}),
+    ...(v.build && typeof v.build === 'object' ? { build: readBuild(v.build) } : {}),
     ...(typeof src.characterId === 'string' ? { retheme: restoreRetheme(v.retheme), source: { reference: restoreReference(src.reference), ...(typeof src.signature === 'string' ? { signature:src.signature } : {}), characterId: src.characterId, name: String(src.name ?? ''), bookIds: strings(src.bookIds), entryIds: strings(src.entryIds), greetings: strings(src.greetings), skipped: Number(src.skipped) || 0, broughtAt: Number(src.broughtAt) || 0, ...(Array.isArray(src.shorts) ? { shorts: src.shorts.map(record).filter(s => typeof s.id === 'string' && typeof s.group === 'string' && typeof s.content === 'string').map(s => ({ id: String(s.id), group: String(s.group), content: String(s.content) })) } : {}),
       ...(typeof src.looksEntryId === 'string' && typeof src.looks === 'string' ? { looksEntryId: src.looksEntryId, looks: src.looks } : {}),
       ...(typeof src.paigeBookId === 'string' ? { paigeBookId: src.paigeBookId } : {}), ...(typeof src.castEntryId === 'string' ? { castEntryId: src.castEntryId, cast: String(src.cast ?? '') } : {}) } } : {}),
@@ -490,7 +504,7 @@ export function setupBackend(api: SpindleAPI) {
       }
 
       if (r.action === 'setMode') {
-        session().mode = input.mode === 'quick' ? 'quick' : 'full';
+        session().mode = modeOf(input.mode);
         await persist(); broadcast();
         return session();
       }
@@ -514,7 +528,7 @@ export function setupBackend(api: SpindleAPI) {
       if (r.action === 'startOver') {
         // The old session is kept, in case it was started over by mistake.
         try { await api.userStorage.setJson(`old/${session().id}.json`, session(), { userId }); } catch { /* best effort */ }
-        state.session = freshSession(input.mode === 'quick' ? 'quick' : 'full');
+        state.session = freshSession(modeOf(input.mode));
         await persist(); broadcast();
         return session();
       }
@@ -623,6 +637,15 @@ export function setupBackend(api: SpindleAPI) {
         const fresh = freshSession(session().mode);
         fresh.turns = [{ role: 'assistant', content: fixGreeting(card.name, blocks.length), at: Date.now() }];
         fresh.blocks = blocks; fresh.source = source;
+        const kept = record(record(record((card as { extensions?: unknown }).extensions).paige).surprise);
+        if (typeof kept.dayOne === 'string' && kept.dayOne.trim()) {
+          // This one was made to be found out in play, so it stays covered.
+          fresh.mode = 'surprise';
+          const notes = [{ type: 'Notes' as const, name: 'Day one', body: `Name: Day one\n${kept.dayOne.slice(0, 20_000)}` }, ...(typeof kept.decisions === 'string' && kept.decisions.trim() ? [{ type: 'Notes' as const, name: 'Decisions', body: kept.decisions.slice(0, 10_000) }] : [])];
+          cover(fresh.blocks, fresh.blocks);
+          fresh.blocks = upsertBlocks(fresh.blocks, notes).sheet;
+          fresh.build = { checkedAt: Date.now() };
+        }
         state.session = fresh;
         await persist(); broadcast();
         return { session: fresh, skipped: source.skipped };
@@ -669,6 +692,16 @@ export function setupBackend(api: SpindleAPI) {
         return { session: current, words: 0, count: 0 };
       }
 
+      if (r.action === 'uncover') {
+        const current = session();
+        for (const b of current.blocks) if (input.all === true || b.id === input.id) delete b.covered;
+        if (current.undo) for (const b of current.undo) if (input.all === true || b.id === input.id) delete b.covered;
+        await persist(); broadcast();
+        return current;
+      }
+      if (r.action === 'build') return await buildStep(session());
+      // Taking back a build starts it over, one step at a time like the first time.
+      if (r.action === 'retry' && [...session().turns].reverse().find(t => t.role === 'user')?.build) { input.restart = true; return await buildStep(session()); }
       if (r.action === 'send' || r.action === 'retry') {
         if (!api.permissions.has('generation')) throw new Error('Grant Paige the generation permission in Extensions.');
         if (!settings.connectionId) throw new Error('Pick a model connection for Paige under Settings first.');
@@ -811,7 +844,7 @@ export function setupBackend(api: SpindleAPI) {
             type: 'raw', connection_id: connection.id, provider: connection.provider, model: connection.model, userId,
             messages: recap ? [
               { role: 'system', content: reviewRules('recap', []) },
-              { role: 'user', content: JSON.stringify({ interrupted: !!recap.cut, reply: recap.content }) },
+              { role: 'user', content: JSON.stringify({ interrupted: !!recap.cut, reply: coverReply(recap.content, current) }) },
             ] : buildMessages({
               review: review ? reviewRules(review, reviewBlocks, withPreset) : four ? OPENING_RULES : undefined,
               cache: cacheFor(connection.provider, connection.model), mode: current.mode, blocks: reviewBlocks, turns, audit,
@@ -862,6 +895,8 @@ export function setupBackend(api: SpindleAPI) {
           if (four) parsed = parsed.filter(p => p.type === 'First message').slice(0, 4).map(p => ({ ...p, name: '' }));
           const outcome = upsertBlocks(current.blocks, parsed);
           current.blocks = outcome.sheet;
+          // In Surprise me, what Paige writes stays out of sight. A piece the player opened stays open.
+          if (current.mode === 'surprise') cover(current.blocks, outcome.added);
           const saved = [...outcome.added.map(b => `Added ${b.type.toLowerCase()}: ${b.name}`), ...outcome.replaced.map(b => `Updated ${b.type.toLowerCase()}: ${b.name}`)];
           const lost = review ? null : unfinishedPiece(written);
           const why = finish === 'timeout' || finish === 'stopped' ? finish : /length|max_(?:output_)?tokens/i.test(finish) ? 'length' : lost ? 'unfinished' : null;
@@ -879,6 +914,121 @@ export function setupBackend(api: SpindleAPI) {
         }
       }
 
+      /**
+       * One step of a Surprise me build: the plan, a few pieces, or the check. The panel asks again until nothing is left,
+       * so no single request runs long and a stopped build carries on where it was.
+       */
+      async function buildStep(current: Session): Promise<{ session: Session; next: string | null }> {
+        if (!api.permissions.has('generation')) throw new Error('Grant Paige the generation permission in Extensions.');
+        if (!settings.connectionId) throw new Error('Pick a model connection for Paige under Settings first.');
+        const connection = await api.connections.get(settings.connectionId, userId);
+        if (!connection) throw new Error('Paige\'s model connection is gone. Pick another one under Settings.');
+        if (!current.blocks.some(isDayOne)) throw new Error('Paige needs a Day one page first. Tell her your idea in Chat.');
+        if (input.restart === true) {
+          const last = current.turns.at(-1);
+          if (last?.role === 'assistant' && current.turns.at(-2)?.build) current.turns.pop();
+          if (current.undo) current.blocks = current.undo.map(b => ({ ...b }));
+          delete current.build;
+        }
+        if (input.again === true && current.build) { delete current.build.checkedAt; current.build.passes = 0; }
+        const step = nextStep(current);
+        if (!step) return { session: current, next: null };
+        if (!current.turns.at(-1)?.build) {
+          if (current.turns.length >= MAX_TURNS) throw new Error('This session is very long. Make the card, then use Start over for the next one.');
+          current.turns.push({ role: 'user', content: step.kind === 'check' ? 'Check it against day one.' : 'Build the rest.', at: Date.now(), build: true });
+          current.undo = current.blocks.map(b => ({ ...b }));
+          current.build = step.kind === 'check' ? { ...current.build, line: '', usage: undefined, passes: 0, fixed: [], yours: [] } : { fixed: [], yours: [] };
+        }
+        const build = current.build ??= {};
+        await persist(); broadcast();
+        const controller = new AbortController();
+        state.job = controller;
+        const timer = startDeadline(controller);
+        try {
+          send({ type: 'paige:stream', id: r.id, text: `*${step.label}…*` });
+          const reply = await ask(connection, step, controller.signal);
+          if (reply.usage) build.usage = { in: (build.usage?.in ?? 0) + reply.usage.in, out: (build.usage?.out ?? 0) + reply.usage.out, ...(build.usage?.cached !== undefined || reply.usage.cached !== undefined ? { cached: (build.usage?.cached ?? 0) + (reply.usage.cached ?? 0) } : {}) };
+          const parsed = parseBlocks(reply.text);
+          if (step.kind === 'check') await applyCheck(current, build, parsed, reply.text);
+          else {
+            // Only what this step asked for, and never over something that's already there.
+            const wanted = parsed.filter(p => step.kind === 'plan'
+              ? (p.type === 'Notes' ? /^(?:how they fit|continuity|build list)$/i.test(p.name) : p.type === 'Narrator' || p.type === 'Scenario')
+              : step.want.some(w => w.type === p.type && has([{ id: '', type: p.type, name: p.name, body: '', updatedAt: 0 }], { ...w, count: 1 })))
+              .map(p => p.type === 'First message' ? { ...p, name: '' } : p)
+              .filter(p => p.type === 'First message' || !current.blocks.some(b => b.type === p.type && (p.type === 'Scenario' || b.name.toLowerCase() === p.name.toLowerCase()) && (b.edited || !b.covered)));
+            const outcome = upsertBlocks(current.blocks, wanted);
+            const before = nextStep(current);
+            current.blocks = outcome.sheet;
+            cover(current.blocks, outcome.added);
+            if (step.kind === 'plan') build.line = playerLine(reply.text) || build.line;
+            await persist();
+            // The same step again means it brought nothing back. Keep what's done and let the player decide.
+            if (JSON.stringify(nextStep(current)) === JSON.stringify(before)) throw new Error(`Paige didn’t get through this step${reply.finish && /length|max/i.test(reply.finish) ? ' because the reply hit the model’s length limit' : ''}. What’s done so far is saved. Press Finish building to try again.`);
+          }
+          const next = nextStep(current);
+          if (!next) {
+            current.turns.push({ role: 'assistant', content: doneText(current), at: Date.now(), ...(build.usage ? { usage: build.usage } : {}) });
+          }
+          await persist();
+          return { session: current, next: next?.label ?? null };
+        } finally {
+          clearTimeout(timer);
+          state.job = undefined;
+          broadcast();
+        }
+      }
+      async function ask(connection: { id: string; provider: string; model: string }, step: Step, signal: AbortSignal) {
+        const current = session();
+        const task = step.kind === 'plan' ? planTask(current.blocks) : step.kind === 'write' ? writeTask(step.want) : '';
+        const openings = step.kind === 'write' && step.want.some(w => w.type === 'First message');
+        const messages = step.kind === 'check' ? checkMessages(current.blocks) : buildMessages({
+          review: task, cache: cacheFor(connection.provider, connection.model), mode: current.mode, blocks: current.blocks,
+          turns: await withPicture(current.turns), aboutMe: settings.aboutMe,
+          perspective: openings ? await perspectiveFor(false).catch(() => perspectiveRule(FALLBACK_POV, 'default')) : undefined,
+        });
+        // The plan, the openings and the check are where a little more thought pays off.
+        const think = settings.thinking === 'light' && (step.kind !== 'write' || openings) ? { source: 'custom', apiReasoning: true, effort: 'medium' } as const : REASONING[settings.thinking];
+        const streams = typeof api.generate.rawStream === 'function';
+        const request: GenerationRequestDTO & { provider: string; model: string } = {
+          type: 'raw', connection_id: connection.id, provider: connection.provider, model: connection.model, userId, messages,
+          parameters: { max_tokens: 16000, ...(streams && ['openai', 'nanogpt', 'openrouter'].includes(connection.provider) ? { _include_usage: true } : {}) },
+          ...(think ? { reasoning: { ...think } } : {}), signal,
+        };
+        let text = '', finish = '', usage: Turn['usage'];
+        try {
+          if (streams) for await (const chunk of api.generate.rawStream(request)) {
+            if (chunk.type === 'token') text += chunk.token;
+            else if (chunk.type === 'done') { text = chunk.content || text; finish = chunk.finish_reason ?? ''; usage = readUsage(chunk.usage); }
+          } else {
+            const value = record(await api.generate.raw(request));
+            text = typeof value.content === 'string' ? value.content : ''; finish = String(value.finish_reason ?? ''); usage = readUsage(value.usage);
+          }
+        } catch (error) {
+          if (!signal.aborted) throw generationError(error, connection.provider, connection.model, step.kind !== 'check' && !!lastPicture(current.turns));
+        }
+        checkRunning(signal);
+        if (!text.trim()) throw new ModelRequestError('The model sent back an empty reply. What’s done so far is saved. Press the button again to carry on.');
+        return { text, finish, usage };
+      }
+      /** Puts the check's corrections in, leaving the player's own edits alone, and checks once more if anything changed. */
+      async function applyCheck(current: Session, build: BuildState, parsed: ReturnType<typeof parseBlocks>, reply: string) {
+        const verdict = checkVerdict(reply);
+        const fixes = parsed.filter(p => !staysOpen(p)).flatMap(p => {
+          const b = current.blocks.find(x => x.type === p.type && (p.type === 'Scenario' || x.name.toLowerCase() === p.name.toLowerCase()));
+          return b && b.body.trim() !== p.body.trim() ? [{ p, b }] : [];
+        });
+        if (!verdict && !fixes.length) throw new Error('Paige’s check didn’t finish. The card is saved as it was. Press the button again to check it.');
+        const yours = fixes.filter(f => f.b.edited).map(f => f.b.id), ours = fixes.filter(f => !f.b.edited);
+        for (const { p, b } of ours) { b.body = p.body; b.updatedAt = Date.now(); }
+        build.fixed = [...new Set([...(build.fixed ?? []), ...ours.map(f => f.b.id)])];
+        build.yours = [...new Set([...(build.yours ?? []), ...yours])];
+        build.passes = (build.passes ?? 0) + 1;
+        // A cut-off check, or one that changed things, gets one more look. Twice is enough.
+        if ((ours.length || !verdict) && build.passes < 2) return;
+        build.checkedAt = Date.now();
+      }
+
       if (r.action === 'makeCard') {
         for (const permission of ['characters', 'world_books']) if (!api.permissions.has(permission)) throw new Error(`Grant Paige the ${permission} permission in Extensions to make the card.`);
         const current = session();
@@ -887,7 +1037,8 @@ export function setupBackend(api: SpindleAPI) {
         if (!current.blocks.some(b => b.type !== 'First message' && b.type !== 'Notes')) throw new Error('The notebook is empty. Build something with Paige first.');
         const plan = planCard(current.blocks, { name: typeof input.name === 'string' ? input.name : '' });
         if (plan.persona && !api.permissions.has('personas')) throw new Error('Grant Paige the personas permission in Extensions to make your persona, or delete the persona from the notebook.');
-        const mark = { paige: { sessionId: current.id } };
+        // A covered card remembers its day one page, so bringing it back to Paige keeps the rest out of sight.
+        const mark = { paige: { sessionId: current.id, ...surpriseMark(current) } };
         // The card from this session, if it's still there, gets updated instead of made twice.
         const old = current.card ? await api.characters.get(current.card.characterId, userId).catch(() => null) : null;
         let book = old && current.card?.worldBookId && old.world_book_ids?.includes(current.card.worldBookId) ? await api.world_books.get(current.card.worldBookId, userId).catch(() => null) : null;
@@ -907,7 +1058,7 @@ export function setupBackend(api: SpindleAPI) {
           await api.world_books.entries.create(book.id, { key: entry.key, comment: entry.comment, content: entry.content, constant: entry.constant, selective: false, disabled: entry.disabled === true, case_sensitive: false, match_whole_words: true, order_value: 100 + index, ...groupFields(entry), extensions: { paige: { sessionId: current.id } } }, userId);
         }
         const fields = { ...plan.card, world_book_ids: [...new Set([...(old?.world_book_ids ?? []), book.id])] };
-        const character = old ? await api.characters.update(old.id, fields, userId) : await api.characters.create({ ...fields, extensions: mark }, userId);
+        const character = old ? await api.characters.update(old.id, { ...fields, extensions: { ...record(old.extensions), ...mark } }, userId) : await api.characters.create({ ...fields, extensions: mark }, userId);
         let personaId: string | undefined, personaName = '', personaNote = '';
         if (plan.persona) {
           const existing = current.card?.personaId ? await api.personas.get(current.card.personaId, userId).catch(() => null) : null;
@@ -1093,7 +1244,7 @@ export function setupBackend(api: SpindleAPI) {
           const saved=await readCard(original as unknown as CardIn);
           if(saved.source.signature!==source.signature)throw new Error('The original changed in Lumi. Back up the notebook before bringing it in again.');
         }
-        const mark = { sessionId: current.id };
+        const mark = { sessionId: current.id, ...surpriseMark(current) };
         const notes = await pairTipOnce(plan.notes);
         const newEntry = (e: EntryPlan, i: number) =>
           ({ key: e.key, comment: e.comment, content: e.content, constant: e.constant, selective: false, disabled: e.disabled === true, case_sensitive: false, match_whole_words: true, order_value: 100 + i, ...groupFields(e), extensions: { paige: mark } });
@@ -1149,7 +1300,11 @@ export function setupBackend(api: SpindleAPI) {
           const keep = current.blocks.filter(b => b.type === 'Notes' || b.type === 'Persona' || (b.type === 'First message' && b.keep === false));
           const again = await readCard(fresh as unknown as CardIn);
           delete current.undo;
+          const covered = current.blocks.filter(b => b.covered && b.type !== 'Notes');
           current.blocks = [...again.blocks, ...keep];
+          for (const b of again.blocks) if (covered.some(c => c.type === b.type && (['First message', 'Scenario', 'Narrator'].includes(b.type) || c.name.toLowerCase() === b.name.toLowerCase()))) b.covered = true;
+          // Reading the card in again isn't a change, so a finished check still stands.
+          if (current.build?.checkedAt) current.build.checkedAt = Date.now();
           current.source = again.source;
           delete current.retheme;
         }

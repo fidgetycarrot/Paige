@@ -28,6 +28,8 @@ export interface Turn {
   sequence?: import('./evaluation').Sequence;
   expectation?: string;
   testReport?: string;
+  /** The player pressed Build the rest here. */
+  build?: boolean;
   incomplete?: boolean;
   targetId?: string;
   targetUpdatedAt?: number;
@@ -57,6 +59,8 @@ export interface Session {
   /** Set when the notebook is a card brought back to Paige for fixes. */
   source?: CardSource;
   retheme?: import('./editorial').Retheme;
+  /** Where a Surprise me build stands. */
+  build?: import('./surprise').BuildState;
   /** Let Paige read the end of one of that card's chats with every message. Off unless switched on. */
   roleplay?: { on: boolean; chatId: string; chatName: string; reach?: Reach };
   /** Fingerprint of each look Paige last sent to LumiCast, by lowercase name, so only new or changed looks go again. */
