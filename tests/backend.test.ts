@@ -809,3 +809,54 @@ test('comparison and copy refuse a changed source before generation or storage',
   expect(host.raws).toHaveLength(0);
   expect(host.books.size).toBe(0);
 });
+
+test('starting state is editable with stale-write protection and both reviews stay read-only', async () => {
+  const host = await characterHost(['~~~\nNotes\nName: Continuity\nBAD_EDIT\n~~~', 'Done']);
+  const input = { sessionId: host.draft.id, previous: '', body: 'PRIVATE_START' };
+  const saved = await host.call<Session>('saveContinuity', input);
+  const previous = saved.blocks.find(b => b.name === 'Continuity')!.body;
+  await expect(host.call('saveContinuity', input)).rejects.toThrow('changed elsewhere');
+  for (const review of ['continuity', 'flexibility']) {
+    const { session } = await host.call<{ session: Session }>('send', { text: 'Check', review });
+    expect(session.blocks).toEqual(saved.blocks);
+    const request = JSON.stringify(host.requests.at(-1));
+    expect(request).toContain('PRIVATE_START');
+    expect(request).toContain('openingsInOrder');
+    expect(request).toContain('FIRST_SCENE');
+    expect(request).not.toContain('SECOND_SCENE');
+  }
+  expect(host.raws).toHaveLength(0);
+  const cleared = await host.call<Session>('saveContinuity', { ...input, previous, body: '' });
+  expect(cleared.blocks).toEqual(host.draft.blocks);
+});
+
+test('moments use the story preset, withhold expectations, preserve inputs on backup and retry', async () => {
+  const host = await characterHost(['Judgment', 'Retried']);
+  const moments = [
+    { greeting: 'one', setup: 'SETUP_ONE', turn: 'TURN_A', expectation: 'JUDGE_ME' },
+    { greeting: '', setup: 'SETUP_TWO', turn: 'TURN_B', expectation: '' },
+  ];
+  const input = { text: 'Test', review: 'moments', moments, playContext: { source: 'none' } };
+  await expect(host.call('send', { ...input, moments: [...moments, { turn: 'Oops', greeting: 'two' }] })).rejects.toThrow('kept');
+  expect(host.raws).toHaveLength(0);
+  const { session } = await host.call<{ session: Session }>('send', input);
+  expect(session.blocks).toEqual(host.draft.blocks);
+  expect(host.raws).toHaveLength(2);
+  for (const [i, raw] of host.raws.entries()) {
+    expect(raw).toMatchObject({ connection_id: 'story' });
+    const text = allText(raw.messages);
+    expect(text).toContain('Never reveal');
+    expect(text).not.toMatch(/SIM_ONLY|AUTHOR_ONLY|SECOND_SCENE|JUDGE_ME/);
+    expect(text.includes('FIRST_SCENE')).toBe(i === 0);
+    expect(text.includes('TURN_A')).toBe(i === 0);
+    expect(text.includes('SETUP_TWO')).toBe(i === 1);
+  }
+  expect(JSON.stringify(host.requests[0])).toContain('JUDGE_ME');
+  expect(JSON.stringify(session)).not.toContain('SIM_ONLY');
+  expect(session.turns.at(-1)?.testReport).toContain('2/2 usable');
+  const restored = await host.call<Session>('importSession', { backup: session });
+  expect(restored.turns.at(-2)?.moments).toEqual(moments);
+  await host.call('retry', { playContext: { source: 'none' } });
+  expect(host.raws).toHaveLength(4);
+  expect(host.requests).toHaveLength(2);
+});

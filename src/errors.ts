@@ -21,6 +21,10 @@ export function generationError(error: unknown, provider: string, model: string,
   else if (status === 400 || status === 422 || /unsupported.*parameter|invalid.*request/i.test(message)) { code = 'INVALID_REQUEST'; detail = 'The provider rejected the request settings. Try Thinking set to Off under Settings.'; }
   else if (/timeout|timed?\s*out/i.test(message) || r.name === 'TimeoutError') { code = 'TIMEOUT'; detail = 'The provider took too long. Try again.'; }
   else if (/fetch failed|network|ECONN|ENOTFOUND|connection refused|socket.*closed/i.test(message)) { code = 'CONNECTION_FAILED'; detail = 'Lumiverse could not reach the provider.'; }
+  else if (status === 503 && /^nano[-_ ]?gpt$/i.test(provider)) {
+    code = 'PROVIDER_UNAVAILABLE';
+    detail = 'NanoGPT returned a temporary server error. If Sticky Provider is on, try turning it off in Lumi Connections and save. Prompt caching can stay on. Otherwise try again later.';
+  }
   else if (status && status >= 500) { code = 'PROVIDER_UNAVAILABLE'; detail = 'The provider had a server error. Try again later.'; }
   const safe = (name: string) => /^[a-zA-Z0-9_.\/:-]{1,150}$/.test(name) ? name : 'selected connection';
   return new ModelRequestError(`Paige's model request failed (${safe(provider)} / ${safe(model)}; ${code}${status ? `; HTTP ${status}` : ''}). ${detail} Your message is saved; press Retry.`);

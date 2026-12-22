@@ -33,6 +33,12 @@ How they fit
 - Where I sit: the two or more wants that pull on me
 - Connections: Name -> You : what they want [want], Name <-> Other : where they collide [clash]
 
+Starting state (when it matters)
+- Already true, happening for the first time, and not yet true
+- Who witnessed what, who suspects, and who has no way to know
+- Important pairs on an ordinary day and under pressure, in private and in company
+- What might change later and what could enable it, without scripting an outcome
+
 Threads in motion (two or three)
 - The pressure, and the visible steps it takes if nobody steps in. No endings.
 

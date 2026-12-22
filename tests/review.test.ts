@@ -16,7 +16,7 @@ const all = [narrator, lead, marta, scene, note, first];
 test('Short carries intent without repeating the label or moving private fields. Full story keeps intimate sections exactly', () => {
   const plan = planCard(all);
   expect(shortText(lead)).toContain('Wants: Get the last berth.');
-  expect(shortText(marta)).toContain('Wants: the wagon across before frost.');
+  expect(shortText(marta)).toContain('Wants: the wagon across before frost; she checks the tolls.');
   expect(shortText(marta)).not.toContain('KEEP_');
   const full = plan.entries.find(e => e.comment === 'Marta Lindner (Long)')!;
   expect(full.key).toEqual(['Marta Lindner', 'Marta']);

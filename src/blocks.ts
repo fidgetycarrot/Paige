@@ -121,11 +121,12 @@ export function parseBlocks(reply: string): ParsedBlock[] {
 
 const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
-/** New version replaces the old one with the same type and name; first messages always add. Returns what changed, for the chat. */
+/** A greeting is replaced only when its name identifies a single existing opening. Returns what changed, for the chat. */
 export function upsertBlocks(sheet: Block[], parsed: ParsedBlock[], now = Date.now(), id: () => string = () => uuid()): { sheet: Block[]; added: Block[]; replaced: Block[] } {
   const next = sheet.map(b => ({ ...b }));
   const added: Block[] = [], replaced: Block[] = [];
   for (const p of parsed) {
+    let name = p.name;
     if (p.type !== 'First message') {
       // There is one scenario per story; a second Scenario block is a revision.
       const index = next.findIndex(b => b.type === p.type && (p.type === 'Scenario' || same(b.name, p.name)));
@@ -135,7 +136,11 @@ export function upsertBlocks(sheet: Block[], parsed: ParsedBlock[], now = Date.n
         continue;
       }
     } else {
-      const index = p.name ? next.findIndex(b => b.type === 'First message' && same(b.name, p.name)) : -1;
+      // Some older notebooks contain different greetings under the same label.
+      // Never overwrite an arbitrary one when Paige refers to an ambiguous name.
+      const matches = p.name ? next.filter(b => b.type === 'First message' && same(b.name, p.name)) : [];
+      const index = matches.length === 1 ? next.indexOf(matches[0]) : -1;
+      if (matches.length > 1) name = '';
       if (index >= 0) {
         next[index] = { ...next[index], body: p.body, updatedAt: now, edited: false };
         replaced.push(next[index]);
@@ -143,13 +148,12 @@ export function upsertBlocks(sheet: Block[], parsed: ParsedBlock[], now = Date.n
       }
       if (next.some(b => b.type === 'First message' && b.body.trim() === p.body.trim())) continue;
     }
-    let name = p.name || p.type;
-    if (p.type === 'First message' && !p.name) {
+    if (p.type === 'First message' && !name) {
       let index = next.filter(b => b.type === 'First message').length + 1;
       do { name = 'First message ' + index++; }
       while (next.some(b => b.type === 'First message' && same(b.name, name)));
     }
-    const block: Block = { id: id(), type: p.type, name, body: p.body, updatedAt: now, ...(p.type === 'First message' ? { keep: true } : {}) };
+    const block: Block = { id: id(), type: p.type, name: name || p.type, body: p.body, updatedAt: now, ...(p.type === 'First message' ? { keep: true } : {}) };
     next.push(block);
     added.push(block);
   }
@@ -454,20 +458,40 @@ export function personKeys(b: Block, blocks: Block[]): string[] {
 // Only explicitly public cues belong in Short. Private Drive lines may reveal secrets.
 export const CUE_LABELS = ['Voice', 'Boundary', 'Fallback'] as const;
 export const CUE_MAX = 120;
-function cueLines(section: string) {
+function cueLines(section: string, labels: readonly string[] = CUE_LABELS) {
   const fields = section.replace(/^[ \t]*[-*•][ \t]+/gm, '');
-  return CUE_LABELS.flatMap(label => {
+  return labels.flatMap(label => {
     const s = fieldOf(fields, label);
-    if (!s || s.length > CUE_MAX || /secret \(not known yet\)|^\[?(?:secret|private|hidden)\s*[:\]]|^(?:n\/a|tbd|none)\.?$|\x60{3}|~~~/i.test(s)) return [];
+    if (!s || s.length > CUE_MAX || /secret \(not known yet\b|^\[?(?:secret|private|hidden)\s*[:\]]|^(?:n\/a|tbd|none)\.?$|\x60{3}|~~~/i.test(s)) return [];
     return [label + ': ' + s];
   });
 }
 export function publicCues(body: string) {
-  return cueLines(sections(body).get('in play') ?? '');
+  return cueLines(sections(body).get('in play') ?? '', ['At start', ...CUE_LABELS]);
 }
 export function suggestedCues(reply: string) {
   const lines = cueLines(reply);
   return lines.length === 3 ? '## In play\n' + lines.join('\n') : '';
+}
+
+export function publicWant(body: string) {
+  // Keep the entire field, including qualifications after a period, semicolon
+  // or line break. Skip ambiguous/oversize wants instead of promoting a fragment.
+  const drive = sections(body.replace(/^[ \t]*[-*•][ \t]+/gm, '')).get('drive') ?? '';
+  const lines = drive.split('\n');
+  const index = lines.findIndex(line => fieldOf(line, 'Wants') || fieldOf(line, 'Want'));
+  const parts = [characterWant(body)];
+  if (index >= 0) {
+    for (const line of lines.slice(index + 1)) {
+      if (/^\s*[*_]*[\w &'-]{1,40}[*_]*\s*:/.test(line)) break;
+      parts.push(line);
+    }
+  }
+  // Older side dossiers append the offscreen routine to the want.
+  const want = parts.join(' ').replace(/^wants?[: \t]+/i, '').replace(/\s+/g, ' ')
+    .split(/(?<=[.!?]) While \{\{user\}\} isn['’]t around,/i)[0].trim();
+  if (!want || want.length > 160 || /\b(?:secret|private|hidden|unrevealed|spoiler)\b/i.test(want)) return '';
+  return /[.!?]$/.test(want) ? want : want + '.';
 }
 
 export function shortText(b: Block): string {
@@ -484,8 +508,9 @@ export function shortText(b: Block): string {
   } else {
     const what = b.type === 'Main character' ? fieldOf(b.body, 'Occupation') || fieldOf(b.body, 'Role') || fieldOf(b.body, 'Goal') : fieldOf(b.body, 'Role');
     lines.push(`${b.name}${what ? `: ${what.replace(/\.$/, '')}` : ''}.${fieldOf(b.body, 'Why they show up') ? ` ${clause(fieldOf(b.body, 'Why they show up'))}` : ''}`);
-    const want = sentence(characterWant(b.body).split(/[;\n]/)[0].replace(/^wants?[: \t]+/i, ''));
-    if (want && want.length <= 160 && !/secret \(not known yet\)/i.test(want) && !lines[0].toLowerCase().includes(want.toLowerCase())) lines.push(`Wants: ${want}`);
+    // Keep qualifications with the intent. Never promote a clipped first sentence to an unconditional rule.
+    const want = publicWant(b.body);
+    if (want && !lines[0].toLowerCase().includes(want.toLowerCase())) lines.push('Wants: ' + want);
     const withUser = fieldOf(b.body, 'With {{user}}');
     if (withUser) lines.push(`With {{user}}: ${clause(withUser)}`);
     lines.push(...publicCues(b.body));

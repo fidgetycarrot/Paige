@@ -24,6 +24,7 @@ export const ABOUT_MAX = 4000;
 
 export interface Turn {
   playLabel?: string;
+  moments?: import('./moments').Moment[];
   sequence?: import('./evaluation').Sequence;
   expectation?: string;
   testReport?: string;

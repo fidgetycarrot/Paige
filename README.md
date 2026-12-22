@@ -65,6 +65,8 @@ If a reply ends before Paige finishes (it hits the length limit, or breaks off i
 
 **Cheaper long sessions.** On a Claude connection (through OpenRouter or Anthropic), Paige marks the part of her prompt that doesn't change (her rules, your roleplay, the chat so far) so the provider keeps it cached, and reading it again costs about a tenth. Your notebook rides with your newest message so changes to it don't spoil the cache, and long chats are trimmed ten turns at a time instead of one. Under each reply, a small line shows its tokens in (and how many came from the cache) and out.
 
+**NanoGPT and HTTP 503.** Lumi controls NanoGPT caching. If **Sticky Provider** is enabled, the service may return a 503 when the previous provider is unavailable. In **Connections**, turn off **Sticky Provider**, save, then use **Retry** in Paige. Prompt caching and the existing TTL can stay on. Leave **Force Cache-Capable Routing** off to avoid possible pay-as-you-go charges. A 503 can also indicate a temporary outage. Paige never changes routing or automatically resends a failed request.
+
 **Delete a message.** Each message has a small × (it shows on hover, or faintly on a phone). Press it twice to take that message out of the chat, so Paige stops seeing it. Handy for a refusal, since one left in the chat makes more likely. Your notebook keeps any pieces the message saved.
 
 **Pictures.** Send a picture with a message (the picture button, paste, or drop it on the chat): a character, a place or a mood. Paige writes the look straight from it, so LumiCast's pictures match your art. She sees each picture once, with its message, and writes down what she needs, so it doesn't cost more on every turn. Pictures are shrunk before sending and kept in Paige's storage. When you make the card you can pick one as the card's picture. Paige's model connection has to be one that can see pictures.
@@ -91,6 +93,17 @@ Open **Notebook** and choose a check. Paige replies in Chat. These buttons leave
 - **Learn from this chat** appears after you bring a card back and enable **Let Paige read the roleplay**. It uses the selected chat and reading range. Paige can suggest one lasting preference. **Add** puts it in About me for future cards. **No thanks** leaves it out.
 
 Cast, slimming and learning use one model call apiece. Retry repeats the whole check.
+
+### Starting state and continuity
+
+In **Notebook → Starting state**, keep a short account of what already happened, what happens for the first time in each opening, who knows what, and what could change later. For example, two regulars have been meeting at the ferry for months. The captain sees them together for the first time today. She can suspect a deal without knowing its terms. A later confrontation depends on what they say.
+
+Paige is asked to maintain this note as decisions change. You can correct it directly or clear and save it. It travels with the notebook, backups and authoring requests. Paige excludes the note from card exports and story simulations. On an existing draft, start by recording the agreed facts. Saving the note leaves the playable text alone.
+
+- **Continuity** runs locally in the notebook and beside the save button. Expand it for possible timing problems, missing Short cues, repeated words, rigid instructions and ambiguous openings. Check the default by its text. An ambiguous greeting revision goes into a separate entry. Flags can be intentional and a clean scan can miss conflicts.
+- **Check continuity** uses one Paige call to compare kept openings, character knowledge, lore, examples and Short entries against the premise. **Check flexibility** uses one call to look for scripts that crowd out character choices. Both reviews allow more notebook text than normal chat. Large notebooks can still be abbreviated.
+- **Test different moments** tries one to five independent situations with the playtest settings. Select an opening or start without one. Give each case a player turn and optionally describe what has happened so far. Blank turns are skipped. Only the reviewer receives your expected behavior. Allow one story call per case plus one Paige review. An unusable reply stops the run. With no usable replies the review is skipped. Retry repeats the run. Inputs stay in chat and backups. The story requests use estimated lore without live history or Grimoire.
+- A public **At start** line in **In play** can carry the opening relationship into Short. Use at most 120 characters. Include any conditions in the same **Wants** field. Paige omits oversized or private-marked wants from Short. Check the preview before saving.
 
 ### Test this character
 

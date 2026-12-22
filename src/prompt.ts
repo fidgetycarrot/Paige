@@ -1,3 +1,4 @@
+import { continuityGuide, isContinuity, openingName } from './continuity';
 import { CRAFT, CUE_RULES, FIDELITY, AUTHORING } from './creative';
 import { CARD } from './paige-card';
 import { BLOCK_TYPES, isDecisions, cardSize, castCheck, castLine, fence, NOTE_TYPES, sizeLine, type Block, type Mode } from './blocks';
@@ -222,6 +223,7 @@ export function appNotes(mode: Mode, perspective?: string): string {
 - ${FIDELITY}
 - ${AUTHORING}
 - ${CRAFT}
+- ${continuityGuide}
 - ${CUE_RULES}
 - When the player feels stuck, offer three distinct playable ideas before interviewing. They can mix ideas. Carry their chosen play style, content and plot balance forward independently. Build characters with independent plans and different stakes in the player's choices. Keep rejected and unchosen ideas out of the card. Leave live plot progression to play.
 - The notebook below is the saved version of every piece. If {{user}} edited a piece there, their version wins. Use it to keep names consistent even after older messages are gone.
@@ -232,7 +234,7 @@ Name: Mara Venn
 ## Identity
 Full name: Mara Venn
 \`\`\`
-- When a piece is reopened with "back" or changed later, output the whole block again with the same label and Name. The app replaces the old one.
+- When a piece is reopened with "back" or changed later, output the whole block again with the same label and Name. The app replaces the old one. If a greeting label is ambiguous, a revision adds a separate opening. Identify the original by its text and tell the player which one to keep.
 - {{user}} means the person you're talking to. In blocks and first messages, write {{user}} literally wherever the player is meant. The one exception is the Persona block: that's the player's own character, so it uses the persona's real name everywhere.
 - "Board" is a live visual tab next to Chat and Notebook. It draws {{user}} at the center with the cast, factions and places pinned around them, sketched tension arrows from your "How they fit" note (and character sheets), step-by-step tracks from Scenario's Threads in motion (write steps separated with " -> " when natural so each step gets its own stop on the track), and a live token-weight meter. Keep diagrams out of your chat prose: update "How they fit" so the Board draws it instead.
 - "Make my card" is a button on {{user}}'s panel. It puts each piece where it goes (see Job), makes the persona if there is one, and can send everyone's looks to LumiCast for Lumi Studio. Mention it at the hand-off.
@@ -257,18 +259,21 @@ ${MODE_NOTES[mode]}`;
 /** Past this much text, the rest of a big notebook goes in as names and first lines only, so a huge lorebook doesn't blow up every message. */
 export const SHEET_BUDGET = 90_000;
 
-export function sheetText(blocks: Block[], fixing = false): string {
+export function sheetText(blocks: Block[], fixing = false, audit = false): string {
   const pieces = blocks.filter(b => b.type !== 'First message');
   const firsts = blocks.filter(b => b.type === 'First message');
   if (!pieces.length && !firsts.length) return '### The notebook\n(empty so far)';
-  // When fixing a card, its greetings are part of what can be fixed, so they're shown in full.
-  pieces.sort((a, b) => Number(isDecisions(b)) - Number(isDecisions(a)));
-  const shown = fixing ? [...pieces, ...firsts.filter(b => b.keep !== false)] : pieces;
+  // Keep the starting state ahead of large dossiers, even on long-running projects.
+  const priority = (b: Block) => isContinuity(b) ? 2 : isDecisions(b) ? 1 : 0;
+  pieces.sort((a, b) => priority(b) - priority(a));
+  const kept = firsts.filter(b => b.keep !== false);
+  const shown = [...pieces, ...kept];
   const full: string[] = [], short: string[] = [];
   let used = 0;
   for (const block of shown) {
-    const text = fence(block);
-    if (used + text.length <= SHEET_BUDGET) { full.push(text); used += text.length; }
+    const index = block.type === 'First message' ? kept.indexOf(block) : -1;
+    const text = (index < 0 ? '' : openingName(block, index) + '\n') + fence(block);
+    if (used + text.length <= (audit ? 2 * SHEET_BUDGET : SHEET_BUDGET)) { full.push(text); used += text.length; }
     else short.push(`- ${block.type}: ${block.name} — ${block.body.replace(/^Name:.*\n?/im, '').trim().split('\n')[0].slice(0, 100)}`);
   }
   const check = castCheck(blocks);
@@ -279,7 +284,7 @@ export function sheetText(blocks: Block[], fixing = false): string {
     boardSummaryText(blocks),
     ...full,
     ...(short.length ? [`More pieces, too many to show in full (names and first lines only; ask {{user}} to paste one if you need it):\n${short.join('\n')}`] : []),
-    ...(!fixing && firsts.length ? [`First messages saved so far: ${firsts.length}.`] : []),
+    ...(!fixing && firsts.length ? [`First messages saved so far: ${firsts.length}. Only kept openings are shown. Check each as a separate start.`] : []),
   ].join('\n\n');
 }
 
@@ -463,7 +468,7 @@ ${note.trim()}
 ${rules}`;
 }
 
-export function buildMessages(input: { review?: string; mode: Mode; blocks: Block[]; turns: ChatTurn[]; userName?: string; fixing?: string; roleplay?: string; perspective?: string; aboutMe?: string; cache?: '5m' | '1h' }): PromptMessage[] {
+export function buildMessages(input: { audit?: boolean; review?: string; mode: Mode; blocks: Block[]; turns: ChatTurn[]; userName?: string; fixing?: string; roleplay?: string; perspective?: string; aboutMe?: string; cache?: '5m' | '1h' }): PromptMessage[] {
   // Trim the oldest turns to the budget, but only in steps of TRIM_STEP turns, always keeping more rather than less:
   // that way the start of the chat stays the same for several replies and the provider can keep it cached.
   let used = 0, cut = 0;
@@ -501,7 +506,7 @@ export function buildMessages(input: { review?: string; mode: Mode; blocks: Bloc
   // The notebook goes in front of the newest message from {{user}}, and the chat before it is marked for caching.
   const toParts = (c: PromptMessage['content']): Part[] => typeof c === 'string' ? [{ type: 'text', text: c }] : c;
   const newest = messages.length - 1;
-  const notebook: Part = { type: 'text', text: `${sheetText(input.blocks, !!input.fixing || !!input.review)}\n\n(That's the notebook as it stands now. {{user}}'s newest message follows.)` };
+  const notebook: Part = { type: 'text', text: `${sheetText(input.blocks, !!input.fixing || !!input.review, input.audit)}\n\n(That's the notebook as it stands now. {{user}}'s newest message follows.)` };
   if (messages[newest].role === 'user') messages[newest] = { role: 'user', content: [notebook, ...toParts(messages[newest].content)] };
   else messages.push({ role: 'user', content: [notebook] });
   const before = messages.length - 2;

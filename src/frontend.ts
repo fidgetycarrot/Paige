@@ -1,3 +1,5 @@
+import { continuityPanel } from './continuity-view';
+import { isContinuity } from './continuity';
 import { editorCss, rethemePanel, type EditorResult } from './retheme-view';
 import { titleOnly } from './editorial';
 import { storyCalls, type Sequence } from './evaluation';
@@ -722,7 +724,7 @@ ${editorCss}
 .pg-scenes>div+div{border-left:1px solid var(--pg-edge)}
 .pg-scenes strong{font:600 14px var(--pg-mono);color:var(--pg-ink)}
 .pg-scenes span{color:var(--pg-pencil);font-size:12px}
-.pg-card .pg-inner .pg-tests textarea{min-height:0;margin:0;font:13px/1.45 var(--pg-sans, sans-serif);resize:vertical}
+.pg-checks .pg-tests textarea,.pg-card .pg-inner .pg-tests textarea{min-height:0;margin:0;font:13px/1.45 var(--pg-sans, sans-serif);resize:vertical}
 .pg-tests .pg-field{margin:10px 0;min-width:0;align-items:stretch}
 .pg-tests .pg-field select{min-width:0;font-size:13px}
 .pg-preview{border-top:1px solid var(--pg-edge);padding-top:9px;margin-top:8px}
@@ -1340,7 +1342,7 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     }
     cardPics.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String((b.dataset.id ?? '') === cardPicture)));
   }
-  type TestInput = Pick<Turn, 'sequence' | 'expectation'>;
+  type TestInput = Pick<Turn, 'sequence' | 'expectation' | 'moments'>;
   function runCheck(kind: Review | undefined, message: string, targetId?: string, test?: TestInput) {
     if (busy || remoteBusy || closed) return;
     if (!snapshot?.settings.connectionId) { show('settings'); settingsNotify('Pick a model connection for Paige first.', true); return; }
@@ -1395,6 +1397,24 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
   });
   decisions.append(decisionLabel, choices, keepLabel, choiceActions, decisionStatus);
   checks.append(el('h3', 'Review with Paige'), el('p', 'Playtest uses two calls. Open a character to compare Short and full profiles in three calls.', 'pg-note'), reviewRow, decisions, el('hr'), draftRow, el('p', 'Adds new greetings for an offer, an encounter, an investigation and an ordinary day. Keeps existing openings.', 'pg-note'));
+  const continuity = continuityPanel({
+    changed: update,
+    review: (kind, moments) => runCheck(kind, REVIEWS[kind], undefined, { moments }),
+    save: async input => {
+      if (busy || remoteBusy || closed) throw new Error('Paige is busy. Try again shortly.');
+      busy = true;
+      update();
+      try {
+        session = await rpc.request<Session>('saveContinuity', input);
+        return session;
+      } finally {
+        busy = false;
+        if (!closed) render();
+      }
+    },
+  });
+  reviewRow.after(continuity.root);
+  makeRow.before(continuity.preflight);
   let rethemeKey = '',
     overwriteOriginal = false;
   function defaultCopy() {
@@ -1690,7 +1710,7 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     if (action === 'retry' && session && session.turns[session.turns.length - 1]?.role === 'assistant' && session.turns.length > 1) session.turns.pop();
     renderLog();
     const node = el('div', undefined, 'pg-msg pg-paige');
-    const working = el('p', review === 'sequence' ? 'Playing the sequence one turn at a time…' : review === 'character' ? 'Testing five situations with Short and full profiles…' : review === 'brainstorm' ? 'Finding three ways in…' : review === 'play' ? 'Trying three responses to the opening…' : 'Paige is writing…', 'pg-working');
+    const working = el('p', review === 'moments' ? 'Testing each situation separately…' : review === 'sequence' ? 'Playing the sequence one turn at a time…' : review === 'character' ? 'Testing five situations with Short and full profiles…' : review === 'brainstorm' ? 'Finding three ways in…' : review === 'play' ? 'Trying three responses to the opening…' : 'Paige is writing…', 'pg-working');
     working.insertAdjacentHTML('afterbegin', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20l1-4L16 5l3 3L8 19z"/><path d="M14 7l3 3"/></svg>');
     node.append(working);
     const room = el('div'); room.style.height = `${log.clientHeight}px`; room.setAttribute('aria-hidden', 'true');
@@ -1701,7 +1721,7 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     update(); notify('');
     try {
       let profile = {};
-      if ((review === 'play' || review === 'character' || review === 'sequence') && snapshot) {
+      if ((review === 'play' || review === 'character' || review === 'sequence' || review === 'moments') && snapshot) {
         lookingUp = new AbortController();
         profile = { playContext: await playContext(ctx, snapshot, snapshot.settings, lookingUp.signal) };
         if (closed || lookingUp.signal.aborted) throw new Error('Stopped.');
@@ -1794,10 +1814,14 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
         if (turn.picture) node.append(pictureImg(turn.picture.id, 'pg-pic', 'Your picture'));
         if (turn.dryRun) node.append(el('div', turn.dryRun.tokens ? `What the model sees: “${turn.dryRun.chatName}”, about ${turn.dryRun.tokens.toLocaleString()} tokens` : 'What the model sees: building it…', 'pg-dry-chip'));
         if (turn.content) node.append(document.createTextNode(turn.content));
-        if (turn.sequence || turn.expectation) {
+        if (turn.sequence || turn.expectation || turn.moments) {
           const plan = turn.sequence;
           const info = el('details', undefined, 'pg-preview');
           info.append(el('summary', 'Test inputs'), el('pre', [
+            ...(turn.moments?.map((m, i) => [
+              'Case ' + (i + 1) + ' · ' + (m.greeting ? session?.blocks.find(b => b.id === m.greeting)?.name || 'Removed opening' : 'No opening'),
+              m.setup, m.turn, m.expectation && 'Expected behavior · ' + m.expectation,
+            ].filter(Boolean).join('\n')) ?? []),
             turn.expectation && 'Expected behavior · ' + turn.expectation,
             plan?.setup, ...(plan?.turns.map((t, i) => (i + 1) + '. ' + t) ?? []),
             plan?.revision && 'Temporary change · ' + plan.revision,
@@ -1806,7 +1830,8 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
         }
       } else {
         if (turn.review) {
-          const label = turn.review === 'sequence' ? 'Sequence · ' + (turn.playLabel || 'Simulation')
+          const label = turn.review === 'moments' ? 'Independent moments · ' + (turn.playLabel || 'Simulation')
+            : turn.review === 'sequence' ? 'Sequence · ' + (turn.playLabel || 'Simulation')
             : turn.review === 'character' ? 'Short vs full · ' + (turn.playLabel || 'Simulation')
             : turn.review === 'brainstorm' ? 'Brainstorm · notebook unchanged'
             : turn.review === 'play' ? 'Simulation · estimated opening · ' + (turn.playLabel || 'Quick · no preset')
@@ -1923,7 +1948,7 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     };
     const tests = el('div', undefined, 'pg-tests');
     const sparse=!!session?.source && titleOnly(shortText(block));
-    const detail = sparse ? 'Short contains only the title. Use Retheme for a whole-card comparison. Full tests here isolate the description and omit scenario, examples and openings.' : paired(block, narrator) ? publicCues(block.body).length + '/3 public cues in Short.' : 'Always on. Short is hypothetical.';
+    const detail = sparse ? 'Short contains only the title. Use Retheme for a whole-card comparison. Full tests here isolate the description and omit scenario, examples and openings.' : paired(block, narrator) ? publicCues(block.body).filter(c => !c.startsWith('At start:')).length + '/3 public cues in Short.' : 'Always on. Short is hypothetical.';
     const expect = area('expectation', 'What would they do? (optional)', 'For Paige’s review only. Include exceptions or a line they would cross.', 1000);
     const trial = el('button', 'Test this character', 'pg-btn pg-btn-sm pg-piece-test');
     trial.onclick = () => runCheck('character', 'Test this character — ' + block.name, block.id, { expectation: draft.expectation });
@@ -1964,7 +1989,7 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
       cost.textContent = !valid ? 'Enter 2–4 player turns of up to 600 characters each.'
         : 'Up to ' + storyCalls(plan) + ' story calls + 1 Paige review.' + (ready ? '' : ' Enter your temporary change.');
       start.dataset.invalid = String(!ready);
-      start.disabled = !ready || busy || remoteBusy || dirty;
+      start.disabled = !ready || busy || remoteBusy || dirty || continuity.dirty;
     }
     examples.onchange = () => {
       const [, recap, turns] = scripts[Number(examples.value)];
@@ -2160,6 +2185,7 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     const open = new Set([...pieces.querySelectorAll<HTMLDetailsElement>('details[open]')].map(d => d.dataset.id));
     pieces.replaceChildren();
     editor.draw(session);
+    continuity.draw(session ?? undefined);
     const currentKey = [session?.id, session?.source?.characterId, !!session?.retheme?.applied].join('|');
     if (rethemeKey !== currentKey) {
       rethemeKey = currentKey;
@@ -2170,9 +2196,9 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     const blocks = session?.blocks ?? [];
     const narratorCard = blocks.some(b => b.type === 'Narrator');
     loadChoices();
-    if (!blocks.some(b => !isDecisions(b))) pieces.append(el('p', 'No dossiers pinned yet. Every piece Paige finishes lands here ready to inspect or edit.', 'pg-empty'));
+    if (!blocks.some(b => !isDecisions(b) && !isContinuity(b))) pieces.append(el('p', 'No dossiers pinned yet. Every piece Paige finishes lands here ready to inspect or edit.', 'pg-empty'));
     for (const type of TYPE_ORDER) {
-      const group = blocks.filter(b => b.type === type && !isDecisions(b));
+      const group = blocks.filter(b => b.type === type && !isDecisions(b) && !isContinuity(b));
       if (!group.length) continue;
       const section = el('div', undefined, 'pg-group');
       section.append(el('h3', type === 'First message' ? 'First messages' : type === 'History' ? 'History' : type === 'Persona' ? 'Your persona' : `${type}${group.length > 1 && type !== 'Notes' ? 's' : ''}`));
@@ -2230,26 +2256,27 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
 
   function update() {
     const working = busy || remoteBusy;
-    editor.update(working || dirty);
+    continuity.update(working, dirty);
+    editor.update(working || dirty || continuity.dirty);
     copyBox.disabled = working;
     ideaStart.disabled = working;
-    moreOpenings.disabled = working || dirty || !session?.blocks.some(b => ['Main character', 'Narrator', 'Scenario', 'Side character'].includes(b.type));
-    for (const button of pieces.querySelectorAll<HTMLButtonElement>('.pg-piece-test')) button.disabled = working || dirty || button.dataset.invalid === 'true';
+    moreOpenings.disabled = working || dirty || continuity.dirty || !session?.blocks.some(b => ['Main character', 'Narrator', 'Scenario', 'Side character'].includes(b.type));
+    for (const button of pieces.querySelectorAll<HTMLButtonElement>('.pg-piece-test')) button.disabled = working || dirty || continuity.dirty || button.dataset.invalid === 'true';
     saveChoices.disabled = working || !dirty;
     cancelChoices.disabled = working; choices.disabled = working; keepCast.disabled = working;
     for (const [kind, button] of reviewButtons) {
       button.hidden = kind === 'learn' && !session?.roleplay?.on;
-      button.disabled = working || dirty || !session?.blocks.some(b => b.type !== 'Notes');
+      button.disabled = working || dirty || continuity.dirty || !session?.blocks.some(b => b.type !== 'Notes');
     }
     sendButton.hidden = working && !!streaming; stopButton.hidden = !(working && (streaming || remoteBusy));
     sendButton.disabled = working; box.disabled = false;
     for (const b of chips.querySelectorAll('button')) (b as HTMLButtonElement).disabled = working;
     const retry = session?.turns.slice().reverse().find(t => t.role === 'user');
-    const count = retry?.sequence ? storyCalls(retry.sequence) : retry?.review === 'character' ? 2 : retry?.review === 'play' ? 1 : 0;
+    const count = retry?.moments ? retry.moments.length : retry?.sequence ? storyCalls(retry.sequence) : retry?.review === 'character' ? 2 : retry?.review === 'play' ? 1 : 0;
     retryButton.textContent = count ? '↻ Retry (' + count + ' story + 1 review)' : '↻ Retry';
-    retryButton.disabled = working || !retry;
+    retryButton.disabled = working || continuity.dirty || !retry;
     modeButtons.forEach((b, i) => b.setAttribute('aria-pressed', String((session?.mode ?? 'full') === (['full', 'quick'] as Mode[])[i])));
-    makeButton.disabled = working || (!session?.source && !session?.blocks.some(b => b.type !== 'First message' && b.type !== 'Notes'));
+    makeButton.disabled = working || continuity.dirty || (!session?.source && !session?.blocks.some(b => b.type !== 'First message' && b.type !== 'Notes'));
     bringButton.disabled = working; readBox.disabled = working; chatPick.disabled = working;
     resendButton.disabled = working || !!castTimer; saveSettings.disabled = working; startOver.disabled = working; saveBackup.disabled = working; loadBackup.disabled = working; confirmLoad.disabled = working;
   }

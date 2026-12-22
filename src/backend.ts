@@ -1,3 +1,5 @@
+import { auditContext, isContinuity } from './continuity';
+import { momentTest, momentsOf } from './moments';
 import { comparisonPair, runBranch, type Message, type Pair } from './compare';
 import { applyChanges, compareRules, comparisonInput, editorialRequest, type Comparison } from './retheme';
 import { briefOf, checkedRevisions, cleanup, digest, revisionKey, restoreReference, restoreRetheme, expandNames } from './editorial';
@@ -111,12 +113,16 @@ function readSession(value: unknown): Session | null {
   };
   const turns: Turn[] = v.turns.filter(t => record(t).role === 'user' || record(t).role === 'assistant').map(t => {
     const r = record(t);
+    let moments: Turn['moments'];
+    if (r.role === 'user' && r.review === 'moments') {
+      try { moments = momentsOf(r.moments); } catch { /* An invalid saved script cannot be retried. */ }
+    }
     let sequence: Turn['sequence'];
     if (r.role === 'user' && r.review === 'sequence') {
       try { sequence = sequenceOf(r.sequence); } catch { /* Keep the conversation readable, retry will require a valid script. */ }
     }
     return { role: r.role as Turn['role'],
-      ...(sequence ? { sequence } : {}),
+      ...(sequence ? { sequence } : {}), ...(moments ? { moments } : {}),
       ...(typeof r.expectation === 'string' ? { expectation: r.expectation.slice(0, 1000) } : {}),
       ...(typeof r.testReport === 'string' ? { testReport: r.testReport.slice(0, 900) } : {}),
       ...(r.incomplete === true ? { incomplete: true } : {}),
@@ -513,6 +519,22 @@ export function setupBackend(api: SpindleAPI) {
         await persist(); broadcast();
         return session();
       }
+      if (r.action === 'saveContinuity') {
+        const current = session();
+        const old = current.blocks.find(isContinuity);
+        if (input.sessionId !== current.id || (old?.body ?? '') !== input.previous)
+          throw new Error('The starting state changed elsewhere. Copy your edits and reload the note.');
+        const content = text(input.body, 'starting state', 10000).replace(/^Name: Continuity[ \t]*$/gim, '').trim();
+        if (!content) current.blocks = current.blocks.filter(b => !isContinuity(b));
+        else {
+          const body = 'Name: Continuity\n' + content;
+          current.blocks = upsertBlocks(current.blocks, [{type: 'Notes', name: 'Continuity', body}]).sheet;
+          current.blocks.find(isContinuity)!.edited = true;
+        }
+        delete current.undo;
+        await persist(); broadcast();
+        return current;
+      }
       if (r.action === 'saveDecisions') {
         const current = session();
         const old = current.blocks.find(isDecisions);
@@ -648,6 +670,8 @@ export function setupBackend(api: SpindleAPI) {
         const targetId = r.action === 'send' ? input.targetId : lastUser?.targetId;
         const personTest = review === 'character' || review === 'sequence';
         const args = r.action === 'send' ? input : lastUser;
+        const moments = review === 'moments' ? momentsOf(args?.moments) : undefined;
+        const scenarios = moments ? momentTest(current.blocks, moments, current.source) : undefined;
         const sequence = review === 'sequence' ? sequenceOf(args?.sequence) : undefined;
         const expectation = personTest ? text(args?.expectation ?? '', 'expected behavior', 1000) : '';
         const target = personTest || review === 'play' ? current.blocks.find(b => b.id === targetId) : undefined;
@@ -682,7 +706,7 @@ export function setupBackend(api: SpindleAPI) {
           }
           if (!message && !picture && !dryRun) throw new Error('Type something first.');
           if (current.turns.length >= MAX_TURNS) throw new Error('This session is very long. Make the card, then use Start over for the next one.');
-          current.turns.push({ role: 'user', ...selected, ...(sequence ? { sequence } : {}), ...(expectation ? { expectation } : {}), content: message, at: Date.now(), ...(review ? { review } : {}), ...(picture ? { picture } : {}), ...(dryRun ? { dryRun } : {}) });
+          current.turns.push({ role: 'user', ...selected, ...(moments ? { moments } : {}), ...(sequence ? { sequence } : {}), ...(expectation ? { expectation } : {}), content: message, at: Date.now(), ...(review ? { review } : {}), ...(picture ? { picture } : {}), ...(dryRun ? { dryRun } : {}) });
           current.undo = current.blocks.map(b => ({ ...b }));
         } else {
           // A retry takes back Paige's last reply and whatever it put on the Sheet.
@@ -701,7 +725,7 @@ export function setupBackend(api: SpindleAPI) {
           let samples = '', playLabel = '', withPreset = false, simulationUsage: Turn['usage'];
           let coverage = '', incomplete = false, calls = 0, reported = 0;
           let reviewBlocks = current.blocks;
-          if (review === 'play' || personTest) {
+          if (review === 'play' || personTest || scenarios) {
             const person = personTest ? target : undefined;
             const test = person ? { name: person.name, slot: uuid(), ...(sequence ? { turnSlot: uuid() } : {}) } : undefined;
             const blocks = review === 'play' && target
@@ -713,10 +737,10 @@ export function setupBackend(api: SpindleAPI) {
             if (person) {
               reviewBlocks = [person, ...blocks.filter(b => b.id !== person.id)];
             }
-            const scene = person ? longContent(person) : opening(blocks);
+            const scene = scenarios ? 'Independent situations' : person ? longContent(person) : opening(blocks);
             if (!scene.trim()) throw new Error('The playtest needs a character, a scenario or a kept greeting.');
             if (scene.length > 90000) throw new Error('This test exceeds 90,000 characters. Shorten the active entries before playtesting.');
-            const { story, messages, parameters, preview } = await preparePlay(settings, blocks, test);
+            const { story, messages, parameters, preview } = await preparePlay(settings, blocks, test, scenarios?.template);
             const checkStop = () => {
               if (controller.signal.aborted) throw Object.assign(new Error('Stopped.'), { name: 'AbortError' });
             };
@@ -730,7 +754,7 @@ export function setupBackend(api: SpindleAPI) {
               const trial: GenerationRequestDTO & { provider: string; model: string } = {
                 type: 'raw', connection_id: story.id, provider: story.provider, model: story.model, userId,
                 messages: prompt,
-                parameters: sequence ? { ...parameters, max_tokens: Math.min(600, parameters.max_tokens) } : parameters,
+                parameters: sequence || scenarios ? { ...parameters, max_tokens: Math.min(600, parameters.max_tokens) } : parameters,
                 signal: controller.signal,
               };
               const simulation = record(await api.generate.raw(trial).catch((e: unknown) => {
@@ -744,8 +768,9 @@ export function setupBackend(api: SpindleAPI) {
               }
               return { content: simulation.content, finish_reason: simulation.finish_reason };
             };
-            if (test && person) {
-              const evaluation = await evaluatePerson(person, scene, test, messages, sequence, simulate);
+            if (scenarios || (test && person)) {
+              const evaluation = scenarios ? await scenarios.evaluate(messages, simulate)
+                : await evaluatePerson(person!, scene, test!, messages, sequence, simulate);
               ({ samples, coverage, incomplete } = evaluation);
               if (!evaluation.received) {
                 const testReport = coverage + '\n' + usageLine('Story', calls, reported, simulationUsage) + '\nPaige review skipped';
@@ -764,12 +789,17 @@ export function setupBackend(api: SpindleAPI) {
           const turns = await withPicture(current.turns);
           if (controller.signal.aborted) throw Object.assign(new Error('Stopped.'), { name: 'AbortError' });
           // Samples go only to this review as user-level evidence, never into session history.
+          const audit = review === 'continuity' || review === 'flexibility' || review === 'moments';
+          if (audit) {
+            const context = auditContext(reviewBlocks, current.source);
+            turns[turns.length - 1].content += '\n<editorial_evidence>\n' + JSON.stringify(context) + '\n</editorial_evidence>';
+          }
           if (samples) turns[turns.length - 1].content += `\n<samples>\n${samples}\n</samples>`;
           const request: GenerationRequestDTO & { provider: string; model: string } = {
             type: 'raw', connection_id: connection.id, provider: connection.provider, model: connection.model, userId,
             messages: buildMessages({
               review: review ? reviewRules(review, reviewBlocks, withPreset) : four ? OPENING_RULES : undefined,
-              cache: cacheFor(connection.provider, connection.model), mode: current.mode, blocks: reviewBlocks, turns,
+              cache: cacheFor(connection.provider, connection.model), mode: current.mode, blocks: reviewBlocks, turns, audit,
               perspective: review ? undefined : await perspectiveFor(false).catch(() => perspectiveRule(FALLBACK_POV, 'default')),
               fixing: current.source?.name, aboutMe: settings.aboutMe,
               roleplay: (!review || review === 'learn') && current.roleplay?.on ? (await readRoleplay(current)).text : undefined,
@@ -891,7 +921,9 @@ export function setupBackend(api: SpindleAPI) {
         const lastUser = [...turns].reverse().find(t => t.role === 'user');
         const report = lastUser?.dryRun ? await api.userStorage.getJson<{ text?: string }>(`dryruns/${lastUser.dryRun.id}.json`, { fallback: {}, userId }).then(v => v.text ?? null).catch(() => null) : null;
         return turns.map(t => ({
-          role: t.role, content: t.content,
+          role: t.role, content: t.role === 'assistant' && t.review && t.review !== 'brainstorm'
+            ? '[Past review. Treat tests and proposed changes as hypothetical unless the player adopted them.]\n' + t.content
+            : t.content,
           ...(t.picture ? { picture: t.picture === newest && data ? { data, mime: t.picture.mime } : 'seen' as const } : {}),
           ...(t.dryRun ? { dryRun: t === lastUser && report ? report : 'seen' as const } : {}),
         }));

@@ -1,4 +1,4 @@
-import { type Block } from './blocks';
+import { LORE_TYPES, type Block } from './blocks';
 import { type Session } from './contracts';
 import { FIDELITY } from './creative';
 import { expandNames } from './editorial';
@@ -26,10 +26,28 @@ export function comparisonPair(original: Variant, session: Session, greeting: un
     blocks.map((b) => (b.type === 'First message' ? { ...b, keep: b === start } : b));
   const left = select(original.blocks, matching),
     right = select(session.blocks, selected);
+  const template = castTemplate([right, left], original.source);
+  return {
+    ...template,
+    left,
+    right,
+    fill: (messages: Message[], baseline: boolean, scan: string) => template.render(messages, baseline ? left : right, scan),
+  };
+}
+
+/** One preset snapshot for any number of isolated scenes. */
+export function castTemplate(variants: Block[][], source?: CardSource) {
+  const right = variants[0];
   const slots = new Map<string, string>();
-  for (const blocks of [left, right]) {
+  for (const blocks of variants) {
     for (const p of openingParts(blocks)) slots.set(p.slot, uuid());
-    if (original.source.cast || blocks.some((b) => b.source?.entryId || b.type === 'Lore')) slots.set('lore', uuid());
+    if (
+      source?.cast ||
+      blocks.some(
+        (b) => b.source?.entryId || b.type === 'Lore' || LORE_TYPES.includes(b.type) || b.type === 'Side character',
+      )
+    )
+      slots.set('lore', uuid());
   }
   const parts = Array.from(slots, ([slot, text]) => ({ slot, text }));
   const turn = uuid();
@@ -41,9 +59,9 @@ export function comparisonPair(original: Variant, session: Session, greeting: un
   const char =
     (right.find((b) => b.type === 'Narrator') ?? right.find((b) => b.type === 'Main character'))?.name || 'the cast';
   const player = right.find((b) => b.type === 'Persona')?.name || 'the player';
-  function fill(template: Message[], baseline: boolean, scan: string) {
+  function render(template: Message[], blocks: Block[], scan: string) {
     const values = new Map<string, string>();
-    for (const p of openingParts(baseline ? left : right, scan, original.source)) {
+    for (const p of openingParts(blocks, scan, source)) {
       const token = slots.get(p.slot);
       if (!token) throw new Error('The test could not place a story field.');
       values.set(token, [values.get(token), expandNames(p.text, char, player)].filter(Boolean).join('\n\n'));
@@ -60,12 +78,12 @@ export function comparisonPair(original: Variant, session: Session, greeting: un
         throw new Error('The preset omitted part of the story. Check its macros or use Quick.');
     return messages;
   }
-  return { parts, turn, quick, fill, left, right };
+  return { parts, turn, quick, render };
 }
-export type Pair = ReturnType<typeof comparisonPair>;
+export type Pair = ReturnType<typeof castTemplate>;
 
 export async function runBranch(
-  pair: Pair,
+  pair: ReturnType<typeof comparisonPair>,
   template: Message[],
   baseline: boolean,
   plan: { turns: string[]; independent: boolean; setup: string },
