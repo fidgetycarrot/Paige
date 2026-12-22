@@ -14,7 +14,7 @@ Give it these permissions: generation, characters, world_books, personas, preset
 
 1. **Settings:** pick the model connection Paige should use and save. It doesn't have to be your story model.
 2. **Chat:** answer Paige. The buttons above the box send her commands: Skip, You decide, Back, What's done, Next, Done.
-   - **Full interview** (the default): one section at a time.
+   - **Full interview** (the default): she decides the small things, asks about the ones that matter in one numbered list with her picks ("yes to all" or "all but 3" is enough), then writes each piece in full. Ask her to go section by section if you'd rather.
    - **Quick draft:** give her the pitch and she drafts the whole piece, then goes through the weak spots with you.
    - **Surprise me:** you settle what your character knows on day one, and she builds the rest out of sight. See below.
 3. **Board** opens **Paige’s desk**. Pick up the story sheet for your role or a cast card for its connections. Follow a name to another card or open a finished dossier in the Notebook. The **Story threads** folder holds events, places and factions. **Relationship map** brings up the original pinboard, tracks and weight meter in Author view. Paige gets a snapshot of the desk with each message.
@@ -28,7 +28,7 @@ Give it these permissions: generation, characters, world_books, personas, preset
 
 **Notebook → Card pieces** holds the playable material. **Paige’s notes** holds the starting state, decisions, board notes and any findings from a complex repair. Paige can record evidence and open questions there while you discuss one decision at a time. Edit the latest version there. The notes stay with this project, appear in backups and go to Paige for authoring. They stay out of exported cards and story simulations. Older notebooks use the same storage format and need no conversion. Review buttons remain read-only.
 
-**Short replies.** In either mode, Paige aims for one to three plain sentences and one decision at a time. She can add one brief gesture. When you say “you decide,” she should make that choice within your limits. She keeps established facts in the notebook. Ask for a detailed explanation whenever you want one. Dossiers, opening scenes and story simulations keep their full writing budget and requested level of explicitness.
+**Short replies.** In either mode, Paige aims for one to three plain sentences. She can add one brief gesture. When you say “you decide,” she should make that choice within your limits. She keeps established facts in the notebook. Ask for a detailed explanation whenever you want one. Dossiers, opening scenes and story simulations keep their full writing budget and requested level of explicitness.
 
 **Short version** appears under the latest long or interrupted Paige reply. It makes one optional call on Paige’s connection with just that reply and whether it was interrupted. It leaves the notebook unchanged. The summary stays in chat. For new replies the panel distinguishes the five-minute time limit from a model length limit. Older stopped replies have no recorded cause. Finished pieces stay saved. **Retry** may roll back the last reply’s notebook edits before generating again.
 

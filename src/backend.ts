@@ -9,7 +9,7 @@ import { presetTrial, type PlayPreview } from './playtest';
 import { isReview, opening, PLAY_SYSTEM, reviewRules, reviewText } from './review';
 import type { SpindleAPI, GenerationRequestDTO } from 'lumiverse-spindle-types';
 import { anyCovered, checkMessages, checkVerdict, cover, coverReply, dayOneText, doneText, has, isDayOne, nextStep, planTask, playerLine, staysOpen, writeTask, type BuildState, type Step } from './surprise';
-import { modeOf, longContent, paired, suggestedCues, sections, isDecisions, BLOCK_TYPES, lookHash, PAIR_NOTE, type EntryPlan, looksFrom, lookStatus, parseBlocks, planCard, withoutSavedPieces, rememberLines, unfinishedPiece, upsertBlocks, type Block, type BlockType, type Mode } from './blocks';
+import { guardRewrites, modeOf, longContent, paired, suggestedCues, sections, isDecisions, BLOCK_TYPES, lookHash, PAIR_NOTE, type EntryPlan, looksFrom, lookStatus, parseBlocks, planCard, withoutSavedPieces, rememberLines, unfinishedPiece, upsertBlocks, type Block, type BlockType, type Mode } from './blocks';
 import { buildMessages, fixGreeting, greeting, roleplayText } from './prompt';
 import { cardToBlocks, planFix, type CardIn, type CardSource, type EntryIn } from './fix';
 import { generationError, ModelRequestError } from './errors';
@@ -896,10 +896,11 @@ export function setupBackend(api: SpindleAPI) {
           // accidental Name line must never replace a saved greeting.
           if (four) parsed = parsed.filter(p => p.type === 'First message').slice(0, 4).map(p => ({ ...p, name: '' }));
           const outcome = upsertBlocks(current.blocks, parsed);
+          const guarded = guardRewrites(current.blocks, outcome.sheet, outcome.replaced);
           current.blocks = outcome.sheet;
           // In Surprise me, what Paige writes stays out of sight. A piece the player opened stays open.
           if (current.mode === 'surprise') cover(current.blocks, outcome.added);
-          const saved = [...outcome.added.map(b => `Added ${b.type.toLowerCase()}: ${b.name}`), ...outcome.replaced.map(b => `Updated ${b.type.toLowerCase()}: ${b.name}`)];
+          const saved = [...outcome.added.map(b => `Added ${b.type.toLowerCase()}: ${b.name}`), ...outcome.replaced.map(b => `Updated ${b.type.toLowerCase()}: ${b.name}`), ...guarded];
           const lost = review ? null : unfinishedPiece(written);
           const why = finish === 'timeout' || finish === 'stopped' ? finish : /length|max_(?:output_)?tokens/i.test(finish) ? 'length' : lost ? 'unfinished' : null;
           const cut = why ? { why, finish: finish || 'none given', ...(lost ? { lost } : {}) } as const : undefined;
@@ -1022,7 +1023,9 @@ export function setupBackend(api: SpindleAPI) {
         });
         if (!verdict && !fixes.length) throw new Error('Paige’s check didn’t finish. The card is saved as it was. Press the button again to check it.');
         const yours = fixes.filter(f => f.b.edited).map(f => f.b.id), ours = fixes.filter(f => !f.b.edited);
+        const was = ours.map(({ b }) => ({ ...b }));
         for (const { p, b } of ours) { b.body = p.body; b.updatedAt = Date.now(); }
+        guardRewrites(was, current.blocks, was);
         build.fixed = [...new Set([...(build.fixed ?? []), ...ours.map(f => f.b.id)])];
         build.yours = [...new Set([...(build.yours ?? []), ...yours])];
         build.passes = (build.passes ?? 0) + 1;

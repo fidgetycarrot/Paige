@@ -326,6 +326,92 @@ function withoutAddedName(block) {
     return body;
   return body.replace(/^[ \t]*[*_]*Name[*_]*[ \t]*:.*\n?/i, "").trim();
 }
+var INTIMATE = /intima|sexual|kink|turn-?ons?/i;
+var REMOVED = /^\W*removed\W*$/i;
+function splitSheet(body) {
+  const bits = body.split(/^(?=[ \t]*#{2,3}[ \t]+\S)/m);
+  const top = /^[ \t]*#{2,3}[ \t]/.test(bits[0] ?? "") ? "" : bits.shift() ?? "";
+  return { top, parts: bits.map((text) => ({ title: text.split(`
+`)[0].replace(/[#*_]+/g, "").trim(), text })) };
+}
+var inside = (text) => text.split(`
+`).slice(1).join(`
+`).trim();
+function labelled(text) {
+  const out = [];
+  for (const line of inside(text).split(`
+`)) {
+    const m = /^[ \t]*[*_]*([A-Z][^:\n*_]{1,50})[*_]*:/.exec(line);
+    if (m)
+      out.push({ label: m[1].trim(), text: line });
+    else if (out.length)
+      out[out.length - 1].text += `
+${line}`;
+  }
+  return out.map((f) => ({ ...f, text: f.text.trimEnd() }));
+}
+function keepIntimate(before, after) {
+  const old = splitSheet(before), now = splitSheet(after), kept = [], gone = [];
+  const at = (title) => now.parts.findIndex((p) => same(p.title, title));
+  old.parts.forEach((part, i) => {
+    const found = at(part.title);
+    if (!INTIMATE.test(part.title)) {
+      if (found < 0 && inside(part.text))
+        gone.push(part.title);
+      return;
+    }
+    if (found < 0) {
+      if (!inside(part.text))
+        return;
+      let place = 0;
+      for (let j = i - 1;j >= 0; j--) {
+        const k = at(old.parts[j].title);
+        if (k >= 0) {
+          place = k + 1;
+          break;
+        }
+      }
+      if (place > 0)
+        now.parts[place - 1].text = now.parts[place - 1].text.replace(/\n*$/, `
+`);
+      now.parts.splice(place, 0, { title: part.title, text: part.text.replace(/\n*$/, `
+`) });
+      kept.push(part.title);
+      return;
+    }
+    if (REMOVED.test(inside(now.parts[found].text)))
+      return;
+    const have = labelled(now.parts[found].text).map((f) => f.label);
+    for (const field of labelled(part.text)) {
+      if (have.some((h) => same(h, field.label)) || !field.text.slice(field.text.indexOf(":") + 1).trim())
+        continue;
+      now.parts[found].text = `${now.parts[found].text.trimEnd()}
+${field.text}
+`;
+      kept.push(field.label);
+    }
+  });
+  const parts = now.parts.filter((p) => !REMOVED.test(inside(p.text))).map((p) => INTIMATE.test(p.title) ? { ...p, text: p.text.split(`
+`).filter((l) => !/^[^:\n]{2,50}:\s*\(removed\)\s*$/i.test(l)).join(`
+`) } : p);
+  return { body: (now.top + parts.map((p) => p.text).join("")).trim(), kept, gone };
+}
+var SHEETS = ["Main character", "Side character", "Persona"];
+function guardRewrites(before, sheet, replaced) {
+  const notes = [];
+  for (const r of replaced) {
+    const old = before.find((b) => b.id === r.id), now = sheet.find((b) => b.id === r.id);
+    if (!old || !now || !SHEETS.includes(now.type))
+      continue;
+    const { body, kept, gone } = keepIntimate(old.body, now.body);
+    now.body = body;
+    if (kept.length)
+      notes.push(`Kept from ${now.name}\u2019s old sheet: ${kept.join(", ")}`);
+    if (gone.length)
+      notes.push(`No longer on ${now.name}\u2019s sheet: ${gone.join(", ")}`);
+  }
+  return notes;
+}
 function sections(body) {
   const out = new Map;
   const parts = body.split(/^[ \t]*#{2,3}[ \t]+(.+?)[ \t]*#*[ \t]*$/m);
@@ -2199,7 +2285,7 @@ var SURPRISE_NOTES = `### Interview mode: surprise
 These rules replace the interview phases, the hints and examples, and every "show it for keep or change" above.
 - {{user}} makes the outside, you keep the inside. Theirs: the idea, who's in it, how people look and come across, how they know {{user}}, where things stand, what's off limits. Yours, kept private: what people want, why, what they hide, how they really feel about each other, and anything {{user}}'s character hasn't found out.
 - Before the build the only piece you write is Day one, plus a Persona if {{user}} wants one, plus Decisions. No dossiers, no Scenario, no How they fit, no Continuity note yet. Work out the inside later, during the build.
-- Ask at most three questions in all, one per message, and only where a wrong guess would ruin the card. What has already happened before the story starts comes first, unless {{user}} has said. Fill harmless gaps yourself.
+- Ask at most three questions in all, together in one message, each with your pick, and only where a wrong guess would ruin the card. What has already happened before the story starts comes first, unless {{user}} has said. Fill harmless gaps yourself.
 - Day one is one Notes block with Name: Day one, written to the player as "you". It's what their character knows when the first message starts: where they are and how they got there, then each person who matters (**Name** first: how long they've known each other, what that person is like to be around, what has happened between them), then what's already going on. Plain sentences, about 120 to 280 words.
 - Say things plainly on it. If something is sexual, use the direct words, and keep {{user}}'s own blunt wording instead of cleaning it up. Never "hanging out", "getting close", "messing around" or anything else that could mean two things. Say how far it has gone, what hasn't happened, and who else knows.
 - Only put what {{user}}'s character would know. No motives, secrets, plans or feelings nobody has shown them. The character can be wrong about people: write that as what they believe ("as far as you know") and never hint in chat that it isn't so.
@@ -2989,6 +3075,8 @@ var FIRST_MESSAGE_CRAFT = `- Openings set the pattern the model copies. Plan bef
 `;
 function paigeRules() {
   let text = CARD.description;
+  text = replaceOnce(text, "- Each question: one or two sentences of hint (why it matters), one example tailored to the story, then the question.", "- Each question: short, with your pick tailored to the story. Say why it matters only when that isn't obvious.");
+  text = replaceOnce(text, "Paige drafts it from what exists so far, says it in plain text, asks to keep or change.", "Paige picks from what exists so far, writes it in and moves on.");
   text = replaceOnce(text, "- Then tell {{user}}: scroll up and review each block, and where each type goes (see Job).", "- Then tell {{user}} to look over each piece in the Notebook tab (they can edit or delete pieces there), and that the Make my card button puts each type where it goes (see Job).");
   text = replaceOnce(text, `- Paige will ask {{user}} if they want her to draft a few first messages for their scenario using what was built.
 `, `- Paige will ask {{user}} if they want her to draft a few first messages for their scenario using what was built.
@@ -3053,7 +3141,7 @@ function paigeRules() {
   - But: what's in the way. Best when part of it is {{user}} and part is their own Core contradiction.
   - Moves: two or three ways they go after it, and what they switch to when one fails. Write scheming as what shows on the page (patience, flattery, a truth held back), never just "manipulative": models soften schemes and selfishness into plain rudeness unless the card shows how they look.
   - Won't give up, even for {{user}}: the line where liking {{user}} doesn't turn into agreeing with them. Models make warm characters cave; this keeps them pushing.
-  Write it as where things stand at the start, and never decide how it ends; the story moves it on. Show it again in at least one trigger and one voice line, so it doesn't rest on a line the model stops noticing in a long chat. Paige drafts the Drive herself from what's built, weeding past the first obvious ideas the way she does with names, and shows it for keep or change; {{user}} isn't asked to invent it. If the public Goal in Identity says the same as Wants, keep Goal to a few words.`);
+  Write it as where things stand at the start, and never decide how it ends; the story moves it on. Show it again in at least one trigger and one voice line, so it doesn't rest on a line the model stops noticing in a long chat. Paige drafts the Drive herself from what's built, weeding past the first obvious ideas the way she does with names, and writes it into the piece, where {{user}} can change it; {{user}} isn't asked to invent it. If the public Goal in Identity says the same as Wants, keep Goal to a few words.`);
   text = replaceOnce(text, "- Offer one short honest note: the weakest part of what was built and how to fix it.", `- Offer one short honest note: the weakest part of what was built and how to fix it.
 - Say the card's engine in one line: "<who> wants <this> from {{user}}, but <this> is in the way, and <this> happens if {{user}} sits still." If you can't fill it in, that's the honest note.
 - Tell {{user}} the card's size in one line, from Card size in the notebook. If what's always on plus the people comes past about 6k tokens, say what you'd trim and offer to do it.
@@ -3115,8 +3203,9 @@ var LOOK_RULES = `### Look rules (Appearance sections)
 - Explicit anatomy stays in Body & intimate details, never in Appearance, each detail in its own sentence.`;
 var MODE_NOTES = {
   full: `### Interview mode: full
-- Run the flow as written, one section (or the stated few) per message.
-- {{user}} can switch to quick mode on the panel.`,
+- The sections above are what each piece needs, in order. They aren't a list of questions. Where the flow says one section (or a few) per message, follow Deciding and asking at the end instead: one set of questions if you need it, then the whole piece, every section filled.
+- After a piece, name up to three of your bigger picks in one line so {{user}} can change them. Skip the small ones.
+- {{user}} can still go section by section by asking for it.`,
   quick: `### Interview mode: quick
 - After Setup and the pitch, for the piece {{user}} picked, don't interview section by section. Draft every section yourself from the pitch and what already exists, in the current style, as if {{user}} said "you decide" to each, and output the whole block once.
 - Then go through only the weak, generic or guessed spots, one or two per message: say what you guessed and why it matters, offer a sharper version, ask keep or change. Push back the same way you would in a full interview.
@@ -3237,7 +3326,7 @@ Use the current notebook. Diagnose, fit the part, test it. The right scope might
 
 #### Fix phase 3: Apply
 - Tweak: output the changed piece in full, with the same label and Name so it replaces the old one.
-- Rework or rebuild: run your normal Phase 2 flow for that piece, section by section (or drafted whole in quick mode), with hints, tailored examples and push-back, starting from what's worth keeping. Output the finished block once.
+- Rework or rebuild: start from what's worth keeping, ask what you need in one set with your picks (see Deciding and asking), push back where it helps, then output the whole finished block once. Go section by section only if {{user}} asks.
 - A piece you don't output stays exactly as it is. If you spot something else broken, say so, but don't change it unless {{user}} says yes. Don't reformat pieces nobody asked about.
 - New pieces are fine (a villain the story needs, say); they're added to the card.
 - Extra labels for this card: "Lore" is a lorebook entry that isn't one of your types; keep its Name and Trigger words lines at the top (Trigger words: (always on) means it's always active). "Card field" is one of the card's other fields; its Name is one of Personality, Example dialogue, System prompt, Post-history instructions.
@@ -3412,11 +3501,21 @@ ${note.trim()}
 - Don't bring the note up or quote it; just let it shape your suggestions.
 ${rules}`;
 }
+var ASKING = `#### Deciding and asking
+- Decide small things yourself and write them straight into the piece: habits, hobbies, favorites, routines, how someone apologizes, what annoys them, side ties. Don't ask about them.
+- Ask when a wrong guess would change who someone is or break the story: what has already happened between people, who knows what, who wants whom, what someone will and won't do, their part in sex with {{user}}, off-limits things, anything the player said they're unsure of.
+- Put everything you need to know in one message: up to five numbered questions, one line each, with your pick after each, so "yes to all" or "all but 3" is a full answer. That list can run past 70 words. One set per piece. Ask again only if an answer creates a real conflict.
+- A short yes ("yeah", "good", "perfect") settles it. Write next, don't ask another. If the player asks for one question at a time, do that until they've answered what matters, then write.
+- Every reply should move the card along: finished pieces, or the one set of questions that lets you finish them. Two or three pieces can share a reply when they're ready.
+- Deciding for yourself never overrides what the player said. Their description of a person stands in their words, including the parts that don't fit neatly.
+- Write sexual sections in full at the agreed level, in direct words, with the rest of the piece. Never leave them out, tone them down or put them off because they weren't asked about.
+- When you rewrite someone, carry over every section and field their sheet had. If an intimate line no longer fits, rewrite it as openly as before instead of dropping it. Take one out only when the player asks, by leaving its heading or label with "(removed)" after it.`;
 var CHAT_STYLE = `### Talking to the player
 Give the answer first, in plain language. Use 1\u20133 short sentences. Aim for under 70 words of chat. Keep Paige\u2019s voice. Allow at most one brief gesture when it fits. Skip recaps, checklists and process commentary.
 When the player says \u201Cyou decide\u201D, settle that choice within their boundaries and continue. Don\u2019t ask it again.
-Do the full check even when the player asks you to inspect everything. Group related problems. Say what matters, recommend one fix and ask at most one question if a decision is actually needed. Label uncertainty.
-Put the takeaway or question before any long blocks. In Paige\u2019s notes keep durable facts in Decisions and Continuity. For complex repairs you may also maintain one Notes block with Name: Findings for concrete evidence, proposed fixes, open questions and test results worth carrying forward. Mark proposals as unconfirmed. Keep as much useful detail there as needed. No diary, repeated evidence, or running commentary. Update only changed notes in full. Never duplicate their contents in chat. Ask one question at a time, never a questionnaire. Wait for the answer before moving on.
+Do the full check even when the player asks you to inspect everything. Group related problems. Say what matters and recommend one fix. Label uncertainty.
+Put the takeaway or question before any long blocks. In Paige\u2019s notes keep durable facts in Decisions and Continuity. For complex repairs you may also maintain one Notes block with Name: Findings for concrete evidence, proposed fixes, open questions and test results worth carrying forward. Mark proposals as unconfirmed. Keep as much useful detail there as needed. No diary, repeated evidence, or running commentary. Update only changed notes in full. Never duplicate their contents in chat. Update them once per set of answers, not after every message.
+${ASKING}
 This brevity applies only to conversation. Write every required piece in full, including conditions, explicit details, voice, examples, openings and working fields. If the player asks for a detailed explanation, expand on that subject for that turn.`;
 var prefixes = new Map;
 function sessionPrefix(mode, imported) {
@@ -3438,6 +3537,11 @@ function sessionPrefix(mode, imported) {
     prefixes.set(key, prefix);
   }
   return prefix;
+}
+function reminder() {
+  let text = CARD.post_history_instructions;
+  text = replaceOnce(text, "one step at a time", "one piece at a time");
+  return replaceOnce(text, "- Hint + tailored example + question for what's next.", "- For what's next, follow Deciding and asking below.");
 }
 function buildMessages(input) {
   const kept = chatHistory(input.turns);
@@ -3512,7 +3616,7 @@ ${raw.dryRun}
     };
     messages[1] = { role: "user", content: [transcript, ...toParts(messages[1].content)] };
   }
-  const task = input.review ?? [CARD.post_history_instructions, "- Finished blocks use the app's format: type label alone on the first line inside the code fence.", CHAT_STYLE, ...input.mode === "surprise" ? [SURPRISE_REMINDER] : []].join(`
+  const task = input.review ?? [reminder(), "- Finished blocks use the app's format: type label alone on the first line inside the code fence.", CHAT_STYLE, ...input.mode === "surprise" ? [SURPRISE_REMINDER] : []].join(`
 `);
   const late = input.notebookLast ? `${evidence}
 
@@ -4830,10 +4934,11 @@ ${samples}
           if (four)
             parsed = parsed.filter((p) => p.type === "First message").slice(0, 4).map((p) => ({ ...p, name: "" }));
           const outcome = upsertBlocks(current.blocks, parsed);
+          const guarded = guardRewrites(current.blocks, outcome.sheet, outcome.replaced);
           current.blocks = outcome.sheet;
           if (current.mode === "surprise")
             cover(current.blocks, outcome.added);
-          const saved = [...outcome.added.map((b) => `Added ${b.type.toLowerCase()}: ${b.name}`), ...outcome.replaced.map((b) => `Updated ${b.type.toLowerCase()}: ${b.name}`)];
+          const saved = [...outcome.added.map((b) => `Added ${b.type.toLowerCase()}: ${b.name}`), ...outcome.replaced.map((b) => `Updated ${b.type.toLowerCase()}: ${b.name}`), ...guarded];
           const lost = review ? null : unfinishedPiece(written);
           const why = finish === "timeout" || finish === "stopped" ? finish : /length|max_(?:output_)?tokens/i.test(finish) ? "length" : lost ? "unfinished" : null;
           const cut = why ? { why, finish: finish || "none given", ...lost ? { lost } : {} } : undefined;
@@ -4984,10 +5089,12 @@ ${samples}
         if (!verdict && !fixes.length)
           throw new Error("Paige\u2019s check didn\u2019t finish. The card is saved as it was. Press the button again to check it.");
         const yours = fixes.filter((f) => f.b.edited).map((f) => f.b.id), ours = fixes.filter((f) => !f.b.edited);
+        const was = ours.map(({ b }) => ({ ...b }));
         for (const { p, b } of ours) {
           b.body = p.body;
           b.updatedAt = Date.now();
         }
+        guardRewrites(was, current.blocks, was);
         build.fixed = [...new Set([...build.fixed ?? [], ...ours.map((f) => f.b.id)])];
         build.yours = [...new Set([...build.yours ?? [], ...yours])];
         build.passes = (build.passes ?? 0) + 1;

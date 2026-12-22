@@ -1099,7 +1099,7 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
   }
   const mode = el('div', undefined, 'pg-mode'); mode.setAttribute('role', 'group'); mode.setAttribute('aria-label', 'Interview');
   const MODES: [Mode, string, string, string][] = [
-    ['full', 'Full interview', 'Paige asks one section at a time.', 'Full interview is on. Paige asks one section at a time.'],
+    ['full', 'Full interview', 'Paige asks about the things that matter, a few at once, then writes each piece in full.', 'Full interview is on. Paige asks about the things that matter, then writes each piece.'],
     ['quick', 'Quick draft', 'Paige drafts the whole piece from your pitch, then fixes the weak spots with you.', 'Quick draft is on. Paige will rough out each piece, then go after the weak spots.'],
     ['surprise', 'Surprise me', 'You settle what your character knows on day one. Paige builds the rest out of sight, so you find it out by playing.', 'Surprise me is on. Tell Paige the idea and who’s in it. She’ll write what you know on day one, and keep the rest to herself.'],
   ];
@@ -2030,7 +2030,7 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     note.append(el('span', reason + lost));
     if (latest) {
       const finish = el('button', 'Ask her to finish', 'pg-btn pg-btn-sm'); finish.type = 'button';
-      finish.addEventListener('click', () => void sendText('Finish only what was missing from your last reply. Give me the takeaway in plain language and at most one question. Write any unfinished piece in full. Skip anything already saved.'));
+      finish.addEventListener('click', () => void sendText('Finish only what was missing from your last reply. Give me the takeaway in plain language. Write any unfinished piece in full. Skip anything already saved.'));
       note.append(finish);
     }
     return note;

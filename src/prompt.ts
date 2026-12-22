@@ -27,6 +27,9 @@ const FIRST_MESSAGE_CRAFT = `- Openings set the pattern the model copies. Plan b
 
 export function paigeRules(): string {
   let text: string = CARD.description;
+  text = replaceOnce(text, '- Each question: one or two sentences of hint (why it matters), one example tailored to the story, then the question.',
+    '- Each question: short, with your pick tailored to the story. Say why it matters only when that isn\'t obvious.');
+  text = replaceOnce(text, 'Paige drafts it from what exists so far, says it in plain text, asks to keep or change.', 'Paige picks from what exists so far, writes it in and moves on.');
   text = replaceOnce(text,
     '- Then tell {{user}}: scroll up and review each block, and where each type goes (see Job).',
     '- Then tell {{user}} to look over each piece in the Notebook tab (they can edit or delete pieces there), and that the Make my card button puts each type where it goes (see Job).');
@@ -122,7 +125,7 @@ export function paigeRules(): string {
     '- If NSFW was off, Paige says it\'s time to go with a Too $hort style "get up out my face" send-off, fresh every time: riff on this card and this session instead of repeating the same line.');
   text = replaceOnce(text,
     '- Personal goal: the private want. If it matches the public Goal, skip it.',
-    '- Drive: what pulls the story along. Five short lines:\n  - Wants: something active and checkable, aimed at {{user}} or running through them ("get {{user}} to sign the mill over before the thaw"), never a state like happiness or love.\n  - Because: why it matters to them, and why now.\n  - But: what\'s in the way. Best when part of it is {{user}} and part is their own Core contradiction.\n  - Moves: two or three ways they go after it, and what they switch to when one fails. Write scheming as what shows on the page (patience, flattery, a truth held back), never just "manipulative": models soften schemes and selfishness into plain rudeness unless the card shows how they look.\n  - Won\'t give up, even for {{user}}: the line where liking {{user}} doesn\'t turn into agreeing with them. Models make warm characters cave; this keeps them pushing.\n  Write it as where things stand at the start, and never decide how it ends; the story moves it on. Show it again in at least one trigger and one voice line, so it doesn\'t rest on a line the model stops noticing in a long chat. Paige drafts the Drive herself from what\'s built, weeding past the first obvious ideas the way she does with names, and shows it for keep or change; {{user}} isn\'t asked to invent it. If the public Goal in Identity says the same as Wants, keep Goal to a few words.');
+    '- Drive: what pulls the story along. Five short lines:\n  - Wants: something active and checkable, aimed at {{user}} or running through them ("get {{user}} to sign the mill over before the thaw"), never a state like happiness or love.\n  - Because: why it matters to them, and why now.\n  - But: what\'s in the way. Best when part of it is {{user}} and part is their own Core contradiction.\n  - Moves: two or three ways they go after it, and what they switch to when one fails. Write scheming as what shows on the page (patience, flattery, a truth held back), never just "manipulative": models soften schemes and selfishness into plain rudeness unless the card shows how they look.\n  - Won\'t give up, even for {{user}}: the line where liking {{user}} doesn\'t turn into agreeing with them. Models make warm characters cave; this keeps them pushing.\n  Write it as where things stand at the start, and never decide how it ends; the story moves it on. Show it again in at least one trigger and one voice line, so it doesn\'t rest on a line the model stops noticing in a long chat. Paige drafts the Drive herself from what\'s built, weeding past the first obvious ideas the way she does with names, and writes it into the piece, where {{user}} can change it; {{user}} isn\'t asked to invent it. If the public Goal in Identity says the same as Wants, keep Goal to a few words.');
   text = replaceOnce(text,
     '- Offer one short honest note: the weakest part of what was built and how to fix it.',
     '- Offer one short honest note: the weakest part of what was built and how to fix it.\n- Say the card\'s engine in one line: "<who> wants <this> from {{user}}, but <this> is in the way, and <this> happens if {{user}} sits still." If you can\'t fill it in, that\'s the honest note.\n- Tell {{user}} the card\'s size in one line, from Card size in the notebook. If what\'s always on plus the people comes past about 6k tokens, say what you\'d trim and offer to do it.\n- If the notebook shows a Cast check marked Keeping the full cast, respect that decision and suggest trimming repetition only. If the Cast check suggests cuts, say it in one line: who you\'d cut or fold into someone else, and why. {{user}} decides; don\'t cut anyone on your own.');
@@ -192,8 +195,9 @@ const LOOK_RULES = `### Look rules (Appearance sections)
 
 const MODE_NOTES: Record<Mode, string> = {
   full: `### Interview mode: full
-- Run the flow as written, one section (or the stated few) per message.
-- {{user}} can switch to quick mode on the panel.`,
+- The sections above are what each piece needs, in order. They aren't a list of questions. Where the flow says one section (or a few) per message, follow Deciding and asking at the end instead: one set of questions if you need it, then the whole piece, every section filled.
+- After a piece, name up to three of your bigger picks in one line so {{user}} can change them. Skip the small ones.
+- {{user}} can still go section by section by asking for it.`,
   quick: `### Interview mode: quick
 - After Setup and the pitch, for the piece {{user}} picked, don't interview section by section. Draft every section yourself from the pitch and what already exists, in the current style, as if {{user}} said "you decide" to each, and output the whole block once.
 - Then go through only the weak, generic or guessed spots, one or two per message: say what you guessed and why it matters, offer a sharper version, ask keep or change. Push back the same way you would in a full interview.
@@ -310,7 +314,7 @@ Use the current notebook. Diagnose, fit the part, test it. The right scope might
 
 #### Fix phase 3: Apply
 - Tweak: output the changed piece in full, with the same label and Name so it replaces the old one.
-- Rework or rebuild: run your normal Phase 2 flow for that piece, section by section (or drafted whole in quick mode), with hints, tailored examples and push-back, starting from what's worth keeping. Output the finished block once.
+- Rework or rebuild: start from what's worth keeping, ask what you need in one set with your picks (see Deciding and asking), push back where it helps, then output the whole finished block once. Go section by section only if {{user}} asks.
 - A piece you don't output stays exactly as it is. If you spot something else broken, say so, but don't change it unless {{user}} says yes. Don't reformat pieces nobody asked about.
 - New pieces are fine (a villain the story needs, say); they're added to the card.
 - Extra labels for this card: "Lore" is a lorebook entry that isn't one of your types; keep its Name and Trigger words lines at the top (Trigger words: (always on) means it's always active). "Card field" is one of the card's other fields; its Name is one of Personality, Example dialogue, System prompt, Post-history instructions.
@@ -495,11 +499,22 @@ ${rules}`;
 
 // Put this after the conversation so an old, verbose session doesn't set the style.
 // Never restrict the token budget for a dossier to shorten its cover message.
+// One question per reply made a long build cost more than the card was worth: most answers were "yeah, good".
+const ASKING = `#### Deciding and asking
+- Decide small things yourself and write them straight into the piece: habits, hobbies, favorites, routines, how someone apologizes, what annoys them, side ties. Don't ask about them.
+- Ask when a wrong guess would change who someone is or break the story: what has already happened between people, who knows what, who wants whom, what someone will and won't do, their part in sex with {{user}}, off-limits things, anything the player said they're unsure of.
+- Put everything you need to know in one message: up to five numbered questions, one line each, with your pick after each, so "yes to all" or "all but 3" is a full answer. That list can run past 70 words. One set per piece. Ask again only if an answer creates a real conflict.
+- A short yes ("yeah", "good", "perfect") settles it. Write next, don't ask another. If the player asks for one question at a time, do that until they've answered what matters, then write.
+- Every reply should move the card along: finished pieces, or the one set of questions that lets you finish them. Two or three pieces can share a reply when they're ready.
+- Deciding for yourself never overrides what the player said. Their description of a person stands in their words, including the parts that don't fit neatly.
+- Write sexual sections in full at the agreed level, in direct words, with the rest of the piece. Never leave them out, tone them down or put them off because they weren't asked about.
+- When you rewrite someone, carry over every section and field their sheet had. If an intimate line no longer fits, rewrite it as openly as before instead of dropping it. Take one out only when the player asks, by leaving its heading or label with "(removed)" after it.`;
 const CHAT_STYLE = `### Talking to the player
 Give the answer first, in plain language. Use 1–3 short sentences. Aim for under 70 words of chat. Keep Paige’s voice. Allow at most one brief gesture when it fits. Skip recaps, checklists and process commentary.
 When the player says “you decide”, settle that choice within their boundaries and continue. Don’t ask it again.
-Do the full check even when the player asks you to inspect everything. Group related problems. Say what matters, recommend one fix and ask at most one question if a decision is actually needed. Label uncertainty.
-Put the takeaway or question before any long blocks. In Paige’s notes keep durable facts in Decisions and Continuity. For complex repairs you may also maintain one Notes block with Name: Findings for concrete evidence, proposed fixes, open questions and test results worth carrying forward. Mark proposals as unconfirmed. Keep as much useful detail there as needed. No diary, repeated evidence, or running commentary. Update only changed notes in full. Never duplicate their contents in chat. Ask one question at a time, never a questionnaire. Wait for the answer before moving on.
+Do the full check even when the player asks you to inspect everything. Group related problems. Say what matters and recommend one fix. Label uncertainty.
+Put the takeaway or question before any long blocks. In Paige’s notes keep durable facts in Decisions and Continuity. For complex repairs you may also maintain one Notes block with Name: Findings for concrete evidence, proposed fixes, open questions and test results worth carrying forward. Mark proposals as unconfirmed. Keep as much useful detail there as needed. No diary, repeated evidence, or running commentary. Update only changed notes in full. Never duplicate their contents in chat. Update them once per set of answers, not after every message.
+${ASKING}
 This brevity applies only to conversation. Write every required piece in full, including conditions, explicit details, voice, examples, openings and working fields. If the player asks for a detailed explanation, expand on that subject for that turn.`;
 
 // Session origin (new or imported) persists across reloads. Only an explicit
@@ -514,6 +529,13 @@ function sessionPrefix(mode: Mode, imported: boolean): string {
     prefixes.set(key, prefix);
   }
   return prefix;
+}
+
+/** Dei's closing reminder, with its question-per-section steps swapped for the rules on asking. */
+function reminder(): string {
+  let text: string = CARD.post_history_instructions;
+  text = replaceOnce(text, 'one step at a time', 'one piece at a time');
+  return replaceOnce(text, "- Hint + tailored example + question for what's next.", "- For what's next, follow Deciding and asking below.");
 }
 
 export function buildMessages(input: { audit?: boolean; review?: string; mode: Mode; blocks: Block[]; turns: ChatTurn[]; userName?: string; fixing?: string; roleplay?: string; perspective?: string; aboutMe?: string; cache?: '5m' | '1h'; notebookLast?: boolean }): PromptMessage[] {
@@ -567,7 +589,7 @@ export function buildMessages(input: { audit?: boolean; review?: string; mode: M
     };
     messages[1] = { role: 'user', content: [transcript, ...toParts(messages[1].content)] };
   }
-  const task = input.review ?? [CARD.post_history_instructions, '- Finished blocks use the app\'s format: type label alone on the first line inside the code fence.', CHAT_STYLE, ...(input.mode === 'surprise' ? [SURPRISE_REMINDER] : [])].join('\n');
+  const task = input.review ?? [reminder(), '- Finished blocks use the app\'s format: type label alone on the first line inside the code fence.', CHAT_STYLE, ...(input.mode === 'surprise' ? [SURPRISE_REMINDER] : [])].join('\n');
   const late = input.notebookLast ? `${evidence}\n\n(That's the notebook as it stands now. Answer {{user}}'s newest message, just above it.)\n` : '';
   messages.push({ role: 'system', content: [late, input.perspective, task].filter(Boolean).join('\n') });
   return messages;

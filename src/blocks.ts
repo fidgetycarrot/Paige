@@ -194,6 +194,75 @@ export function withoutAddedName(block: Block): string {
 }
 
 /** "## Appearance & vibe" sections, by title. */
+// ── Nothing intimate goes missing in a rewrite ──
+const INTIMATE = /intima|sexual|kink|turn-?ons?/i;
+const REMOVED = /^\W*removed\W*$/i;
+interface Part { title: string; text: string }
+/** A sheet as its opening lines plus each "## Section", in order, with nothing changed. */
+function splitSheet(body: string): { top: string; parts: Part[] } {
+  const bits = body.split(/^(?=[ \t]*#{2,3}[ \t]+\S)/m);
+  const top = /^[ \t]*#{2,3}[ \t]/.test(bits[0] ?? '') ? '' : bits.shift() ?? '';
+  return { top, parts: bits.map(text => ({ title: text.split('\n')[0].replace(/[#*_]+/g, '').trim(), text })) };
+}
+const inside = (text: string) => text.split('\n').slice(1).join('\n').trim();
+/** "Label: ..." fields with the lines under each. */
+function labelled(text: string): { label: string; text: string }[] {
+  const out: { label: string; text: string }[] = [];
+  for (const line of inside(text).split('\n')) {
+    const m = /^[ \t]*[*_]*([A-Z][^:\n*_]{1,50})[*_]*:/.exec(line);
+    if (m) out.push({ label: m[1].trim(), text: line });
+    else if (out.length) out[out.length - 1].text += `\n${line}`;
+  }
+  return out.map(f => ({ ...f, text: f.text.trimEnd() }));
+}
+/**
+ * A model rewriting a person sometimes leaves out their body or what they're into without saying so. This puts any
+ * intimate section or field the old sheet had back, word for word, unless the new one marks it "(removed)".
+ * `gone` lists other sections the rewrite left out; those are only reported.
+ */
+export function keepIntimate(before: string, after: string): { body: string; kept: string[]; gone: string[] } {
+  const old = splitSheet(before), now = splitSheet(after), kept: string[] = [], gone: string[] = [];
+  const at = (title: string) => now.parts.findIndex(p => same(p.title, title));
+  old.parts.forEach((part, i) => {
+    const found = at(part.title);
+    if (!INTIMATE.test(part.title)) { if (found < 0 && inside(part.text)) gone.push(part.title); return; }
+    if (found < 0) {
+      if (!inside(part.text)) return;
+      // Back where it was: after the nearest earlier section both sheets have.
+      let place = 0;
+      for (let j = i - 1; j >= 0; j--) { const k = at(old.parts[j].title); if (k >= 0) { place = k + 1; break; } }
+      if (place > 0) now.parts[place - 1].text = now.parts[place - 1].text.replace(/\n*$/, '\n');
+      now.parts.splice(place, 0, { title: part.title, text: part.text.replace(/\n*$/, '\n') });
+      kept.push(part.title);
+      return;
+    }
+    if (REMOVED.test(inside(now.parts[found].text))) return;
+    const have = labelled(now.parts[found].text).map(f => f.label);
+    for (const field of labelled(part.text)) {
+      if (have.some(h => same(h, field.label)) || !field.text.slice(field.text.indexOf(':') + 1).trim()) continue;
+      now.parts[found].text = `${now.parts[found].text.trimEnd()}\n${field.text}\n`;
+      kept.push(field.label);
+    }
+  });
+  // "(removed)" is a note to the app. It doesn't belong on the card.
+  const parts = now.parts.filter(p => !REMOVED.test(inside(p.text)))
+    .map(p => INTIMATE.test(p.title) ? { ...p, text: p.text.split('\n').filter(l => !/^[^:\n]{2,50}:\s*\(removed\)\s*$/i.test(l)).join('\n') } : p);
+  return { body: (now.top + parts.map(p => p.text).join('')).trim(), kept, gone };
+}
+const SHEETS: BlockType[] = ['Main character', 'Side character', 'Persona'];
+/** Runs keepIntimate over everything a reply rewrote, and says what it did in a line each. */
+export function guardRewrites(before: Block[], sheet: Block[], replaced: Block[]): string[] {
+  const notes: string[] = [];
+  for (const r of replaced) {
+    const old = before.find(b => b.id === r.id), now = sheet.find(b => b.id === r.id);
+    if (!old || !now || !SHEETS.includes(now.type)) continue;
+    const { body, kept, gone } = keepIntimate(old.body, now.body);
+    now.body = body;
+    if (kept.length) notes.push(`Kept from ${now.name}’s old sheet: ${kept.join(', ')}`);
+    if (gone.length) notes.push(`No longer on ${now.name}’s sheet: ${gone.join(', ')}`);
+  }
+  return notes;
+}
 export function sections(body: string): Map<string, string> {
   const out = new Map<string, string>();
   const parts = body.split(/^[ \t]*#{2,3}[ \t]+(.+?)[ \t]*#*[ \t]*$/m);

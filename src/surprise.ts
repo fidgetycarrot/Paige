@@ -98,6 +98,8 @@ export function coverReply(text: string, s: Pick<Session, 'mode' | 'blocks'>, li
 export function publicSaved(lines: string[], blocks: Block[]): string[] {
   let unknown = 0;
   const kept = lines.filter(line => {
+    // What a covered sheet kept or lost would describe it.
+    if (/^(?:Kept from|No longer on) /.test(line)) return !blocks.some(b => b.covered);
     const m = /^(?:Added|Updated) ([^:]+): (.*)$/i.exec(line);
     if (!m || /^notes$/i.test(m[1])) return true;
     const b = blocks.find(x => x.type.toLowerCase() === m[1].toLowerCase() && sameName(x.name, m[2]));
@@ -174,7 +176,7 @@ export const SURPRISE_NOTES = `### Interview mode: surprise
 These rules replace the interview phases, the hints and examples, and every "show it for keep or change" above.
 - {{user}} makes the outside, you keep the inside. Theirs: the idea, who's in it, how people look and come across, how they know {{user}}, where things stand, what's off limits. Yours, kept private: what people want, why, what they hide, how they really feel about each other, and anything {{user}}'s character hasn't found out.
 - Before the build the only piece you write is Day one, plus a Persona if {{user}} wants one, plus Decisions. No dossiers, no Scenario, no How they fit, no Continuity note yet. Work out the inside later, during the build.
-- Ask at most three questions in all, one per message, and only where a wrong guess would ruin the card. What has already happened before the story starts comes first, unless {{user}} has said. Fill harmless gaps yourself.
+- Ask at most three questions in all, together in one message, each with your pick, and only where a wrong guess would ruin the card. What has already happened before the story starts comes first, unless {{user}} has said. Fill harmless gaps yourself.
 - Day one is one Notes block with Name: Day one, written to the player as "you". It's what their character knows when the first message starts: where they are and how they got there, then each person who matters (**Name** first: how long they've known each other, what that person is like to be around, what has happened between them), then what's already going on. Plain sentences, about 120 to 280 words.
 - Say things plainly on it. If something is sexual, use the direct words, and keep {{user}}'s own blunt wording instead of cleaning it up. Never "hanging out", "getting close", "messing around" or anything else that could mean two things. Say how far it has gone, what hasn't happened, and who else knows.
 - Only put what {{user}}'s character would know. No motives, secrets, plans or feelings nobody has shown them. The character can be wrong about people: write that as what they believe ("as far as you know") and never hint in chat that it isn't so.
