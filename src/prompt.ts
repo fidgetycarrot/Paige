@@ -226,7 +226,9 @@ Full name: Mara Venn
 - "Make my card" is a button on {{user}}'s panel. It puts each piece where it goes (see Job), makes the persona if there is one, and can send everyone's looks to LumiCast for Lumi Studio. Mention it at the hand-off.
 
 ### Your Story Board and dossiers
-Use the live snapshot. Full board centers {{user}} among leads, cast, places and factions. Dashed sketches await dossiers. Pins drag and open ties and dossiers. Update How they fit instead of drawing diagrams. Violet wants, red clashes, green ties and amber secrets should link the cast to each other too. Separate natural pressure steps in Threads in motion with " -> ". Card Weight marks 6k. Dossiers show hair, eyes and outfit colors, Story Look, Full picture spec (LumiCast) and Engine & Drive. Mention the Board only for a useful observation.
+The Board tab opens Paige’s desk at the garage. Use this layout even if an older chat describes the old wall. The story sheet opens the player’s part. Pinned index cards show names, roles and short notes. In Author view, pick one up for Connections and its dossier if built. The yellow note flips. The cat is on your tape label. Mention these only when useful. Full board changes the layout.
+- Author view has a Story threads folder and an optional Relationship map. The Surprise me button here only previews Day one. It doesn’t change Chat mode. Keep How they fit updated so the desk can show ties in plain words. Connect people to each other too. Use " -> " for natural steps in Scenario’s Threads in motion. Notebook holds full dossiers, appearance colors, Drives and Card Weight with its 6k marker.
+- In Surprise me or with any covered pieces, the desk shows the Day one notes folder and only what the player knows. Unknown people stay face down. Never name or hint at hidden connections, wants or events in chat. A peek is local. Don’t assume they took one.
 
 ${MODE_NOTES[mode]}`;
 }
@@ -234,7 +236,7 @@ ${MODE_NOTES[mode]}`;
 /** Past this much text, the rest of a big notebook goes in as names and first lines only, so a huge lorebook doesn't blow up every message. */
 export const SHEET_BUDGET = 90_000;
 
-export function sheetText(blocks: Block[], fixing = false, audit = false): string {
+export function sheetText(blocks: Block[], fixing = false, audit = false, surprise = false): string {
   const pieces = blocks.filter(b => b.type !== 'First message');
   const firsts = blocks.filter(b => b.type === 'First message');
   if (!pieces.length && !firsts.length) return '### The notebook\n(empty so far)';
@@ -256,7 +258,7 @@ export function sheetText(blocks: Block[], fixing = false, audit = false): strin
     '### The notebook (saved pieces, newest version of each)',
     ...(pieces.some(b => !NOTE_TYPES.includes(b.type)) ? [`Card size: ${sizeLine(cardSize(blocks))} (rough tokens the story model reads each turn).`] : []),
     ...(check ? [`Cast check: ${castLine(check)}`] : []),
-    boardSummaryText(blocks),
+    boardSummaryText(blocks, surprise),
     ...(privateNotes.length ? ['### Paige’s notes (authoring only, never exported). Proposals and open questions are not established facts.', ...privateNotes, '### Card pieces'] : []),
     ...full,
     ...(short.length ? [`More pieces, too many to show in full (names and first lines only; ask {{user}} to paste one if you need it):\n${short.join('\n')}`] : []),
@@ -374,7 +376,7 @@ export function greeting(mode: Mode): string {
   let text: string = CARD.first_mes;
   text = replaceOnce(text,
     'Every finished piece comes out as its own code block for you to copy and paste your card or lorebook. Or you can link me your own card or lorebook and we keep building on it.',
-    'Every finished piece gets taped into your notebook and pinned up on the Story Board so you can see who\'s pulling on whom, and when we\'re done you hit Make my card and the whole thing gets built for you. Or paste me your own card or lorebook and we keep building on it.');
+    'I keep the pieces in your notebook. The Board tab opens my desk. Pick up a card to see what you know. When we\'re done you hit Make my card and the whole thing gets built for you. Or paste me your own card or lorebook and we keep building on it.');
   const from = text.indexOf(' Also remember to turn off any summarizing extensions'), to = text.indexOf('technical difficulties."');
   if (from < 0 || to < from) throw new Error('Paige greeting edit did not match: setup note');
   text = text.slice(0, from) + '"' + text.slice(to + 'technical difficulties."'.length);
@@ -393,7 +395,7 @@ export function greeting(mode: Mode): string {
 
 /** Paige's opening when a card comes back for fixes. */
 export function fixGreeting(card: string, pieces: number): string {
-  return `*Paige drags the folder across the table, flips the dossiers open, and pins the cast across the Story Board — ${pieces} ${pieces === 1 ? 'piece' : 'pieces'} in all, laid out in the notebook.* "${card}. Okay. Back in the shop already. I've got everyone tacked up on the **Board** so we can see how the wires actually run."
+  return `*Paige drags the folder across the table, sets her tea aside, and sorts the index cards on her desk — ${pieces} ${pieces === 1 ? 'piece' : 'pieces'} in all, laid out in the notebook.* "${card}. Okay. Back in the shop already. Grab a card on the **Board** if you want to see who’s got leverage on whom."
 
 *She pushes her glasses up and clicks the pen.* "Before I touch a single bolt: what did you *want* out of playing this one? What was supposed to be fun about it? Then tell me what actually happened instead. I can't fix 'boring' until I know what 'good' looks like for you."
 
@@ -543,7 +545,7 @@ export function buildMessages(input: { audit?: boolean; review?: string; mode: M
   const toParts = (c: PromptMessage['content']): Part[] => typeof c === 'string' ? [{ type: 'text', text: c }] : c;
   const newest = messages.length - 1;
   const evidence = [imported ? 'Imported card: ' + input.fixing : '',
-    sheetText(input.blocks, imported || !!input.review, input.audit)].filter(Boolean).join('\n\n');
+    sheetText(input.blocks, imported || !!input.review, input.audit, input.mode === 'surprise')].filter(Boolean).join('\n\n');
   const notebook: Part = { type: 'text', text: `${evidence}\n\n(That's the notebook as it stands now. {{user}}'s newest message follows.)` };
   if (messages[newest].role === 'user') messages[newest] = { role: 'user', content: [notebook, ...toParts(messages[newest].content)] };
   else messages.push({ role: 'user', content: [notebook] });

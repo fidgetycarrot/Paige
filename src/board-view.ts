@@ -182,7 +182,7 @@ export function createBoardView(options: {
     const head = htmlEl('div', undefined, 'pg-board-head');
     const titleGroup = htmlEl('div', undefined, 'pg-board-titles');
     titleGroup.append(
-      htmlEl('h3', 'Story Board', 'pg-board-title'),
+      htmlEl('h3', 'Relationship map', 'pg-board-title'),
       htmlEl('p', graph.engine || 'Cast dynamics, active pressure tracks, and card weight — updated live from your session.', 'pg-board-sub'),
     );
     head.append(titleGroup);

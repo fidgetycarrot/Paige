@@ -2081,6 +2081,27 @@ function publicLabel(b, blocks) {
       return "Something to find out";
   }
 }
+function publicLook(b, blocks) {
+  if (!PEOPLE2.includes(b.type) || !onDayOne(b, dayOneText(blocks)))
+    return "";
+  return sections(b.body).get("look")?.trim() ?? "";
+}
+function publicBlocks(blocks) {
+  const page = dayOneText(blocks);
+  return blocks.flatMap((b) => {
+    if (!b.covered)
+      return isBuildList(b) ? [] : [b];
+    if (!onDayOne(b, page) || !(PEOPLE2.includes(b.type) || b.type === "Location"))
+      return [];
+    const look = publicLook(b, blocks);
+    const seen = PEOPLE2.includes(b.type) ? ["Hair", "Eyes", "Usual outfit"].map((l) => [l, fieldOf(b.body, l)]).filter(([, v]) => v).map(([l, v]) => `${l}: ${v}`) : [];
+    return [{ ...b, body: [`Name: ${b.name}`, ...seen.length ? ["## Appearance", ...seen] : [], ...look ? ["## Look", look] : []].join(`
+`) }];
+  });
+}
+function dayOneBlocks(blocks) {
+  return publicBlocks(blocks.map((b) => b.type === "Persona" || isDayOne(b) ? b : { ...b, covered: true }));
+}
 var sameName = (a, b) => {
   const x = words(a), y = words(b);
   return !!x && !!y && (x === y || x.startsWith(`${y} `) || y.startsWith(`${x} `));
@@ -2184,6 +2205,7 @@ These rules replace the interview phases, the hints and examples, and every "sho
 - Only put what {{user}}'s character would know. No motives, secrets, plans or feelings nobody has shown them. The character can be wrong about people: write that as what they believe ("as far as you know") and never hint in chat that it isn't so.
 - When {{user}} changes something, write the whole Day one again. When it's right, tell them to press **Build the rest**.
 - If {{user}} hands you something from the inside ("she knows she's hot but denies it"), it's theirs: keep it in Decisions and use it. Off-limits things go in Decisions too.
+- The Board opens on the protected desk. Its Day one notes folder shows the agreed page. Unfamiliar faces stay covered. Never hint at what a covered card contains or tell the player to open it to proceed.
 - After the build, {{user}} hasn't read the covered pieces and doesn't want to. Never quote, sum up or hint at them. Talk only about what's on Day one and what {{user}} tells you happened in play.
 - When something played wrong, find the cause yourself, then write each corrected piece out in full. The app keeps it out of sight. In chat say in one line what will feel different, not what was behind it. Explain only if {{user}} asks why. If they ask outright about something covered, tell them just that.
 - Day one stays the start of the story. Don't add what happened in play to it.`;
@@ -2917,69 +2939,36 @@ function buildBoardGraph(blocks) {
     hasExplicitMap
   };
 }
-function boardSummaryText(blocks) {
-  if (!blocks.length)
-    return `### On your Story Board right now
-Just {{user}}'s gold center pin on an empty board. Nothing else pinned yet.`;
-  const g = buildBoardGraph(blocks);
-  const lines = ["### On your Story Board right now (what {{user}} sees on the Board)"];
-  const you = g.nodes.find((n) => n.id === "you");
-  const swatchText = (n) => {
-    const parts = n.swatches.map((s) => `${s.part} ${s.name}`);
-    if (n.signature)
-      parts.push(`signature: ${n.signature}`);
-    return parts.length ? ` [${parts.join(", ")}]` : "";
-  };
-  lines.push(`- Center pin [YOU, gold]: ${you.label} (${you.role})${swatchText(you)}`);
-  const outer = g.nodes.filter((n) => n.id !== "you");
-  if (!outer.length) {
-    lines.push("- Outer pins: none yet.");
-  } else {
-    const badgeOf = {
-      you: "YOU, gold",
-      lead: "LEAD, violet",
-      side: "CAST, cyan",
-      faction: "FACTION, coral",
-      location: "PLACE, green",
-      other: "NOTE"
-    };
-    lines.push("- Pinned around {{user}}:");
-    for (const n of outer) {
-      const tag = n.planned ? "SKETCH, dashed \u2014 in How they fit only, no dossier built yet" : badgeOf[n.kind];
-      lines.push(`  - [${tag}] ${n.label}${n.role && !n.planned ? ` \u2014 ${n.role}` : ""}${swatchText(n)}${n.want ? ` | wants: ${n.want}` : ""}`);
-    }
+function boardSummaryText(blocks, surprise = false) {
+  const safe = surprise || anyCovered(blocks);
+  const graph = buildBoardGraph(safe ? dayOneBlocks(blocks) : blocks);
+  const lines = ["### On your Story Board right now"];
+  const [player, ...cast] = graph.nodes;
+  if (safe) {
+    lines.push("Surprise me. Only the persona, approved Day one facts and visible looks belong on the desk. Keep the rest private even in Full board.");
+    lines.push(dayOneText(blocks) ? "Day one notes available." : "Waiting for Day one.");
+    lines.push("Visible names: " + [player, ...cast].map((n) => n.label).join(", "));
+    return lines.join(`
+`);
   }
-  if (!g.edges.length) {
-    lines.push("- Lines drawn: none yet.");
-  } else {
-    const kindDesc = {
-      want: "violet want \u2192",
-      clash: "red clash \u2715",
-      ally: "green ally \u2015",
-      secret: "amber dashed secret ?",
-      tie: "slate link \xB7"
-    };
-    const byId = new Map(g.nodes.map((n) => [n.id, n.label]));
-    lines.push("- Lines drawn on the wall:");
-    for (const e of g.edges) {
-      const a = byId.get(e.from) ?? e.from, b = byId.get(e.to) ?? e.to;
-      lines.push(`  - ${a} ${e.bidirectional ? "\u2194" : "\u2192"} ${b} (${kindDesc[e.kind]}): ${e.label}`);
-    }
+  lines.push("Author desk. Story sheet: " + player.label + " (" + player.role + ").");
+  for (const n of cast) {
+    const kind = n.planned ? "Sketch, no dossier yet" : n.kind;
+    lines.push(`- [${kind}] ${n.label} \u2014 ${n.role}${n.want ? " | " + n.want : ""}`);
   }
-  const connectedIds = new Set(g.edges.flatMap((e) => [e.from, e.to]));
-  const floating = outer.filter((n) => !connectedIds.has(n.id)).map((n) => n.label);
-  if (floating.length)
-    lines.push(`- Unconnected pins (sitting on the board with no line yet): ${floating.join(", ")}.`);
-  else if (outer.length >= 2) {
-    const crossCast = g.edges.some((e) => e.from !== "you" && e.to !== "you");
-    if (!crossCast)
-      lines.push("- Board shape note: every line points to {{user}} like spokes on a wheel \u2014 nobody in the cast has a clash, alliance or secret with anyone else yet.");
+  const names = new Map(graph.nodes.map((n) => [n.id, n.label]));
+  if (graph.edges.length)
+    lines.push("Connections:");
+  for (const edge of graph.edges) {
+    lines.push(`- ${names.get(edge.from)} ${edge.bidirectional ? "\u2194" : "\u2192"} ${names.get(edge.to)} [${edge.kind}] ${edge.label}`);
   }
-  if (g.threads.length) {
-    lines.push(`- Threads in motion tracks under the web: ${g.threads.map((t, i) => `0${i + 1} "${t.title}" (${t.steps.length} steps)`).join("; ")}.`);
-  } else {
-    lines.push("- Threads in motion tracks: none up yet (waiting on Scenario).");
-  }
+  const connected = new Set(graph.edges.flatMap((e) => [e.from, e.to]));
+  const alone = cast.filter((n) => !connected.has(n.id));
+  if (alone.length)
+    lines.push("No saved connections: " + alone.map((n) => n.label).join(", "));
+  if (cast.length >= 2 && !graph.edges.some((e) => e.from !== "you" && e.to !== "you"))
+    lines.push("No ties between cast members yet.");
+  lines.push("Story threads folder: " + (graph.threads.map((t) => t.title).join(", ") || "empty"));
   return lines.join(`
 `);
 }
@@ -3159,12 +3148,14 @@ Full name: Mara Venn
 - "Make my card" is a button on {{user}}'s panel. It puts each piece where it goes (see Job), makes the persona if there is one, and can send everyone's looks to LumiCast for Lumi Studio. Mention it at the hand-off.
 
 ### Your Story Board and dossiers
-Use the live snapshot. Full board centers {{user}} among leads, cast, places and factions. Dashed sketches await dossiers. Pins drag and open ties and dossiers. Update How they fit instead of drawing diagrams. Violet wants, red clashes, green ties and amber secrets should link the cast to each other too. Separate natural pressure steps in Threads in motion with " -> ". Card Weight marks 6k. Dossiers show hair, eyes and outfit colors, Story Look, Full picture spec (LumiCast) and Engine & Drive. Mention the Board only for a useful observation.
+The Board tab opens Paige\u2019s desk at the garage. Use this layout even if an older chat describes the old wall. The story sheet opens the player\u2019s part. Pinned index cards show names, roles and short notes. In Author view, pick one up for Connections and its dossier if built. The yellow note flips. The cat is on your tape label. Mention these only when useful. Full board changes the layout.
+- Author view has a Story threads folder and an optional Relationship map. The Surprise me button here only previews Day one. It doesn\u2019t change Chat mode. Keep How they fit updated so the desk can show ties in plain words. Connect people to each other too. Use " -> " for natural steps in Scenario\u2019s Threads in motion. Notebook holds full dossiers, appearance colors, Drives and Card Weight with its 6k marker.
+- In Surprise me or with any covered pieces, the desk shows the Day one notes folder and only what the player knows. Unknown people stay face down. Never name or hint at hidden connections, wants or events in chat. A peek is local. Don\u2019t assume they took one.
 
 ${MODE_NOTES[mode]}`;
 }
 var SHEET_BUDGET = 90000;
-function sheetText(blocks, fixing = false, audit = false) {
+function sheetText(blocks, fixing = false, audit = false, surprise = false) {
   const pieces = blocks.filter((b) => b.type !== "First message");
   const firsts = blocks.filter((b) => b.type === "First message");
   if (!pieces.length && !firsts.length)
@@ -3192,7 +3183,7 @@ function sheetText(blocks, fixing = false, audit = false) {
     "### The notebook (saved pieces, newest version of each)",
     ...pieces.some((b) => !NOTE_TYPES.includes(b.type)) ? [`Card size: ${sizeLine(cardSize(blocks))} (rough tokens the story model reads each turn).`] : [],
     ...check ? [`Cast check: ${castLine(check)}`] : [],
-    boardSummaryText(blocks),
+    boardSummaryText(blocks, surprise),
     ...privateNotes.length ? ["### Paige\u2019s notes (authoring only, never exported). Proposals and open questions are not established facts.", ...privateNotes, "### Card pieces"] : [],
     ...full,
     ...short.length ? [`More pieces, too many to show in full (names and first lines only; ask {{user}} to paste one if you need it):
@@ -3309,7 +3300,7 @@ ${lines.join(`
 }
 function greeting(mode) {
   let text = CARD.first_mes;
-  text = replaceOnce(text, "Every finished piece comes out as its own code block for you to copy and paste your card or lorebook. Or you can link me your own card or lorebook and we keep building on it.", "Every finished piece gets taped into your notebook and pinned up on the Story Board so you can see who's pulling on whom, and when we're done you hit Make my card and the whole thing gets built for you. Or paste me your own card or lorebook and we keep building on it.");
+  text = replaceOnce(text, "Every finished piece comes out as its own code block for you to copy and paste your card or lorebook. Or you can link me your own card or lorebook and we keep building on it.", "I keep the pieces in your notebook. The Board tab opens my desk. Pick up a card to see what you know. When we're done you hit Make my card and the whole thing gets built for you. Or paste me your own card or lorebook and we keep building on it.");
   const from = text.indexOf(" Also remember to turn off any summarizing extensions"), to = text.indexOf('technical difficulties."');
   if (from < 0 || to < from)
     throw new Error("Paige greeting edit did not match: setup note");
@@ -3336,7 +3327,7 @@ function greeting(mode) {
   return text;
 }
 function fixGreeting(card, pieces) {
-  return `*Paige drags the folder across the table, flips the dossiers open, and pins the cast across the Story Board \u2014 ${pieces} ${pieces === 1 ? "piece" : "pieces"} in all, laid out in the notebook.* "${card}. Okay. Back in the shop already. I've got everyone tacked up on the **Board** so we can see how the wires actually run."
+  return `*Paige drags the folder across the table, sets her tea aside, and sorts the index cards on her desk \u2014 ${pieces} ${pieces === 1 ? "piece" : "pieces"} in all, laid out in the notebook.* "${card}. Okay. Back in the shop already. Grab a card on the **Board** if you want to see who\u2019s got leverage on whom."
 
 *She pushes her glasses up and clicks the pen.* "Before I touch a single bolt: what did you *want* out of playing this one? What was supposed to be fun about it? Then tell me what actually happened instead. I can't fix 'boring' until I know what 'good' looks like for you."
 
@@ -3490,7 +3481,7 @@ ${raw.dryRun}
   const newest = messages.length - 1;
   const evidence = [
     imported ? "Imported card: " + input.fixing : "",
-    sheetText(input.blocks, imported || !!input.review, input.audit)
+    sheetText(input.blocks, imported || !!input.review, input.audit, input.mode === "surprise")
   ].filter(Boolean).join(`
 
 `);

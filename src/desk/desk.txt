@@ -1,0 +1,109 @@
+<svg class="defs" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+<symbol id="pgd-feather" viewBox="0 0 24 24"><path d="M4 20l1-5L17 3l4 4L9 19zM14 6l4 4M5 15l4 4M14 20h7"/></symbol>
+<symbol id="pgd-eye" viewBox="0 0 24 24"><path d="M3 8Q12 21 21 8M5 11L2 14M9 14L8 18M15 14L16 18M19 11L22 14"/></symbol>
+
+<symbol id="pgd-open" viewBox="0 0 24 24"><path d="M4 19L19 4M6 4H19V17"/></symbol>
+<symbol id="pgd-arrow" viewBox="0 0 24 24"><path d="M2 12H21M14 5L21 12L14 19"/></symbol>
+<symbol id="pgd-close" viewBox="0 0 24 24"><path d="M5 5L19 19M19 5L5 19"/></symbol>
+<symbol id="pgd-lock" viewBox="0 0 24 24"><path d="M5 10H19V21H5ZM8 10V7A4 4 0 0 1 16 7V10M12 14V17"/></symbol>
+<symbol id="pgd-heart" viewBox="0 0 50 42"><path d="M24 37Q-5 7 10 6Q17 5 22 20Q31 -1 41 4Q51 10 24 37Q-1 15 7 9" fill="none"/></symbol>
+<symbol id="pgd-clip" viewBox="0 0 30 86"><defs><linearGradient id="pgd-metal"><stop stop-color="#605548"/><stop offset=".24" stop-color="#fffbec"/><stop offset=".46" stop-color="#8b8a83"/><stop offset=".84" stop-color="#fff9e7"/><stop offset="1" stop-color="#716457"/></linearGradient></defs><g fill="none" stroke-linecap="round"><path id="pgd-wire" d="M4 14C4 1 26 -1 26 14V71C26 87 7 87 7 71V26C7 15 20 15 20 26V61" stroke="#49352b" stroke-width="3.4"/><use href="#pgd-wire" stroke="url(#pgd-metal)" stroke-width="2.45"/><use href="#pgd-wire" stroke="#fff" stroke-opacity=".75" stroke-width=".75" transform="translate(-.45 -.45)"/></g></symbol>
+</svg>
+<div class="desk-body">
+<div class="desk-header"><button type="button" class="brand" id="pgd-cat" title="Pet the toolbox cat" aria-label="Paige’s desk. Pet the toolbox cat">
+<svg viewBox="0 0 100 85" class="kitty" aria-hidden="true">
+<g transform="rotate(-9 50 42)" fill="#191e22" stroke-linejoin="round" stroke-linecap="round">
+<path d="M19 37L15 9Q24 11 39 24Q51 20 61 24L84 6L81 38Q99 68 53 74Q6 73 14 48Z" stroke="#f6eccf" stroke-width="9"/>
+<path d="M19 37L15 9Q24 11 39 24Q51 20 61 24L84 6L81 38Q99 68 53 74Q6 73 14 48Z" stroke="#161c1f" stroke-width="3"/>
+<path d="M23 30L20 16L33 26M69 26L79 14L77 31Z" fill="#e47460"/>
+<path d="M27 35Q35 31 43 42Q30 48 27 35M70 34Q64 32 55 42Q69 47 70 34" fill="#ffda65"/>
+<path d="M35 36l2 6m24-1 2-6" stroke="#191e22" stroke-width="3"/>
+<path d="M28 50Q49 59 72 48Q55 79 28 50" fill="#fff3d5"/>
+<path d="M39 52l4 12m13-12-2 13m9-15-2 11m-13-6 1 12" stroke="#181a20" stroke-width="2"/>
+<path d="M45 44L54 44L50 49Z" fill="#ef8674"/>
+<path d="M4 43l19 5M3 55l19-1M6 67l18-9M76 46l20-7M78 51l19 1M77 56l17 6" stroke="#f6eccf" stroke-width="3.3"/>
+</g></svg>
+<span class="tornlabel">Paige’s desk<svg viewBox="0 0 70 57"><path d="M21 43Q-5 4 10 11Q19 13 24 27Q41 -7 51 5Q63 14 21 46Q1 19 7 12M49 24l14-4m-18 9 13 4m-18 2 6 8"/></svg></span>
+</button>
+<div class="actions"><div class="modes" role="group" aria-label="Story board view">
+<button type="button" id="pgd-author" aria-pressed="true"><svg><use href="#pgd-feather"/></svg>Author view</button>
+<button type="button" id="pgd-surprise" aria-pressed="false"><svg><use href="#pgd-eye"/></svg>Surprise me</button>
+</div><button type="button" class="desk-map">Relationship map</button><button type="button" class="pg-board-expand"></button></div></div>
+<div class="frame">
+<div class="cork">
+<div class="sheet">
+<button type="button" class="premise paper" aria-label="Open your story and persona">
+<span class="tape first"></span><span class="tape end"></span><span class="thumb"></span>
+<svg class="sketch" viewBox="0 0 250 198" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+<defs>
+<pattern id="pgd-hatch" width="3" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(37)"><path d="M0 0V4" stroke="currentColor" stroke-width="1.2"/></pattern>
+<pattern id="pgd-wash" width="3" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(79)"><path d="M0 0V5" stroke="currentColor" stroke-width=".8"/></pattern>
+<filter id="pgd-etch" x="-5%" y="-5%" width="110%" height="110%"><feTurbulence type="fractalNoise" baseFrequency=".45" numOctaves="3" result="noise"/><feDisplacementMap in="SourceGraphic" in2="noise" scale="1.8" xChannelSelector="R" yChannelSelector="G"/></filter>
+</defs>
+<g filter="url(#pgd-etch)" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" fill="none">
+<g stroke-width=".75" opacity=".75">
+<path d="M29 94h53m-37-4h47m-21-4h-8q15-1 19-7t15-5q6-16 25-12m-87 66h57m-25-4h10m-22 13h13m-31-4h18M174 69h45m-42 4h55m-32 5h13m-38 6h30m-29 2h22M108 30h-8m8 4H94m65-5h31m-2 2h21"/>
+<circle cx="92" cy="96" r="26" stroke-dasharray="115 48" transform="rotate(160 92 96)"/>
+</g>
+<path d="M21 146h49l6-5 12-1 8-6 6 2 3-11 8 1 6-6 16-1 3-5 31 2 13-5 17 4 5-4 16 8 2 8 13 4M54 153l14-8 24-3 16-9 5-5 25-5 20 1 15-6 18 1 11 6 21-1 5 11 13 2" fill="url(#pgd-wash)"/>
+<path fill="url(#pgd-hatch)" d="M62 153l19-6 12-2 19-10 10-5 5-3 9 2-3 10 11-8 4 3 14-6 7 2-6 6 10 6-4 8-20 2-11 4-26-1-7 6-21-4-13 2-18-3zM178 125l22-4 7 10 9-3 20 13-17 1-4 8-9-5-11 3-22-4 10-8z"/>
+<path stroke-width="1.6" d="M73 152l14-2 8-3 9 5 8-5 7 2 4-9 6-2 7-7M82 155l10 1m3-6 3 4m9-3-2 7m15-6 5-6 6 2 9-8 6 2 8-7m-6 13 4-6 12-6m-8-4 9-1m16 9 6-8 10-4m-6 16 16-6m-1-5 5 2m8 3 3 2"/>
+<path d="M131 119l7-62h16l8 60-6 4-18 1z" fill="url(#pgd-wash)" stroke-width="1.5"/>
+<path d="M147 61l8-2 7 57-8 4-5-27z" fill="url(#pgd-hatch)"/>
+<path d="M135 81q14 4 23-1l1 12q-11 5-25 0zM137 68q12 3 19-1l1 6q-9 3-21 0zM129 118l2-5 1 5q14 4 30-1l1 4q-21 7-34 1z" fill="currentColor"/>
+<path d="M142 117v-10q2-5 5 0v11M145 97v5m-1-25v4M134 54l5 6h15l6-6zM132 37q6-4 14-11l13 11z" fill="currentColor"/>
+<path d="M137 38h17v15h-17zM139 38v15m12-15v15m-6-15v15M132 37h27m-13-12V15m-2 10h4M130 54h32v-7h-32zM132 49h28m-26 0v5m23-5v5m-13-5v5m6-5v5M132 55h29" stroke-width="1.45"/>
+<path d="M162 119v-17l12-10 15 9v15l-13-1zM188 101h15v10l-14 4zM161 102l13-10h17l14 9-16 1-15-9zM172 116v-10h4v9m7-10v5m-16-5v4m24-16v-6h4v8" fill="url(#pgd-hatch)"/>
+<path d="M124 117V88m-2 5h4m-13 32v-22l-1 6m1-4q5 1 11-12 4 10 10 11M213 115V87m-9 23 9-17 8 17-8-4 11 9-9-2 10 8M221 118l6-21 6 25"/>
+<path d="M60 74q8-5 14 1 0-10 13-11-13 4-12 15-4-7-15-5M85 47q8-2 12 3 4-6 13-5-9 0-13 9-5-7-12-7M188 55q7-4 10 0 1-7 9-8-7 3-8 11-5-5-11-3M42 61q4-2 7 1 1-4 5-4" fill="currentColor"/>
+<g stroke-width=".95">
+<path d="M12 158h31m-23-6h34m-16 3h14m-22 9h46m-20-3h21m-4 5h38m-4-5h31m-12-3h53m-21-4h29m-13-4h26m-5 10h30m-21-6h24m-54 6h9m-12 5h38m-69-2h20m-55 3h38m-61 5h30m19 2h25m-31-4h50m-74 8h42m5-2h16m-48 5h14m-62-13h12m-27 1h18m-28-4H21m111 22h-11M17 149h18M220 149h13"/>
+</g></g></svg>
+
+<svg viewBox="0 0 250 196" class="sketch notebook-art" aria-hidden="true">
+<g filter="url(#pgd-etch)" transform="rotate(-11 120 103)" stroke="currentColor" fill="none" stroke-width="2" stroke-linejoin="round" stroke-linecap="round">
+<path d="M24 66q65-20 101 15 32-35 101-15v88q-59-20-101 6-52-26-101-6z" fill="url(#pgd-hatch)"/>
+<path d="M31 59q58-20 94 15 35-35 94-15v87q-55-18-94 9-42-27-94-9z" fill="#eee6cf"/>
+<path d="M125 74v81M39 56v81q45-12 80 13m13 0q32-25 81-14V59M27 158q47-14 86 3m21 1q48-18 91-4"/>
+<path stroke-width="1.3" d="M48 72q31-6 59 7M48 80q31-6 59 6M48 88q31-6 59 6M48 96q31-6 44 3M48 110q31-6 59 6M48 118q28-6 37 1M147 83q28-15 56-10M147 91q22-12 56-10M147 99q29-12 42-11M147 119q22-12 56-10M147 127q22-12 56-10"/>
+<g transform="rotate(38 185 82)"><path d="M179 17h12v101l-6 22-6-22z" fill="#eee6cf"/><path d="M179 27h12M179 32h12M179 116h12M185 34v80M183 132h4"/></g>
+<path d="M75 42l-6-13m14 12 6-10M66 44l-9-4m83 3 5-22 4 16 16 3-14 3-6 15-2-12-13-3z"/>
+</g></svg>
+<span class="label"></span><span class="title"></span><span class="setup"></span></button>
+<button type="button" class="sticky paper" id="pgd-sticky" aria-label="Turn over Paige’s note">
+<span class="tape"></span><span class="coffee"></span>
+<span id="pgd-scribble" aria-live="polite"></span><span class="signature">— Paige <svg><use href="#pgd-heart"/></svg></span>
+</button>
+</div>
+<div id="pgd-cast"></div>
+<div class="bottom">
+<button type="button" class="file" id="pgd-file">
+<span class="folder"></span><span class="loose"></span><span class="loose above"></span>
+<span class="folderfront paper"><span id="pgd-ftitle"></span><span id="pgd-count"></span><svg><use href="#pgd-arrow"/></svg></span>
+<svg class="clip"><use href="#pgd-clip"/></svg>
+</button>
+<div class="props" aria-hidden="true">
+<svg class="spanner" viewBox="0 0 328 68">
+<defs>
+<linearGradient id="pgd-chrome" x1="0" y1="0" x2="0.1" y2="1">
+<stop stop-color="#696760"/><stop offset=".14" stop-color="#c5bfb2"/><stop offset=".26" stop-color="#888882"/><stop offset=".46" stop-color="#e7e4d6"/><stop offset=".56" stop-color="#a59e91"/><stop offset=".74" stop-color="#787870"/><stop offset=".92" stop-color="#beb7ab"/><stop offset="1" stop-color="#605f5d"/>
+</linearGradient>
+<linearGradient id="pgd-inner" x2="0" y2="1"><stop stop-color="#58554f"/><stop offset=".4" stop-color="#97988e"/><stop offset="1" stop-color="#cbc8b6"/></linearGradient>
+<path id="pgd-wshape" fill-rule="evenodd" d="M4 47C1 37 2 22 12 13Q23 1 40 3C61 6 59 21 81 21H259Q273 21 282 13A26 26 0 1 1 282 54Q272 46 259 46H83C61 46 59 66 35 65Q24 65 17 59L41 50 44 32 31 21 9 30Z M288 23L300 19 311 23 316 34 310 45 298 48 287 44 283 33Z"/>
+</defs>
+<use href="#pgd-wshape" fill="#4c4842" transform="translate(0 2.4)" stroke="#393632" stroke-width="1.6"/>
+<use href="#pgd-wshape" fill="url(#pgd-chrome)" stroke="#d7c7af" stroke-width=".8"/>
+<rect x="69" y="26" width="201" height="15.6" rx="7.4" fill="url(#pgd-inner)" stroke="#777064" stroke-width=".8"/>
+<path d="M77 43H262M80 22H256M14 15L24 9M285 18Q298 6 315 19M35 22L46 31 43 49" stroke="#fffceb" opacity=".9" fill="none"/>
+<text text-anchor="middle" x="171" y="38" fill="#55514c" font-size="11" letter-spacing="2" font-family="pg-ibmplexmono,monospace">10 MM</text>
+<path d="M87 34H135M205 34H252M49 15l5 4m-4 20 11-13m-8 17 13-16m169 5-5 6m-1-8-8 10m-106-11-5 6" stroke="#665b4e" stroke-width=".8" opacity=".7"/>
+</svg>
+<div class="marker"><b></b><span>Permanent&nbsp; <em>•</em> &nbsp;Fine tip</span><i></i></div>
+<div class="mug"><div class="handle"></div><div class="ceramic"><div class="tea"></div></div><div class="tag">TEA</div></div>
+</div>
+</div>
+</div>
+<i></i><i></i><i></i><i></i></div>
+<p class="hint" id="pgd-hint" aria-live="polite"></p>
+</div>
+<dialog id="pgd-overlay" aria-labelledby="pgd-heading"><div id="pgd-stage"></div></dialog>

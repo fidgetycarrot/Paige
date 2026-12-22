@@ -61,6 +61,15 @@ export function publicBlocks(blocks: Block[]): Block[] {
     return [{ ...b, body: [`Name: ${b.name}`, ...(seen.length ? ['## Appearance', ...seen] : []), ...(look ? ['## Look', look] : [])].join('\n') }];
   });
 }
+/**
+ * The day-one desk has a narrower audience than the author's notebook.
+ * Project before building the graph. Even a previously opened Plan or Scenario
+ * could otherwise introduce unseen people, inferred relationships or future events.
+ */
+export function dayOneBlocks(blocks: Block[]): Block[] {
+  return publicBlocks(blocks.map(b => b.type === 'Persona' || isDayOne(b) ? b : { ...b, covered: true }));
+}
+
 /** A copy with covered names swapped for safe ones, for the card size bar. */
 export const maskedNames = (blocks: Block[]) => blocks.map(b => b.covered ? { ...b, name: publicLabel(b, blocks) } : b);
 
@@ -171,6 +180,7 @@ These rules replace the interview phases, the hints and examples, and every "sho
 - Only put what {{user}}'s character would know. No motives, secrets, plans or feelings nobody has shown them. The character can be wrong about people: write that as what they believe ("as far as you know") and never hint in chat that it isn't so.
 - When {{user}} changes something, write the whole Day one again. When it's right, tell them to press **Build the rest**.
 - If {{user}} hands you something from the inside ("she knows she's hot but denies it"), it's theirs: keep it in Decisions and use it. Off-limits things go in Decisions too.
+- The Board opens on the protected desk. Its Day one notes folder shows the agreed page. Unfamiliar faces stay covered. Never hint at what a covered card contains or tell the player to open it to proceed.
 - After the build, {{user}} hasn't read the covered pieces and doesn't want to. Never quote, sum up or hint at them. Talk only about what's on Day one and what {{user}} tells you happened in play.
 - When something played wrong, find the cause yourself, then write each corrected piece out in full. The app keeps it out of sight. In chat say in one line what will feel different, not what was behind it. Explain only if {{user}} asks why. If they ask outright about something covered, tell them just that.
 - Day one stays the start of the story. Don't add what happened in play to it.`;

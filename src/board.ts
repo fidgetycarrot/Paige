@@ -1,3 +1,4 @@
+import { anyCovered, dayOneBlocks, dayOneText } from './surprise';
 import { characterWant, fieldOf, listOf, personaName, sections, type Block } from './blocks';
 
 export type NodeKind = 'you' | 'lead' | 'side' | 'faction' | 'location' | 'other';
@@ -455,62 +456,33 @@ export function buildBoardGraph(blocks: Block[]): BoardGraph {
   };
 }
 
-/**
- * Plain-words snapshot of what is visually on the Story Board right now,
- * injected with the notebook so Paige knows where everything sits and how it looks.
- */
-export function boardSummaryText(blocks: Block[]): string {
-  if (!blocks.length) return '### On your Story Board right now\nJust {{user}}\'s gold center pin on an empty board. Nothing else pinned yet.';
-  const g = buildBoardGraph(blocks);
-  const lines: string[] = ['### On your Story Board right now (what {{user}} sees on the Board)'];
-  const you = g.nodes.find(n => n.id === 'you')!;
-  const swatchText = (n: BoardNode) => {
-    const parts = n.swatches.map(s => `${s.part} ${s.name}`);
-    if (n.signature) parts.push(`signature: ${n.signature}`);
-    return parts.length ? ` [${parts.join(', ')}]` : '';
-  };
-  lines.push(`- Center pin [YOU, gold]: ${you.label} (${you.role})${swatchText(you)}`);
-
-  const outer = g.nodes.filter(n => n.id !== 'you');
-  if (!outer.length) {
-    lines.push('- Outer pins: none yet.');
-  } else {
-    const badgeOf: Record<BoardNode['kind'], string> = {
-      you: 'YOU, gold', lead: 'LEAD, violet', side: 'CAST, cyan', faction: 'FACTION, coral', location: 'PLACE, green', other: 'NOTE',
-    };
-    lines.push('- Pinned around {{user}}:');
-    for (const n of outer) {
-      const tag = n.planned ? 'SKETCH, dashed — in How they fit only, no dossier built yet' : badgeOf[n.kind];
-      lines.push(`  - [${tag}] ${n.label}${n.role && !n.planned ? ` — ${n.role}` : ''}${swatchText(n)}${n.want ? ` | wants: ${n.want}` : ''}`);
-    }
+// Keep the model's description of the desk in sync with the visible graph.
+// The private notebook still supplies full material for authoring and repairs.
+export function boardSummaryText(blocks: Block[], surprise = false): string {
+  const safe = surprise || anyCovered(blocks);
+  const graph = buildBoardGraph(safe ? dayOneBlocks(blocks) : blocks);
+  const lines = ['### On your Story Board right now'];
+  const [player, ...cast] = graph.nodes;
+  if (safe) {
+    lines.push('Surprise me. Only the persona, approved Day one facts and visible looks belong on the desk. Keep the rest private even in Full board.');
+    lines.push(dayOneText(blocks) ? 'Day one notes available.' : 'Waiting for Day one.');
+    lines.push('Visible names: ' + [player, ...cast].map(n => n.label).join(', '));
+    return lines.join('\n');
   }
-
-  if (!g.edges.length) {
-    lines.push('- Lines drawn: none yet.');
-  } else {
-    const kindDesc: Record<EdgeKind, string> = {
-      want: 'violet want →', clash: 'red clash ✕', ally: 'green ally ―', secret: 'amber dashed secret ?', tie: 'slate link ·',
-    };
-    const byId = new Map(g.nodes.map(n => [n.id, n.label]));
-    lines.push('- Lines drawn on the wall:');
-    for (const e of g.edges) {
-      const a = byId.get(e.from) ?? e.from, b = byId.get(e.to) ?? e.to;
-      lines.push(`  - ${a} ${e.bidirectional ? '↔' : '→'} ${b} (${kindDesc[e.kind]}): ${e.label}`);
-    }
+  lines.push('Author desk. Story sheet: ' + player.label + ' (' + player.role + ').');
+  for (const n of cast) {
+    const kind = n.planned ? 'Sketch, no dossier yet' : n.kind;
+    lines.push(`- [${kind}] ${n.label} — ${n.role}${n.want ? ' | ' + n.want : ''}`);
   }
-
-  const connectedIds = new Set(g.edges.flatMap(e => [e.from, e.to]));
-  const floating = outer.filter(n => !connectedIds.has(n.id)).map(n => n.label);
-  if (floating.length) lines.push(`- Unconnected pins (sitting on the board with no line yet): ${floating.join(', ')}.`);
-  else if (outer.length >= 2) {
-    const crossCast = g.edges.some(e => e.from !== 'you' && e.to !== 'you');
-    if (!crossCast) lines.push('- Board shape note: every line points to {{user}} like spokes on a wheel — nobody in the cast has a clash, alliance or secret with anyone else yet.');
+  const names = new Map(graph.nodes.map(n => [n.id, n.label]));
+  if (graph.edges.length) lines.push('Connections:');
+  for (const edge of graph.edges) {
+    lines.push(`- ${names.get(edge.from)} ${edge.bidirectional ? '↔' : '→'} ${names.get(edge.to)} [${edge.kind}] ${edge.label}`);
   }
-
-  if (g.threads.length) {
-    lines.push(`- Threads in motion tracks under the web: ${g.threads.map((t, i) => `0${i + 1} "${t.title}" (${t.steps.length} steps)`).join('; ')}.`);
-  } else {
-    lines.push('- Threads in motion tracks: none up yet (waiting on Scenario).');
-  }
+  const connected = new Set(graph.edges.flatMap(e => [e.from, e.to]));
+  const alone = cast.filter(n => !connected.has(n.id));
+  if (alone.length) lines.push('No saved connections: ' + alone.map(n => n.label).join(', '));
+  if (cast.length >= 2 && !graph.edges.some(e => e.from !== 'you' && e.to !== 'you')) lines.push('No ties between cast members yet.');
+  lines.push('Story threads folder: ' + (graph.threads.map(t => t.title).join(', ') || 'empty'));
   return lines.join('\n');
 }

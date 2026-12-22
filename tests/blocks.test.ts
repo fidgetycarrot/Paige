@@ -191,7 +191,7 @@ describe('Paige prompt', () => {
   });
   test('greeting loses the card-only setup notes', () => {
     const text = greeting('full');
-    expect(text).toContain('taped into your notebook');
+    expect(text).toContain('The Board tab opens my desk');
     expect(text).not.toContain('blank preset');
     expect(text).not.toContain('Little note');
     expect(text).toContain('I’ll tell you what shape it wants'.replace('’', "'"));

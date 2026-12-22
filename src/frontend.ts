@@ -8,10 +8,11 @@ import { playContext } from './play-profile';
 import type { PlayPreview } from './playtest';
 import { REVIEWS, reviewText, type Review } from './review';
 import type { SpindleFrontendContext } from 'lumiverse-spindle-types';
-import { anyCovered, buildStage, coverReply, maskedNames, nextStep, publicBlocks, publicLabel, publicLook, publicSaved } from './surprise';
+import { anyCovered, buildStage, coverReply, maskedNames, nextStep, publicLabel, publicLook, publicSaved } from './surprise';
 import { publicCues, suggestedCues, isDecisions, keepsCast, shortText, storyText, tokens, BLOCK_TYPES, fieldOf, isRemember, labelOf, lookStatus, NOTE_TYPES, looksFrom, paired, sections, type Block, type BlockType, type Mode } from './blocks';
 import { extractSignature, extractSwatches, parseDrive, parseThreads } from './board';
-import { createBoardView, renderWeightMeter, trimWords } from './board-view';
+import { createDesk, DESK_STYLES } from './desk/desk';
+import { renderWeightMeter, trimWords } from './board-view';
 import { ABOUT_MAX, REACH_NAMES, REACHES } from './contracts';
 import type { PictureMime, Turn } from './contracts';
 import type { CardListItem, CardResult, CastStatus, ChatListItem, LumiCastStatus, Session, Settings, Snapshot } from './contracts';
@@ -270,7 +271,7 @@ function dayOneBox(body: string): HTMLElement {
 function boardNoticePill(name: string, open: boolean, live: boolean): HTMLElement {
   const pill = el('div', undefined, 'pg-board-pill');
   const dot = el('span', '✦', 'pg-board-pill-icon');
-  const label = el('span', open ? (live ? `Sketching “${name}” onto the Story Board…` : `“${name}” didn’t finish saving`) : `Pinned “${name}” to the Story Board`, 'pg-board-pill-text');
+  const label = el('span', open ? (live ? `Sketching “${name}” on Paige’s desk…` : `“${name}” didn’t finish saving`) : `Pinned “${name}” to Paige’s desk`, 'pg-board-pill-text');
   pill.append(dot, label);
   if (!open) {
     const go = el('button', 'View Board →', 'pg-btn pg-btn-sm'); go.type = 'button';
@@ -865,12 +866,12 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     keywords: ['character', 'card', 'lorebook', 'scenario', 'creator', 'persona', 'writing', 'board'],
     iconSvg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><circle cx="5" cy="6" r="2"/><circle cx="19" cy="6" r="2"/><circle cx="5" cy="18" r="2"/><circle cx="19" cy="18" r="2"/><path d="M6.7 7.3 9.7 10M17.3 7.3 14.3 10M6.7 16.7 9.7 14M17.3 16.7 14.3 14"/></svg>',
   });
-  const removeStyle = ctx.dom.addStyle(STYLES);
+  const removeStyle = ctx.dom.addStyle(STYLES + '\n' + DESK_STYLES);
   const app = el('div', undefined, 'pg-app'); tab.root.append(app);
 
   let modal: { root: HTMLElement; dismiss(): void; onDismiss(handler: () => void): () => void } | null = null;
   let full = false;
-  let boardCtrl: ReturnType<typeof createBoardView> | null = null;
+  let boardCtrl: ReturnType<typeof createDesk> | null = null;
   type LayoutMode = 'split' | 'board' | 'wide';
   let layout: LayoutMode = (() => { try { const v = localStorage.getItem('paige.layout'); return v === 'wide' || v === 'board' ? v : 'split'; } catch { return 'split'; } })();
   let current: ViewKey = 'chat';
@@ -960,7 +961,7 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     if (boardMax) current = 'board';
     layoutButtons.forEach((b, i) => b.setAttribute('aria-pressed', String(LAYOUT_OPTIONS[i][0] === layout)));
     layoutSwitch.hidden = !full;
-    boardCtrl?.render(session?.blocks ?? []);
+    boardCtrl?.render(session);
     show(current);
   }
   layoutSwitch.hidden = true;
@@ -1077,7 +1078,7 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
       applyLayout();
     }
   }
-  boardCtrl = createBoardView({
+  boardCtrl = createDesk({
     onOpenBlock: openBlockOnSheet,
     isExpanded: () => full && layout === 'board',
     onToggleExpand: canFull ? toggleFullBoard : undefined,
@@ -2379,11 +2380,11 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     }
 
     // Update live Story Board + Make meter
-    if (veiled) boardCtrl?.render(publicBlocks(blocks), maskedNames(blocks)); else boardCtrl?.render(blocks);
+    boardCtrl?.render(session);
     makeMeterSlot.replaceChildren(renderWeightMeter(maskedNames(blocks)));
 
     const main = blocks.find(b => b.type === 'Narrator') ?? blocks.find(b => b.type === 'Main character');
-    cardName.placeholder = main?.name || 'Name the card';
+    cardName.placeholder = (!veiled && session?.mode !== 'surprise' && main?.name) || 'Name the card';
     if (!cardName.value && session?.card?.name) cardName.value = session.card.name;
     const fixing = session?.source;
     copyRow.hidden = !fixing;
@@ -2503,7 +2504,7 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
   busy = true; update();
   void load().catch(e => notify(e instanceof Error ? e.message : 'Paige couldn’t load.', true)).finally(() => { busy = false; if (!closed) update(); });
 
-  return () => { closed = true; lookingUp?.abort(); stopCast(); document.removeEventListener('keydown', onKey); offActivate(); const openModal = modal; modal = null; openModal?.dismiss(); view?.removeEventListener('resize', fitSoon); view?.removeEventListener('scroll', fit); window.removeEventListener('resize', fitSoon); window.removeEventListener('lumiverse:keyboard-viewport', fitSoon); seen?.disconnect(); fitTimers.forEach(clearTimeout); if (castTimer) clearInterval(castTimer); if (armed) clearTimeout(armed); rpc.destroy(); removeStyle(); tab.destroy(); };
+  return () => { closed = true; boardCtrl?.close(); lookingUp?.abort(); stopCast(); document.removeEventListener('keydown', onKey); offActivate(); const openModal = modal; modal = null; openModal?.dismiss(); view?.removeEventListener('resize', fitSoon); view?.removeEventListener('scroll', fit); window.removeEventListener('resize', fitSoon); window.removeEventListener('lumiverse:keyboard-viewport', fitSoon); seen?.disconnect(); fitTimers.forEach(clearTimeout); if (castTimer) clearInterval(castTimer); if (armed) clearTimeout(armed); rpc.destroy(); removeStyle(); tab.destroy(); };
 }
 
 /** Shrinks a picture to at most 1280 pixels on its long side as a JPEG, so it's quick to send and store. */
