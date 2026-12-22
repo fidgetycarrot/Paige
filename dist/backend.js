@@ -3647,7 +3647,7 @@ function generationError(error, provider, model, picture = false) {
     detail = "Check the API key saved in this Lumiverse connection.";
   } else if (status === 402 || /insufficient.*(?:balance|credit)|balance.*insufficient/i.test(message)) {
     code = "CREDIT_LIMIT";
-    detail = "Check the provider account balance.";
+    detail = /^nano[-_ ]?gpt$/i.test(provider) ? "NanoGPT wants more in your wallet before it will run this. Big chats can need $2 or more. Add funds first." : "Check the provider account balance.";
   } else if (status === 403) {
     code = "ACCESS_DENIED";
     detail = "The provider denied this request.";

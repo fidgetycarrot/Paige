@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { guardRewrites, keepIntimate, parseBlocks, upsertBlocks } from '../src/blocks';
 import { buildMessages } from '../src/prompt';
+import { generationError } from '../src/errors';
 
 const OLD = `Name: Tamsin Orlo
 ## Identity
@@ -65,4 +66,10 @@ test('Paige decides small things and asks the rest in one set, with adult conten
     expect(all).not.toMatch(/Ask one question at a time, never|Hint \+ tailored example|at most one question/);
     for (const kept of ['say sexual things plainly', 'Body & intimate details (NSFW only)', 'Kinks & turn-ons (one per row', 'Never require a subplot, remove explicit details', 'establish what this person does under pressure', 'Write sexual sections in full']) expect(all).toContain(kept);
   }
+});
+
+test('a NanoGPT wallet error says how much room a big chat needs', () => {
+  const err = (provider: string) => generationError(new Error('HTTP 402: Insufficient balance'), provider, 'openai/gpt-6.3-astra').message;
+  expect(err('nanogpt')).toContain('Big chats can need $2 or more. Add funds first. Your message is saved; press Retry.');
+  expect(err('openrouter')).toContain('Check the provider account balance.');
 });

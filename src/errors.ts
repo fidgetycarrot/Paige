@@ -13,7 +13,11 @@ export function generationError(error: unknown, provider: string, model: string,
   if (picture && /image|vision|multi.?modal|modalit|picture|media type|mime/i.test(message)) { code = 'NO_PICTURES'; detail = 'This model may not be able to see pictures. Pick a connection whose model can (Gemini or Claude, for example) under Settings, then press Retry.'; }
   else if (/\brefus(?:al|ed)\b|content[ _-]?(?:filter|policy)|\bsafety\b|\bmoderation\b|PROHIBITED_CONTENT/i.test(message)) { code = 'DECLINED'; detail = 'The provider refused or filtered the reply. Try again, or pick a connection that allows this content.'; }
   else if (status === 401 || /unauthori|authentication|(?:invalid|incorrect|missing|expired).{0,30}(?:api.?key|credentials|token)/i.test(message)) { code = 'AUTHENTICATION'; detail = 'Check the API key saved in this Lumiverse connection.'; }
-  else if (status === 402 || /insufficient.*(?:balance|credit)|balance.*insufficient/i.test(message)) { code = 'CREDIT_LIMIT'; detail = 'Check the provider account balance.'; }
+  else if (status === 402 || /insufficient.*(?:balance|credit)|balance.*insufficient/i.test(message)) {
+    code = 'CREDIT_LIMIT';
+    // NanoGPT refuses big requests while there is still a little money in the wallet.
+    detail = /^nano[-_ ]?gpt$/i.test(provider) ? 'NanoGPT wants more in your wallet before it will run this. Big chats can need $2 or more. Add funds first.' : 'Check the provider account balance.';
+  }
   else if (status === 403) { code = 'ACCESS_DENIED'; detail = 'The provider denied this request.'; }
   else if (status === 429 || /rate.limit|quota/i.test(message)) { code = 'RATE_LIMIT'; detail = 'Wait a bit, then try again.'; }
   else if (/context|too.long|maximum.*token/i.test(message)) { code = 'CONTEXT_LIMIT'; detail = 'The chat is too long for this model. Pick a model with more room, or make the card and start over.'; }
