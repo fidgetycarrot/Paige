@@ -212,7 +212,13 @@ Jory Kett -> You : sign the manifest [want]
 `), 1).sheet;
       store.set('session.json', {
         version: 1, id: 's1', mode: 'full', startedAt: 1, blocks,
-        turns: [{ role: 'assistant', content: 'Mapped it.\n\n```\nNotes\nName: How they fit\nJory Kett -> You : sign [want]\n```', at: 2 }],
+        turns: [
+          { role: 'user', content: 'Start', at: 1 },
+          { role: 'assistant', content: 'Ready.', at: 1 },
+          { role: 'user', content: 'Add the lead', at: 1 },
+          { role: 'assistant', content: 'Added.', at: 1, usage: { in: 82, out: 35 } },
+          { role: 'user', content: 'Build the map', at: 2 },
+          { role: 'assistant', content: 'Mapped it.\n\n```\nNotes\nName: How they fit\nJory Kett -> You : sign [want]\n```', at: 2 }],
       });
 
       let listener: (m: unknown, u?: string, s?: string) => void = () => {};
@@ -270,6 +276,10 @@ Jory Kett -> You : sign the manifest [want]
       noteTab.click();
       expect(root.querySelector<HTMLElement>('.pg-card-page')!.hidden).toBe(true);
       expect(root.querySelector<HTMLElement>('.pg-private')!.hidden).toBe(false);
+
+      // Preserve reported counts, show missing counts only for the latest reply.
+      expect([...root.querySelectorAll('.pg-log .pg-usage')].map(el => el.textContent))
+        .toEqual(['Tokens: 82 in · 35 out', 'Token counts unavailable']);
 
       // 3. Chat stream shows a compact Board pill instead of an inline SVG diagram
       expect(root.querySelector('.pg-log svg.pg-board-svg')).toBeNull();

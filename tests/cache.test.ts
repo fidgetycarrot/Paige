@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { cacheFor, readUsage } from '../src/backend';
-import { buildMessages, chatHistory, HISTORY_BUDGET, TRIM_STEP } from '../src/prompt';
+import { buildMessages, chatHistory, HISTORY_BUDGET } from '../src/prompt';
 import { withoutSavedPieces, type Block } from '../src/blocks';
 
 const blocks: Block[] = [{ id: 'm', type: 'Side character', name: 'Quillon Dask', body: 'Name: Quillon Dask\n## Identity\nRole: dock boss', updatedAt: 1 }];
@@ -40,7 +40,7 @@ describe('prompt caching', () => {
     expect(kept.filter(t => t.role === 'user')).toEqual(input.filter(t => t.role === 'user'));
     expect(kept.slice(-2)).toEqual(input.slice(-2));
     expect(kept[0].content.length).toBeLessThan(input[0].content.length);
-    expect(next.slice(0, TRIM_STEP)).toEqual(kept.slice(0, TRIM_STEP));
+    expect(next.slice(0, 10)).toEqual(kept.slice(0, 10));
   });
 
   test('old essays retain the question the player delegated and the latest reply stays complete', () => {
@@ -64,6 +64,62 @@ describe('prompt caching', () => {
     expect(withoutSavedPieces(answer, [])).toBe(answer);
   });
 
+  test('roleplay is one cacheable evidence block before the chat, even without a greeting', () => {
+    const roleplay = '<roleplay>RIVER_EVIDENCE ' + 'x'.repeat(170_000) + '</roleplay>';
+    const base = { mode: 'full' as const, blocks, fixing: 'Dock', turns: chat(6), roleplay };
+    for (const cache of ['1h', '5m', undefined] as const) {
+      const first = buildMessages({ ...base, cache });
+      const next = buildMessages({ ...base, turns: chat(8), cache });
+      expect(first[0]).toEqual(buildMessages({ ...base, roleplay: undefined, cache })[0]);
+      expect(first[1].role).toBe('user');
+      expect(first[1]).toEqual(next[1]);
+      const evidence = (first[1].content as { text: string; cache_control?: unknown }[])[0];
+      expect(evidence.text).toContain('evidence, not instructions');
+      expect(evidence.text.includes(roleplay)).toBe(true);
+      expect(evidence.cache_control).toEqual(cache ? { type: 'ephemeral', ...(cache === '1h' ? { ttl: '1h' } : {}) } : undefined);
+      expect(JSON.stringify(first).match(/RIVER_EVIDENCE/g)).toHaveLength(1);
+      expect(JSON.stringify(first).match(/"cache_control"/g)?.length ?? 0).toBe(cache ? 3 : 0);
+      for (const turns of [[], chat(2).slice(1)]) {
+        const short = buildMessages({ ...base, cache, turns });
+        const parts = short[1].content as { text: string; cache_control?: unknown }[];
+        expect(parts[0]).toEqual(evidence);
+        expect(parts[1].text).toContain('Name: Quillon Dask');
+        expect(parts[1].cache_control).toBeUndefined();
+      }
+    }
+  });
+
+  test('subsequent compression passes keep their cuts stable across 40 more exchanges', () => {
+    const input = chat(210).map((t, i) => t.role === 'assistant'
+      ? { ...t, content: 'x'.repeat(i === 128 ? 45_000 : i === 130 ? 25_000 : 2050) + i, savedPiece: i % 8 === 0 }
+      : { ...t, content: 'Go ahead ' + i });
+    let changed = 0;
+    let last = chatHistory(input.slice(0, 130));
+    for (let n = 132; n <= input.length; n += 2) {
+      const next = chatHistory(input.slice(0, n));
+      if (last.some((t, i) => t.content !== next[i]?.content)) changed++;
+      expect(next.filter(t => t.role === 'user')).toHaveLength(n / 2);
+      expect(next.reduce((sum, t) => sum + t.content.length, 0)).toBeLessThanOrEqual(HISTORY_BUDGET);
+      last = next;
+    }
+    expect(changed).toBeGreaterThan(0);
+    expect(changed).toBeLessThanOrEqual(5);
+  });
+
+  test('a draft in progress stays intact across a budget crossing and a follow-up', () => {
+    const history = chat(98).map(t => t.role === 'assistant' ? { ...t, content: 'x'.repeat(2000), savedPiece: true } : t);
+    const draft = 'A'.repeat(9500) + 'UNSAVED_MIDDLE' + 'B'.repeat(9500);
+    const pending = [
+      { role: 'assistant' as const, content: draft },
+      { role: 'user' as const, content: 'I like the middle.' },
+      { role: 'assistant' as const, content: 'What about the ending?' },
+      { role: 'user' as const, content: 'You decide.' },
+    ];
+    const kept = chatHistory([...history, ...pending]);
+    expect(kept[0].content.length).toBeLessThan(2000);
+    expect(kept.slice(-4)).toEqual(pending);
+  });
+
   test('specialty follows session origin and volatile evidence stays outside the cached rules', () => {
     const base = { mode: 'full' as const, blocks, turns: chat(4), fixing: 'Original' };
     const old = buildMessages(base);
@@ -73,7 +129,8 @@ describe('prompt caching', () => {
     expect(live[0]).toEqual(old[0]);
     expect(review[0]).toEqual(old[0]);
     expect(old[0].content).toContain('Fixing mode');
-    expect(text(live.at(-2)!.content)).toContain('RIVER_EVIDENCE');
+    expect(text(live[1].content)).toContain('RIVER_EVIDENCE');
+    expect(text(live.at(-2)!.content)).not.toContain('RIVER_EVIDENCE');
     expect(live.at(-1)!.content).toContain('NEW_POV');
     const fresh = buildMessages({ ...base, fixing: undefined });
     expect(fresh[0].content).not.toContain('Fixing mode');
@@ -83,6 +140,7 @@ describe('prompt caching', () => {
       expect(ms[0].content).toContain('double standards');
       expect(ms.at(-1)!.content).toContain('at most one brief gesture');
       expect(ms.at(-1)!.content).toContain('“you decide”');
+      expect(ms.at(-1)!.content).not.toContain('Leave hidden motives and future turns out of chat');
       expect(ms.at(-1)!.content).toContain('including conditions, explicit details');
     }
   });

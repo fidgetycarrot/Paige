@@ -5391,7 +5391,7 @@ function setup(ctx, options = {}) {
           }
           node.append(saved);
         }
-        if (!turn.testReport && (turn.usage || session?.turns[index - 1]?.role === "user")) {
+        if (!turn.testReport && (turn.usage || index === lastSaved && session?.turns[index - 1]?.role === "user")) {
           node.append(el2("div", turn.usage ? usageLine(turn.usage) : "Token counts unavailable", "pg-usage"));
         }
         if (turn.cut)

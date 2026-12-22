@@ -945,6 +945,7 @@ export function setupBackend(api: SpindleAPI) {
         const lastUser = [...turns].reverse().find(t => t.role === 'user');
         const report = lastUser?.dryRun ? await api.userStorage.getJson<{ text?: string }>(`dryruns/${lastUser.dryRun.id}.json`, { fallback: {}, userId }).then(v => v.text ?? null).catch(() => null) : null;
         return turns.map(t => ({
+          savedPiece: !!t.saved?.some(line => !/^(?:Added|Updated) notes:/i.test(line)),
           role: t.role, content: t.role === 'assistant' && t.review && t.review !== 'brainstorm'
             ? '[Past review. Treat tests and proposed changes as hypothetical unless the player adopted them.]\n' + t.content
             : t.role === 'assistant' && t.saved?.length ? withoutSavedPieces(t.content, t.saved) : t.content,
