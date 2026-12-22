@@ -207,10 +207,12 @@ describe('Paige prompt', () => {
     expect(messages.at(-1)!.content).toContain('### Reminder');
     expect(appNotes('full')).toContain('Interview mode: full');
   });
-  test('long chats drop the oldest turns', () => {
+  test('even a player history larger than the budget survives intact', () => {
     const turns = Array.from({ length: 300 }, (_, i) => ({ role: (i % 2 ? 'user' : 'assistant') as 'user' | 'assistant', content: 'x'.repeat(1000) + i }));
     const messages = buildMessages({ mode: 'full', blocks: [], turns });
-    expect(messages.some(m => String(m.content).includes('Older messages were trimmed'))).toBe(true);
+    const player = allText(messages.filter(m => m.role === 'user'));
+    for (const t of turns.filter(t => t.role === 'user')) expect(player).toContain(t.content);
+    expect(allText(messages)).not.toContain(turns[2].content + '\n');
     expect(allText([messages.at(-2)!]).endsWith('299')).toBe(true);
   });
 });
@@ -281,8 +283,8 @@ describe('pictures', () => {
     expect(messages.find(m => String(m.content).startsWith('Her.'))!.content).toContain('You saw it then');
     expect((messages.at(-2)!.content as unknown[]).slice(1)).toEqual([{ type: 'image', data: 'AAAA', mime_type: 'image/jpeg' }, { type: 'text', text: '(I sent a picture.)' }]);
   });
-  test('no picture notes when there are no pictures', () => {
-    expect(String(buildMessages({ mode: 'full', blocks: [], turns: [{ role: 'user', content: 'hi' }] })[0].content)).not.toContain('## Pictures');
+  test('picture instructions stay stable even before the first picture', () => {
+    expect(String(buildMessages({ mode: 'full', blocks: [], turns: [{ role: 'user', content: 'hi' }] })[0].content)).toContain('## Pictures');
   });
 });
 
@@ -369,6 +371,6 @@ test('review rules: seen vs predicted, card vs preset, side characters with live
   expect(rules).toContain("while {{user}} isn't around, so they can turn up with news");
   const sys = buildMessages({ mode: 'full', blocks: [], turns: [{ role: 'user', content: 'hi' }], fixing: 'X' })[0].content as string;
   expect(sys).toContain('The card says what, the preset says how.');
-  expect(sys).toContain('Predictions are fine; just call them that.');
+  expect(sys).toContain('Label predictions clearly.');
   expect(sys).toContain('so a guess never sounds like a finding');
 });

@@ -1069,10 +1069,10 @@ function continuityPanel(host) {
     }
     label.textContent = "Starting state · " + (previous ? "private" : "add private note");
     const issues = continuityCheck(blocks, session?.source);
-    const title = "Continuity · " + (issues.length ? issues.length + " to check" : "no local flags");
+    const title = "Continuity · " + (issues.length ? issues.length + " to check" : "no phrase matches · timing unverified");
     for (const section of [findings, preflight]) {
       section.hidden = !blocks.some((b) => b.type !== "Notes");
-      section.replaceChildren(node("summary", title), note("Free wording checks. These can miss conflicts or flag intentional choices. Review before saving."));
+      section.replaceChildren(node("summary", title), note("This free scan only checks wording. It can miss contradictions or flag intentional choices. Compare each piece with Starting state before saving."));
       if (openings.length)
         section.append(note("Default opening · " + openings[0].body.replace(/^Name:.*\n/i, "").slice(0, 110)));
       if (issues.length)
@@ -5391,8 +5391,9 @@ function setup(ctx, options = {}) {
           }
           node.append(saved);
         }
-        if (turn.usage && !turn.testReport)
-          node.append(el2("div", usageLine(turn.usage), "pg-usage"));
+        if (!turn.testReport && (turn.usage || session?.turns[index - 1]?.role === "user")) {
+          node.append(el2("div", turn.usage ? usageLine(turn.usage) : "Token counts unavailable", "pg-usage"));
+        }
         if (turn.cut)
           node.append(cutNote(turn.cut, index === lastSaved && !turn.review));
         if (index === lastSaved && index > 0 && turn.review !== "recap" && (turn.cut || reviewText(turn.content).length > 600)) {

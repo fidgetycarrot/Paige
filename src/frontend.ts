@@ -1905,7 +1905,9 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
           }
           node.append(saved);
         }
-        if (turn.usage && !turn.testReport) node.append(el('div', usageLine(turn.usage), 'pg-usage'));
+        if (!turn.testReport && (turn.usage || session?.turns[index - 1]?.role === 'user')) {
+          node.append(el('div', turn.usage ? usageLine(turn.usage) : 'Token counts unavailable', 'pg-usage'));
+        }
         if (turn.cut) node.append(cutNote(turn.cut, index === lastSaved && !turn.review));
         if (index === lastSaved && index > 0 && turn.review !== 'recap' && (turn.cut || reviewText(turn.content).length > 600)) {
           const recap = el('button', 'Short version · 1 Paige call', 'pg-btn pg-btn-sm pg-recap');

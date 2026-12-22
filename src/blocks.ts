@@ -117,11 +117,21 @@ export function parseBlocks(reply: string): ParsedBlock[] {
   return found;
 }
 
-// The current notebook supplies these notes once. Keep older copies in the
-// saved transcript for backups, but don't feed superseded facts back to Paige.
-export function withoutSavedNotes(reply: string): string {
-  return reply.replace(CLOSED_FENCES, (block, prefix) =>
-    parseBlocks(block)[0]?.type === 'Notes' ? prefix : block).trim() || '(Updated Paige’s notes.)';
+// Only compact confirmed saves in the model's copy. A reply may also contain
+// unsaved drafts, unrelated code, or a final fence cut off mid-piece.
+export function withoutSavedPieces(reply: string, saved: string[]): string {
+  const remaining = saved.map(line => line.replace(/^(Added|Updated) /i, ''));
+  return reply.replace(CLOSED_FENCES, (block, prefix) => {
+    const piece = parseBlocks(block)[0];
+    if (!piece) return block;
+    const kind = piece.type.toLowerCase() + ': ';
+    // New greetings get numbered by the notebook, even if the draft had a Name.
+    const index = remaining.findIndex(line => piece.type === 'First message'
+      ? line.startsWith(kind) : line === kind + piece.name);
+    if (index < 0) return block;
+    remaining.splice(index, 1);
+    return prefix + '[Saved in the notebook: ' + piece.type + ']';
+  });
 }
 
 const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();

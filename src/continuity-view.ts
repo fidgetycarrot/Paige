@@ -173,12 +173,12 @@ export function continuityPanel(host: Host) {
     }
     label.textContent = 'Starting state · ' + (previous ? 'private' : 'add private note');
     const issues = continuityCheck(blocks, session?.source);
-    const title = 'Continuity · ' + (issues.length ? issues.length + ' to check' : 'no local flags');
+    const title = 'Continuity · ' + (issues.length ? issues.length + ' to check' : 'no phrase matches · timing unverified');
     for (const section of [findings, preflight]) {
       section.hidden = !blocks.some((b) => b.type !== 'Notes');
       section.replaceChildren(
         node('summary', title),
-        note('Free wording checks. These can miss conflicts or flag intentional choices. Review before saving.'),
+        note('This free scan only checks wording. It can miss contradictions or flag intentional choices. Compare each piece with Starting state before saving.'),
       );
       if (openings.length)
         section.append(note('Default opening · ' + openings[0].body.replace(/^Name:.*\n/i, '').slice(0, 110)));

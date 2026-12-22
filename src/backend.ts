@@ -8,7 +8,7 @@ import { CHARACTER_SYSTEM, SEQUENCE_SYSTEM, PROBES, OPENINGS, OPENING_RULES, typ
 import { presetTrial, type PlayPreview } from './playtest';
 import { isReview, opening, PLAY_SYSTEM, reviewRules, reviewText } from './review';
 import type { SpindleAPI, GenerationRequestDTO } from 'lumiverse-spindle-types';
-import { longContent, paired, suggestedCues, sections, isDecisions, BLOCK_TYPES, lookHash, PAIR_NOTE, type EntryPlan, looksFrom, lookStatus, parseBlocks, planCard, withoutSavedNotes, rememberLines, unfinishedPiece, upsertBlocks, type Block, type BlockType, type Mode } from './blocks';
+import { longContent, paired, suggestedCues, sections, isDecisions, BLOCK_TYPES, lookHash, PAIR_NOTE, type EntryPlan, looksFrom, lookStatus, parseBlocks, planCard, withoutSavedPieces, rememberLines, unfinishedPiece, upsertBlocks, type Block, type BlockType, type Mode } from './blocks';
 import { buildMessages, fixGreeting, greeting, roleplayText } from './prompt';
 import { cardToBlocks, planFix, type CardIn, type CardSource, type EntryIn } from './fix';
 import { generationError, ModelRequestError } from './errors';
@@ -72,13 +72,13 @@ export function cacheFor(provider: string, model: string): '5m' | '1h' | undefin
 export function readUsage(raw: unknown): Turn['usage'] {
   const u = (raw && typeof raw === 'object' ? raw : null) as Record<string, any> | null;
   if (!u) return undefined;
-  const num = (...v: unknown[]) => { for (const x of v) if (typeof x === 'number' && Number.isFinite(x)) return x; return undefined; };
+  const num = (...v: unknown[]) => { for (const x of v) if (typeof x === 'number' && Number.isSafeInteger(x) && x >= 0) return x; return undefined; };
   const p = u.provider_raw as Record<string, any> | undefined;
   const input = num(u.prompt_tokens, u.input_tokens, p?.prompt_tokens, p?.input_tokens);
   const out = num(u.completion_tokens, u.output_tokens, p?.completion_tokens, p?.output_tokens);
-  if (input === undefined && out === undefined) return undefined;
-  const cached = num(u.prompt_tokens_details?.cached_tokens, u.cache_read_input_tokens, u.cached_tokens, p?.prompt_tokens_details?.cached_tokens, p?.cache_read_input_tokens, p?.usage?.cache_read_input_tokens);
-  return { in: input ?? 0, out: out ?? 0, ...(cached !== undefined ? { cached } : {}) };
+  if (input === undefined || out === undefined) return undefined;
+  const cached = num(u.prompt_tokens_details?.cached_tokens, u.input_tokens_details?.cached_tokens, u.cache_read_input_tokens, u.cached_tokens, p?.prompt_tokens_details?.cached_tokens, p?.cache_read_input_tokens, p?.usage?.cache_read_input_tokens);
+  return { in: input, out, ...(cached !== undefined ? { cached } : {}) };
 }
 
 /** Fixing a whole card and writing first messages take more thought than building one section, so Light thinking steps up to Medium there. */
@@ -121,7 +121,9 @@ function readSession(value: unknown): Session | null {
     if (r.role === 'user' && r.review === 'sequence') {
       try { sequence = sequenceOf(r.sequence); } catch { /* Keep the conversation readable, retry will require a valid script. */ }
     }
-    return { role: r.role as Turn['role'],
+    const counts = record(r.usage);
+    const usage = r.role === 'assistant' && readUsage({ input_tokens: counts.in, output_tokens: counts.out, cached_tokens: counts.cached });
+    return { role: r.role as Turn['role'], ...(usage ? { usage } : {}),
       ...(sequence ? { sequence } : {}), ...(moments ? { moments } : {}),
       ...(typeof r.expectation === 'string' ? { expectation: r.expectation.slice(0, 1000) } : {}),
       ...(typeof r.testReport === 'string' ? { testReport: r.testReport.slice(0, 900) } : {}),
@@ -817,7 +819,12 @@ export function setupBackend(api: SpindleAPI) {
               fixing: current.source?.name, aboutMe: settings.aboutMe,
               roleplay: (!review || review === 'learn') && current.roleplay?.on ? (await readRoleplay(current)).text : undefined,
             }),
-            parameters: { max_tokens: recap ? 1024 : 16000 }, ...(thinkingFor(current, settings.thinking) ? { reasoning: { ...thinkingFor(current, settings.thinking)! } } : {}), signal: controller.signal,
+            parameters: {
+              max_tokens: recap ? 1024 : 16000,
+              // Lumi's OpenAI-compatible adapter translates this to stream_options.include_usage.
+              ...(typeof api.generate.rawStream === 'function' && ['openai', 'nanogpt', 'openrouter'].includes(connection.provider)
+                ? { _include_usage: true } : {}),
+            }, ...(thinkingFor(current, settings.thinking) ? { reasoning: { ...thinkingFor(current, settings.thinking)! } } : {}), signal: controller.signal,
           };
           let reasoning = '', finish = '', usage: Turn['usage'];
           try {
@@ -940,7 +947,7 @@ export function setupBackend(api: SpindleAPI) {
         return turns.map(t => ({
           role: t.role, content: t.role === 'assistant' && t.review && t.review !== 'brainstorm'
             ? '[Past review. Treat tests and proposed changes as hypothetical unless the player adopted them.]\n' + t.content
-            : t.role === 'assistant' && t.saved?.length ? withoutSavedNotes(t.content) : t.content,
+            : t.role === 'assistant' && t.saved?.length ? withoutSavedPieces(t.content, t.saved) : t.content,
           ...(t.picture ? { picture: t.picture === newest && data ? { data, mime: t.picture.mime } : 'seen' as const } : {}),
           ...(t.dryRun ? { dryRun: t === lastUser && report ? report : 'seen' as const } : {}),
         }));

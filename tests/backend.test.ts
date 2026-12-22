@@ -9,7 +9,7 @@ const allText = (ms: { content: unknown }[]) => ms.map(m => typeof m.content ===
 
 /** Just enough of the host for Paige's backend: storage, one connection, streaming replies, cards, lorebooks, personas, the shared pool. */
 function fakeHost(replies: string[], lumicast = true, denied: string[] = [],
-  stream?: (signal: AbortSignal) => AsyncGenerator<unknown>) {
+  stream?: (signal: AbortSignal) => AsyncGenerator<unknown>, provider = 'openrouter') {
   const store = new Map<string, unknown>();
   const sent: Record<string, unknown>[] = [];
   let listener: (payload: unknown, userId?: string, session?: string) => void = () => {};
@@ -41,7 +41,7 @@ function fakeHost(replies: string[], lumicast = true, denied: string[] = [],
       get: async (id: string) => presets.get(id) ?? null,
       blocks: { list: async () => [] },
     },
-    connections: { list: async () => [{ id: 'c1', name: 'Cheap', provider: 'openrouter', model: 'deepseek', is_default: true, preset_id: 'p1' }], get: async (id: string) => id === 'c1' ? { id: 'c1', name: 'Cheap', provider: 'openrouter', model: 'deepseek' } : id === 'story' ? { id, name: 'Story', provider: 'openrouter', model: 'writer' } : null },
+    connections: { list: async () => [{ id: 'c1', name: 'Cheap', provider, model: 'deepseek', is_default: true, preset_id: 'p1' }], get: async (id: string) => id === 'c1' ? { id: 'c1', name: 'Cheap', provider, model: 'deepseek' } : id === 'story' ? { id, name: 'Story', provider: 'openrouter', model: 'writer' } : null },
     generate: {
       raw: async (request: { messages: { content: string }[] }) => { raws.push(request); if (request.messages[0].content.includes('Roleplay the cast') || request.messages[0].content.startsWith('You are Paige, a character-card editor')) return simulated.shift() ?? { content: '1. SIM_ONLY\n2. B\n3. C\n4. D\n5. E' }; return { content: '{"pov": "3rd-limited", "quote": "Never reveal {{char}}’s thoughts"}' }; },
       dryRun: async (input: { chatId: string }) => ({
@@ -213,7 +213,7 @@ describe('Paige backend', () => {
     await host.call('send', { text: 'hi' });
     await host.call('send', { text: 'again' });
     expect(host.raws).toHaveLength(1);
-    const rules = (host.requests.at(-1) as { messages: { content: string }[] }).messages[0].content;
+    const rules = (host.requests.at(-1) as { messages: { content: string }[] }).messages.at(-1)!.content;
     expect(rules).toContain('First message perspective (matches the main chat preset "My preset"): Third person, limited');
     // The preset changed, so it's read again.
     host.presets.get('p1')!.updated_at = 2;
@@ -223,7 +223,7 @@ describe('Paige backend', () => {
     await host.call('saveSettings', { connectionId: 'c1', thinking: 'off', perspective: '1st', presetId: '' });
     await host.call('send', { text: 'fixed' });
     expect(host.raws).toHaveLength(2);
-    expect((host.requests.at(-1) as { messages: { content: string }[] }).messages[0].content).toContain('(set in Paige’s settings): First person');
+    expect((host.requests.at(-1) as { messages: { content: string }[] }).messages.at(-1)!.content).toContain('(set in Paige’s settings): First person');
   });
 
   test('without the presets permission, Paige writes third person from the outside', async () => {
@@ -234,7 +234,7 @@ describe('Paige backend', () => {
     await host.call('saveSettings', { connectionId: 'c1', thinking: 'off' });
     await host.call('send', { text: 'hi' });
     expect(host.raws).toHaveLength(0);
-    expect((host.requests.at(-1) as { messages: { content: string }[] }).messages[0].content).toContain('can’t read presets): Third person, limited');
+    expect((host.requests.at(-1) as { messages: { content: string }[] }).messages.at(-1)!.content).toContain('can’t read presets): Third person, limited');
   });
 
   test('a reply that breaks off inside a piece is marked, and only finished pieces are saved', async () => {
@@ -630,6 +630,7 @@ test('four-opening shortcut is append-only and individual trials can test unkept
   expect(session.blocks.slice(0, 5)).toEqual(host.draft.blocks);
   expect(session.blocks.slice(5).map(b => b.body)).toEqual(['Offer', 'Encounter', 'Clue', 'Ordinary']);
   expect(JSON.stringify(host.requests[0])).toContain('Write four distinct playable openings');
+  expect(JSON.stringify(host.requests[0])).toContain('First message perspective');
   const keptBefore = structuredClone(session.blocks);
   const played = await host.call<Reviewed>('send', { text: 'Test alternative', review: 'play', targetId: 'two' });
   expect(played.session.blocks).toEqual(keptBefore);
@@ -945,8 +946,48 @@ test('Paige’s notes carry forward only the current version and stay out of pla
   expect(prompt).not.toContain('OLD_GUESS');
   expect(prompt.match(/NEW_QUESTION/g)).toHaveLength(1);
   expect(prompt).toContain('Takeaway.');
-  expect(prompt).toContain('FULL_DOSSIER');
+  expect(prompt.match(/FULL_DOSSIER/g)).toHaveLength(1);
+  expect(prompt).toContain('[Saved in the notebook: Main character]');
+  expect((host.store.get('session.json') as Session).turns[2].content).toBe(first);
   await host.call('makeCard', { name: 'Vera', sendLooks: false });
   expect(JSON.stringify([...host.characters.values(), ...host.entries.values()])).not.toMatch(/NEW_QUESTION|OLD_GUESS/);
   expect(JSON.stringify(host.store.get('session.json'))).toContain('NEW_QUESTION');
+});
+
+test('Lumi streaming usage is requested on supported routes and survives export and reload', async () => {
+  for (const provider of ['nanogpt', 'openai', 'openrouter', 'anthropic']) {
+    const host = fakeHost(['Hi.'], true, [], undefined, provider);
+    await host.call('saveSettings', { connectionId: 'c1', perspective: '1st' });
+    const { session } = await host.call<{ session: Session }>('send', { text: 'Start' });
+    const request = host.requests[0] as { parameters: Record<string, unknown> };
+    expect(request.parameters._include_usage).toBe(provider === 'anthropic' ? undefined : true);
+    expect(request.parameters).not.toHaveProperty('caching');
+    const restored = await host.call<Session>('importSession', { backup: session });
+    expect(restored.turns.at(-1)?.usage).toEqual({ in: 41000, out: 1200, cached: 38000 });
+    session.turns.at(-1)!.usage = { in: -1, out: 3 };
+    const bad = await host.call<Session>('importSession', { backup: session });
+    expect(bad.turns.at(-1)?.usage).toBeUndefined();
+  }
+});
+
+test('a fresh adult premise keeps player limits and the corrected opening state across a reload', async () => {
+  const original = '~~~Scenario\nName: Night Ferry\nThey have already sailed together.\n~~~';
+  const corrected = '~~~Scenario\nName: Night Ferry\nThis is their first shared crossing.\n~~~';
+  const host = fakeHost(['Which shift should they work?', original, corrected, 'OK']);
+  await host.call('saveSettings', { connectionId: 'c1', perspective: '1st' });
+  const brief = 'Explicit adult romance on a night ferry. No betrayal. Leave the motives for play.';
+  for (const text of [brief, 'You decide.', 'Their first shared crossing is tonight.']) {
+    await host.call('send', { text });
+  }
+  const saved = host.store.get('session.json') as Session;
+  const loaded = await host.call<Session>('importSession', { backup: saved });
+  expect(loaded.turns[4].content).toBe(original);
+  await host.call('send', { text: 'Continue.' });
+  const messages = (i: number) => (host.requests[i] as { messages: { content: string }[] }).messages;
+  expect(messages(3)[0]).toEqual(messages(0)[0]);
+  const prompt = allText(messages(3));
+  expect(prompt).toContain(brief);
+  expect(prompt).toContain('Which shift should they work?\nYou decide.');
+  expect(prompt).not.toContain('They have already sailed together.');
+  expect(prompt.match(/This is their first shared crossing\./g)).toHaveLength(1);
 });
