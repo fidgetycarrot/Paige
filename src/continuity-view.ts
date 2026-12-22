@@ -149,7 +149,6 @@ export function continuityPanel(host: Host) {
   }
   tests.append(cost, run);
   root.append(
-    baseline,
     findings,
     reviews,
     note('One Paige request per check. Reviews leave the notebook unchanged.'),
@@ -161,7 +160,7 @@ export function continuityPanel(host: Host) {
     const reset = id !== session?.id;
     const blocks = session?.blocks ?? [];
     const openings = blocks.filter((b) => b.type === 'First message' && b.keep !== false);
-    root.hidden = !session;
+    root.hidden = baseline.hidden = !session;
     if (reset) {
       id = session?.id;
       dirty = false;
@@ -219,6 +218,7 @@ export function continuityPanel(host: Host) {
   }
   return {
     root,
+    baseline,
     preflight,
     draw,
     update,

@@ -21,7 +21,7 @@ export const editorRole = [
 
 const tasks = {
   analyze:
-    'Discuss the requested adaptation. Cite two concrete craft choices and passages worth protecting. Separate confirmed material from inference, especially for a partial listing. Identify the ensemble, first-person voices, independent relationships, private knowledge, double standards and scene-specific rules. Trace the target through standing rules, descriptions, examples, every available greeting and lore. Distinguish everyday detail from recurring attention or a premise the scene depends on. Give a concise keep / change / open plan keyed to pieces, warn about any triggers, recycled menu summaries or missing material, and ask one consequential question if needed. Use new feedback to refine the previous reading. No rewrites.',
+    'Lead with your recommendation. Use plain language and aim for under 120 words unless the player requests detail. Discuss the requested adaptation. Cite two concrete craft choices and passages worth protecting. Separate confirmed material from inference, especially for a partial listing. Identify the ensemble, first-person voices, independent relationships, private knowledge, double standards and scene-specific rules. Trace the target through standing rules, descriptions, examples, every available greeting and lore. Distinguish everyday detail from recurring attention or a premise the scene depends on. Give a concise keep / change / open plan keyed to pieces, warn about any triggers, recycled menu summaries or missing material, and ask one consequential question if needed. Use new feedback to refine the previous reading. No rewrites.',
   audition:
     'Offer three short, clearly distinct in-world auditions for the same moment, with brief tradeoffs. Include a removal without another kink. Where applicable demonstrate two different replacements or interpretations grounded in this character. Keep the function of the old beat, who initiates and what remains unsaid. Preserve intensity. Do not assume the player wants the same fixation transferred to a new object. No full rewrite.',
   draft:
@@ -147,7 +147,7 @@ export type Comparison = {
 };
 export const compareRules =
   editorRole +
-  '\nReview this blind comparison, turn by turn. Judge the proposed revision against the saved original and author’s goal. Distinguish observations from possible causes. Note gains, losses or inconclusive evidence in voice, relationship, agency, initiative, intensity and the target preference. One sample is not a trend. Flag model refusals separately. Give one next isolating test. No quotes, spoilers or edits.';
+  '\nReview this blind comparison, turn by turn. Lead with the verdict, then give one short line per turn and one recommendation. Judge the proposed revision against the saved original and author’s goal. Distinguish observations from possible causes. Note gains, losses or inconclusive evidence in voice, relationship, agency, initiative, intensity and the target preference. One sample is not a trend. Flag model refusals separately. Give one next isolating test. No quotes, spoilers or edits.';
 export function comparisonInput(input: Record<string, unknown>) {
   if (!Array.isArray(input.turns) || !input.turns.length || input.turns.length > 4)
     throw new Error('The comparison needs one to four turns.');

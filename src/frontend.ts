@@ -6,7 +6,7 @@ import { storyCalls, type Sequence } from './evaluation';
 import { PLAY_STYLES, ideaRequest, OPENINGS } from './creative';
 import { playContext } from './play-profile';
 import type { PlayPreview } from './playtest';
-import { REVIEWS, type Review } from './review';
+import { REVIEWS, reviewText, type Review } from './review';
 import type { SpindleFrontendContext } from 'lumiverse-spindle-types';
 import { publicCues, suggestedCues, isDecisions, keepsCast, shortText, storyText, tokens, BLOCK_TYPES, fieldOf, isRemember, labelOf, lookStatus, NOTE_TYPES, looksFrom, paired, sections, type Block, type BlockType, type Mode } from './blocks';
 import { extractSignature, extractSwatches, parseDrive, parseThreads } from './board';
@@ -329,7 +329,7 @@ function ticket(type: BlockType, body: string, tag = 'in your notebook', rawInfo
   return box;
 }
 
-function message(target: HTMLElement, text: string, live = false) {
+function message(target: HTMLElement, text: string, live = false, savedNotes = false) {
   const fences = /(^|\n)[ \t]*(```+|~~~+)([^\n]*)\n([\s\S]*?)(?:\n[ \t]*\2[ \t]*(?=\n|$)|$)/g;
   let at = 0;
   for (const m of text.matchAll(fences)) {
@@ -351,6 +351,8 @@ function message(target: HTMLElement, text: string, live = false) {
       if (type) body = lines.slice(first + 1).join('\n');
     }
     const open = !/\n[ \t]*(```+|~~~+)[ \t]*$/.test(m[0]);
+    // The current note is available from the saved link, even on older turns.
+    if ((live || savedNotes) && !open && type === 'Notes' && !/^(?:how they fit|cast map|the plan)$/i.test(fieldOf(body, 'Name')) && !/cast\s+map/i.test(rawLabel)) continue;
     target.append(type ? ticket(type, body, open ? (live ? 'writing…' : 'not finished') : 'saved', rawLabel) : el('pre', body, 'pg-pre'));
   }
   prose(target, text.slice(at));
@@ -601,6 +603,11 @@ const STYLES = `
 .pg-meter-card{padding:12px 14px;border-radius:10px;background:var(--pg-card);border:1px solid var(--pg-edge);display:flex;flex-direction:column;gap:10px}
 .pg-meter-bar-wrap{position:relative;padding-top:16px}
 .pg-meter-bar{height:10px;border-radius:99px;background:#0e1018;border:1px solid var(--pg-edge);overflow:hidden;display:flex;gap:1px}
+.pg-notebook-switch{display:flex;margin-bottom:15px}
+.pg-notebook-switch button{flex:1;padding:9px 5px;min-height:36px;font-size:13px}
+.pg-private .pg-group{margin-top:16px}
+.pg-private .pg-group>h3{font-size:15px}
+.pg-recap{margin-top:8px}
 .pg-seg-always{background:linear-gradient(90deg,#f0b45a,#d99343);height:100%}
 .pg-seg-people{background:linear-gradient(90deg,#6cc5d8,#4b9eb5);height:100%}
 .pg-seg-lore{background:linear-gradient(90deg,#8b95cc,#6670a8);height:100%}
@@ -1013,6 +1020,7 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
   // ── Live Story Board ──
   const boardScroll = el('div', undefined, 'pg-board-scroll');
   function openBlockOnSheet(blockId: string) {
+    selectNotebook(false);
     if (full && layout === 'board') {
       layout = 'split'; current = 'chat'; rightPane = 'sheet';
       try { localStorage.setItem('paige.layout', 'split'); } catch { /* not kept */ }
@@ -1296,6 +1304,26 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
   // ── Notebook (Case Dossiers + Make My Card) ──
   const sheetScroll = el('div', undefined, 'pg-scroll pg-page');
   const pieces = el('div');
+  const notePieces = el('div');
+  const cardPage = el('div', undefined, 'pg-card-page');
+  const notePage = el('section', undefined, 'pg-checks pg-tests pg-private');
+  const notebookSwitch = el('div', undefined, 'pg-seg pg-notebook-switch');
+  notebookSwitch.setAttribute('role', 'group');
+  notebookSwitch.setAttribute('aria-label', 'Notebook pages');
+  const cardTab = el('button', 'Card pieces');
+  const noteTab = el('button', 'Paige’s notes');
+  cardTab.type = noteTab.type = 'button';
+  notebookSwitch.append(cardTab, noteTab);
+  function selectNotebook(notes: boolean) {
+    cardPage.hidden = notes;
+    notePage.hidden = !notes;
+    cardTab.setAttribute('aria-pressed', String(!notes));
+    noteTab.setAttribute('aria-pressed', String(notes));
+    sheetScroll.scrollTop = 0;
+  }
+  cardTab.onclick = () => selectNotebook(false);
+  noteTab.onclick = () => selectNotebook(true);
+  selectNotebook(false);
   const make = el('section', undefined, 'pg-make');
   const makeTitle = el('h3', 'Make my card');
   const makeHint = el('p', 'Builds your card from these dossiers: the main character goes in the description, the scenario in the scenario field, and everyone and everything else in the card’s lorebook. Kept first messages become the greetings.', 'pg-note');
@@ -1396,7 +1424,7 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     } catch (e) { decisionStatus.textContent = e instanceof Error ? e.message : 'Unable to save decisions.'; }
   });
   decisions.append(decisionLabel, choices, keepLabel, choiceActions, decisionStatus);
-  checks.append(el('h3', 'Review with Paige'), el('p', 'Playtest uses two calls. Open a character to compare Short and full profiles in three calls.', 'pg-note'), reviewRow, decisions, el('hr'), draftRow, el('p', 'Adds new greetings for an offer, an encounter, an investigation and an ordinary day. Keeps existing openings.', 'pg-note'));
+  checks.append(el('h3', 'Review with Paige'), el('p', 'Playtest uses two calls. Open a character to compare Short and full profiles in three calls.', 'pg-note'), reviewRow, el('hr'), draftRow, el('p', 'Adds new greetings for an offer, an encounter, an investigation and an ordinary day. Keeps existing openings.', 'pg-note'));
   const continuity = continuityPanel({
     changed: update,
     review: (kind, moments) => runCheck(kind, REVIEWS[kind], undefined, { moments }),
@@ -1453,7 +1481,11 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
       }
     },
   });
-  sheetScroll.append(editor.root, checks, pieces, make);
+  cardPage.append(editor.root, checks, pieces, make);
+  notePage.append(el('h3', 'Paige’s notes'),
+    el('p', 'Background for this project. You can edit these notes. They go to Paige and into backups, never directly into the card or story tests.', 'pg-note'),
+    continuity.baseline, decisions, notePieces);
+  sheetScroll.append(notebookSwitch, cardPage, notePage);
   views.sheet.append(sheetScroll);
 
   makeButton.addEventListener('click', () => void act(async () => {
@@ -1710,7 +1742,7 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     if (action === 'retry' && session && session.turns[session.turns.length - 1]?.role === 'assistant' && session.turns.length > 1) session.turns.pop();
     renderLog();
     const node = el('div', undefined, 'pg-msg pg-paige');
-    const working = el('p', review === 'moments' ? 'Testing each situation separately…' : review === 'sequence' ? 'Playing the sequence one turn at a time…' : review === 'character' ? 'Testing five situations with Short and full profiles…' : review === 'brainstorm' ? 'Finding three ways in…' : review === 'play' ? 'Trying three responses to the opening…' : 'Paige is writing…', 'pg-working');
+    const working = el('p', review === 'recap' ? 'Getting the short version…' : review === 'moments' ? 'Testing each situation separately…' : review === 'sequence' ? 'Playing the sequence one turn at a time…' : review === 'character' ? 'Testing five situations with Short and full profiles…' : review === 'brainstorm' ? 'Finding three ways in…' : review === 'play' ? 'Trying three responses to the opening…' : 'Paige is writing…', 'pg-working');
     working.insertAdjacentHTML('afterbegin', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20l1-4L16 5l3 3L8 19z"/><path d="M14 7l3 3"/></svg>');
     node.append(working);
     const room = el('div'); room.style.height = `${log.clientHeight}px`; room.setAttribute('aria-hidden', 'true');
@@ -1735,7 +1767,8 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
       });
       session = result.session;
       if (picture) { const saved = [...session.turns].reverse().find(t => t.role === 'user')?.picture; if (saved) pictureUrls.set(saved.id, picture.url); }
-      if (result.cutOff) notify('Paige got cut off before she finished. Ask her to finish, or press Retry.');
+      if (result.session.turns.at(-1)?.cut?.why === 'timeout') notify('Paige reached the five-minute limit. Completed pieces were kept.');
+      else if (result.cutOff) notify('Paige’s reply was cut short. Completed pieces were kept.');
       else if (result.stopped) notify('Stopped. What she wrote so far is kept.');
     } catch (e) {
       notify(e instanceof Error ? e.message : 'Paige didn’t answer.', true);
@@ -1830,7 +1863,8 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
         }
       } else {
         if (turn.review) {
-          const label = turn.review === 'moments' ? 'Independent moments · ' + (turn.playLabel || 'Simulation')
+          const label = turn.review === 'recap' ? 'Short version · notebook unchanged'
+            : turn.review === 'moments' ? 'Independent moments · ' + (turn.playLabel || 'Simulation')
             : turn.review === 'sequence' ? 'Sequence · ' + (turn.playLabel || 'Simulation')
             : turn.review === 'character' ? 'Short vs full · ' + (turn.playLabel || 'Simulation')
             : turn.review === 'brainstorm' ? 'Brainstorm · notebook unchanged'
@@ -1839,7 +1873,9 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
           node.append(el('div', label, 'pg-dry-chip'));
         }
         if (turn.testReport) node.append(el('div', (turn.incomplete ? 'Incomplete evidence · ' : '') + turn.testReport, 'pg-note pg-report'));
-        message(node, turn.content);
+        const cardChanges = turn.saved?.filter(line => !/^(?:Added|Updated) notes:/i.test(line)) ?? [];
+        const savedNotes = cardChanges.length < (turn.saved?.length ?? 0);
+        message(node, turn.content, false, savedNotes);
         if (turn.review === 'character' && !turn.cut && !turn.incomplete) {
           const target = session!.blocks.find(b => b.id === turn.targetId);
           const cues = suggestedCues(turn.content);
@@ -1855,9 +1891,29 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
             node.append(offer);
           }
         }
-        if (turn.saved?.length) node.append(el('div', turn.saved.join(', ') + (session!.card && turn.at > session!.card.savedAt ? '. Saved to notebook — not on the card yet.' : '. Saved to notebook.'), 'pg-saved'));
+        if (turn.saved?.length) {
+          const saved = el('div', undefined, 'pg-saved');
+          if (cardChanges.length) {
+            const pending = session!.card && turn.at > session!.card.savedAt;
+            saved.append(cardChanges.join(', ') + (pending ? '. Card update pending. ' : '. Saved to notebook. '));
+          }
+          if (savedNotes) {
+            const go = el('button', 'View Paige’s notes', 'pg-btn pg-btn-sm');
+            go.type = 'button';
+            go.onclick = () => { show('sheet'); selectNotebook(true); };
+            saved.append(go);
+          }
+          node.append(saved);
+        }
         if (turn.usage && !turn.testReport) node.append(el('div', usageLine(turn.usage), 'pg-usage'));
-        if (turn.cut) node.append(cutNote(turn.cut, index === lastSaved));
+        if (turn.cut) node.append(cutNote(turn.cut, index === lastSaved && !turn.review));
+        if (index === lastSaved && index > 0 && turn.review !== 'recap' && (turn.cut || reviewText(turn.content).length > 600)) {
+          const recap = el('button', 'Short version · 1 Paige call', 'pg-btn pg-btn-sm pg-recap');
+          recap.type = 'button';
+          recap.title = 'Summarize just this reply. Your notebook stays unchanged.';
+          recap.onclick = () => runCheck('recap', REVIEWS.recap);
+          node.append(recap);
+        }
         turn.remember?.forEach((line, i) => { if (line.state !== 'skipped') node.append(rememberNote(turn.at, i, line)); });
         if (index === lastSaved && Date.now() - turn.at < 4000) node.querySelectorAll('.pg-card').forEach(t => t.classList.add('pg-new'));
       }
@@ -1899,12 +1955,16 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
   function cutNote(cut: NonNullable<Session['turns'][number]['cut']>, latest: boolean): HTMLElement {
     const note = el('div', undefined, 'pg-cut'); note.setAttribute('role', 'note');
     const lost = cut.lost ? ` “${cut.lost}” never made it into your notebook.` : '';
-    note.append(el('span', cut.why === 'stopped'
-      ? `You stopped this reply, so it isn’t finished.${lost}`
-      : `Paige got cut off here before she finished${cut.why === 'length' ? ' (the reply hit the length limit)' : ''}.${lost} Don’t save the card yet.`));
+    const reason = {
+      stopped: 'This reply stopped before it finished.',
+      timeout: 'Paige reached the five-minute time limit.',
+      length: 'The reply hit the model’s length limit.',
+      unfinished: 'The reply ended inside a notebook piece.',
+    }[cut.why];
+    note.append(el('span', reason + lost));
     if (latest) {
       const finish = el('button', 'Ask her to finish', 'pg-btn pg-btn-sm'); finish.type = 'button';
-      finish.addEventListener('click', () => void sendText('You got cut off. Pick up where you stopped and finish the rest, writing out any piece that didn’t make it in full.'));
+      finish.addEventListener('click', () => void sendText('Finish only what was missing from your last reply. Give me the takeaway in plain language and at most one question. Write any unfinished piece in full. Skip anything already saved.'));
       note.append(finish);
     }
     return note;
@@ -2180,10 +2240,12 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
   function renderSheet() {
     if (ideasSession !== session?.id) {
       ideasSession = session?.id;
+      selectNotebook(false);
       clearIdeas(); showIdeas(false);
     }
-    const open = new Set([...pieces.querySelectorAll<HTMLDetailsElement>('details[open]')].map(d => d.dataset.id));
+    const open = new Set([...sheetScroll.querySelectorAll<HTMLDetailsElement>('details[data-id][open]')].map(d => d.dataset.id));
     pieces.replaceChildren();
+    notePieces.replaceChildren();
     editor.draw(session);
     continuity.draw(session ?? undefined);
     const currentKey = [session?.id, session?.source?.characterId, !!session?.retheme?.applied].join('|');
@@ -2196,14 +2258,16 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     const blocks = session?.blocks ?? [];
     const narratorCard = blocks.some(b => b.type === 'Narrator');
     loadChoices();
-    if (!blocks.some(b => !isDecisions(b) && !isContinuity(b))) pieces.append(el('p', 'No dossiers pinned yet. Every piece Paige finishes lands here ready to inspect or edit.', 'pg-empty'));
+    const privateCount = blocks.filter(b => b.type === 'Notes').length;
+    noteTab.textContent = privateCount ? 'Paige’s notes (' + privateCount + ')' : 'Paige’s notes';
+    if (!blocks.some(b => b.type !== 'Notes')) pieces.append(el('p', 'No dossiers pinned yet. Every piece Paige finishes lands here ready to inspect or edit.', 'pg-empty'));
     for (const type of TYPE_ORDER) {
       const group = blocks.filter(b => b.type === type && !isDecisions(b) && !isContinuity(b));
       if (!group.length) continue;
       const section = el('div', undefined, 'pg-group');
       section.append(el('h3', type === 'First message' ? 'First messages' : type === 'History' ? 'History' : type === 'Persona' ? 'Your persona' : `${type}${group.length > 1 && type !== 'Notes' ? 's' : ''}`));
       for (const block of group) { const node = piece(block, narratorCard); node.dataset.id = block.id; if (open.has(block.id)) node.open = true; section.append(node); }
-      pieces.append(section);
+      (type === 'Notes' ? notePieces : pieces).append(section);
     }
 
     // Update live Story Board + Make meter
@@ -2230,10 +2294,9 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
       : 'Builds your card from these dossiers: the main character goes in the description, the scenario in the scenario field, and everyone and everything else in the card’s lorebook. Kept first messages become the greetings.';
     makeButton.textContent = fixing ? (copyBox.checked ? 'Save the copy' : `Update “${fixing.name}”`) : session?.card ? `Update “${session.card.name}”` : 'Make my card';
     renderFixBar();
-    renderUnsaved(blocks);
     renderCardPics();
     resendButton.hidden = !session?.card;
-    const count = blocks.filter(b => b.type !== 'First message').length;
+    const count = blocks.filter(b => b.type !== 'First message' && b.type !== 'Notes').length;
     tabButtons.sheet.textContent = count ? `Notebook (${count})` : 'Notebook';
 
     // Show subtle indicator dot on Board tab when cast/map pieces exist
@@ -2244,9 +2307,10 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
 
   function renderUnsaved(blocks: Block[]) {
     const lines: string[] = [];
-    const last = [...(session?.turns ?? [])].reverse().find(t => t.role === 'assistant');
-    const warn = !!last?.cut && last.cut.why !== 'stopped';
-    if (warn) lines.push('Paige’s last reply was cut off, so the notebook may be missing pieces. Ask her to finish in the chat first.');
+    const last = [...(session?.turns ?? [])].reverse().find(t => t.role === 'assistant' && !t.review);
+    const warn = !!last?.cut && (!!last.cut.lost || last.cut.why !== 'stopped');
+    if (dirty || continuity.dirty) lines.push('Save or cancel your changes in Paige’s notes first.');
+    if (warn) lines.push('A reply ended early. Check for any missing pieces before saving.');
     const cardPieces = blocks.filter(b => !NOTE_TYPES.includes(b.type));
     const pendingBlocks = session?.source ? cardPieces.filter(changed) : session?.card ? cardPieces.filter(b => b.updatedAt > session!.card!.savedAt) : [];
     if (pendingBlocks.length) lines.push(`Not on the card yet: ${pendingBlocks.map(b => b.name || b.type).join(', ')}.`);
@@ -2257,6 +2321,7 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
   function update() {
     const working = busy || remoteBusy;
     continuity.update(working, dirty);
+    renderUnsaved(session?.blocks ?? []);
     editor.update(working || dirty || continuity.dirty);
     copyBox.disabled = working;
     ideaStart.disabled = working;
@@ -2275,8 +2340,10 @@ export function setup(ctx: SpindleFrontendContext, options: { castPollMs?: numbe
     const count = retry?.moments ? retry.moments.length : retry?.sequence ? storyCalls(retry.sequence) : retry?.review === 'character' ? 2 : retry?.review === 'play' ? 1 : 0;
     retryButton.textContent = count ? '↻ Retry (' + count + ' story + 1 review)' : '↻ Retry';
     retryButton.disabled = working || continuity.dirty || !retry;
+    const recap = log.querySelector<HTMLButtonElement>('.pg-recap');
+    if (recap) recap.disabled = working;
     modeButtons.forEach((b, i) => b.setAttribute('aria-pressed', String((session?.mode ?? 'full') === (['full', 'quick'] as Mode[])[i])));
-    makeButton.disabled = working || continuity.dirty || (!session?.source && !session?.blocks.some(b => b.type !== 'First message' && b.type !== 'Notes'));
+    makeButton.disabled = working || dirty || continuity.dirty || (!session?.source && !session?.blocks.some(b => b.type !== 'First message' && b.type !== 'Notes'));
     bringButton.disabled = working; readBox.disabled = working; chatPick.disabled = working;
     resendButton.disabled = working || !!castTimer; saveSettings.disabled = working; startOver.disabled = working; saveBackup.disabled = working; loadBackup.disabled = working; confirmLoad.disabled = working;
   }

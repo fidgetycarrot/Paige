@@ -36,7 +36,7 @@ export interface Turn {
   /** Tokens this reply cost, as the provider reported them: in (of which cached, when it says) and out. */
   usage?: { in: number; out: number; cached?: number };
   /** Set when the reply ended before Paige finished: hit the length limit, was stopped, or broke off inside a piece. */
-  cut?: { why: 'length' | 'stopped' | 'unfinished'; finish: string; lost?: string };
+  cut?: { why: 'length' | 'stopped' | 'timeout' | 'unfinished'; finish: string; lost?: string };
   /** Lines Paige suggested adding to the about-me note, and what the user chose. */
   remember?: { text: string; state: 'open' | 'added' | 'skipped' }[];
   /** A picture sent with this message. The model sees it once, with this message; it's kept in Paige's storage. */

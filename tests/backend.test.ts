@@ -8,7 +8,8 @@ import type { EditorResult } from '../src/retheme-view';
 const allText = (ms: { content: unknown }[]) => ms.map(m => typeof m.content === 'string' ? m.content : (m.content as { text?: string }[]).map(p => p.text ?? '').join('\n')).join('\n');
 
 /** Just enough of the host for Paige's backend: storage, one connection, streaming replies, cards, lorebooks, personas, the shared pool. */
-function fakeHost(replies: string[], lumicast = true, denied: string[] = []) {
+function fakeHost(replies: string[], lumicast = true, denied: string[] = [],
+  stream?: (signal: AbortSignal) => AsyncGenerator<unknown>) {
   const store = new Map<string, unknown>();
   const sent: Record<string, unknown>[] = [];
   let listener: (payload: unknown, userId?: string, session?: string) => void = () => {};
@@ -56,6 +57,7 @@ function fakeHost(replies: string[], lumicast = true, denied: string[] = []) {
       }),
       rawStream: async function* (request: unknown) {
         requests.push(request);
+        if (stream) { yield* stream((request as { signal: AbortSignal }).signal); return; }
         const text = replies.shift() ?? 'ok';
         for (const part of text.match(/[\s\S]{1,20}/g)!) yield { type: 'token', token: part };
         yield { type: 'done', content: text, finish_reason: 'stop', usage: { prompt_tokens: 41000, completion_tokens: 1200, total_tokens: 42200, prompt_tokens_details: { cached_tokens: 38000 } } };
@@ -859,4 +861,92 @@ test('moments use the story preset, withhold expectations, preserve inputs on ba
   await host.call('retry', { playContext: { source: 'none' } });
   expect(host.raws).toHaveLength(4);
   expect(host.requests).toHaveLength(2);
+});
+
+test('brief chat keeps complete long dossiers and puts the style reminder after verbose history', async () => {
+  const full = 'Name: Vera\n## Drive\nWants: A seat.\n' + 'Detailed prose. '.repeat(500) + 'LAST_DETAIL';
+  const host = fakeHost(['A long reply. '.repeat(150), 'One change.\n~~~\nMain character\n' + full + '\n~~~']);
+  await host.call('saveSettings', { connectionId: 'c1', perspective: '1st' });
+  await host.call('send', { text: 'Review my character.' });
+  const { session } = await host.call<{ session: Session }>('send', { text: 'Write the dossier.' });
+  expect(session.blocks[0].body).toBe(full);
+  const request = host.requests[1] as { messages: { content: string }[]; parameters: { max_tokens: number } };
+  expect(request.parameters.max_tokens).toBe(16000);
+  expect(request.messages.at(-1)?.content).toContain('under 70 words of chat');
+  expect(request.messages.at(-1)?.content).toContain('Write every required piece in full');
+  expect(request.messages.at(-1)?.content).toContain('detailed explanation');
+});
+
+test('Short version sends only the previous reply and remains read-only through retry', async () => {
+  const host = fakeHost(['A short answer.\n~~~\nNotes\nName: Continuity\nWRONG\n~~~', 'Recap again.']);
+  await host.call('saveSettings', { connectionId: 'c1', perspective: '1st', aboutMe: 'ABOUT_ONLY' });
+  const draft = await host.call<Session>('importSession', { backup: {
+    version: 1, id: 'old', blocks: [{ id: 'n', type: 'Notes', name: 'Continuity', body: 'PRIVATE_BASELINE' }],
+    turns: [{ role: 'user', content: 'OLDER_CHAT' }, { role: 'assistant', content: 'ONLY_REPLY', cut: { why: 'stopped' } }],
+  } });
+  const { session } = await host.call<{ session: Session }>('send', { text: 'Give me the short version', review: 'recap' });
+  expect(session.blocks).toEqual(draft.blocks);
+  expect(session.turns.at(-1)?.content).toBe('A short answer.');
+  expect(session.turns[1].cut?.why).toBe('stopped');
+  await host.call('retry');
+  expect(host.raws).toHaveLength(0);
+  expect(host.requests).toHaveLength(2);
+  for (const request of host.requests) {
+    const messages = (request as { messages: { content: string }[] }).messages;
+    expect(messages).toHaveLength(2);
+    expect(JSON.parse(messages[1].content)).toEqual({ interrupted: true, reply: 'ONLY_REPLY' });
+    expect(JSON.stringify(messages)).not.toMatch(/OLDER_CHAT|PRIVATE_BASELINE|ABOUT_ONLY|WRONG/);
+  }
+});
+
+test('timeout, manual Stop and provider length cutoffs keep distinct reasons and completed notes', async () => {
+  for (const cause of ['timeout', 'stopped', 'length', 'empty timeout'] as const) {
+    const original = globalThis.setTimeout;
+    let expire: (() => void) | undefined;
+    const host = fakeHost([], true, [], async function* (signal) {
+      if (cause !== 'empty timeout') yield { type: 'token', token: '~~~\nNotes\nName: Continuity\nFirst meeting.\n~~~\nMore' };
+      if (cause === 'length') { yield { type: 'done', finish_reason: 'length' }; return; }
+      if (cause === 'stopped') await host.call('stop');
+      else expire!();
+      if (cause !== 'stopped') throw signal.reason;
+    });
+    await host.call('saveSettings', { connectionId: 'c1', perspective: '1st' });
+    // Trigger only the backend deadline, without sleeping or touching host polling.
+    globalThis.setTimeout = ((fn: () => void, ms: number, ...args: unknown[]) => {
+      if (ms === 300_000) expire = fn;
+      return original(fn, ms, ...args);
+    }) as typeof setTimeout;
+    try {
+      const pending = host.call<{ session: Session; stopped: boolean; cutOff: boolean }>('send', { text: 'Read it.' });
+      if (cause === 'empty timeout') {
+        await expect(pending).rejects.toThrow('five-minute');
+        continue;
+      }
+      const { session, stopped, cutOff } = await pending;
+      expect(stopped).toBe(cause === 'stopped');
+      expect(cutOff).toBe(!stopped);
+      expect(session.blocks[0].name).toBe('Continuity');
+      expect(session.turns.at(-1)?.cut?.why).toBe(cause);
+      const restored = await host.call<Session>('importSession', { backup: session });
+      expect(restored.turns.at(-1)?.cut?.why).toBe(cause);
+    } finally {
+      globalThis.setTimeout = original;
+    }
+  }
+});
+
+test('Paige’s notes carry forward only the current version and stay out of playable content', async () => {
+  const first = 'Takeaway.\n~~~\nNotes\nName: Findings\nOLD_GUESS\n~~~\n~~~\nMain character\nName: Vera\nFULL_DOSSIER\n~~~';
+  const host = fakeHost([first, 'Updated.\n~~~Notes\nName: Findings\nNEW_QUESTION\n~~~', 'OK']);
+  await host.call('saveSettings', { connectionId: 'c1', perspective: '1st' });
+  for (const text of ['Start', 'Correct the note', 'Continue']) await host.call('send', { text });
+  const prompt = allText((host.requests[2] as { messages: { content: string }[] }).messages);
+  expect(prompt).toContain('Paige’s notes (authoring only');
+  expect(prompt).not.toContain('OLD_GUESS');
+  expect(prompt.match(/NEW_QUESTION/g)).toHaveLength(1);
+  expect(prompt).toContain('Takeaway.');
+  expect(prompt).toContain('FULL_DOSSIER');
+  await host.call('makeCard', { name: 'Vera', sendLooks: false });
+  expect(JSON.stringify([...host.characters.values(), ...host.entries.values()])).not.toMatch(/NEW_QUESTION|OLD_GUESS/);
+  expect(JSON.stringify(host.store.get('session.json'))).toContain('NEW_QUESTION');
 });

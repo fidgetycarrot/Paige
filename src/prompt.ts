@@ -264,16 +264,16 @@ export function sheetText(blocks: Block[], fixing = false, audit = false): strin
   const firsts = blocks.filter(b => b.type === 'First message');
   if (!pieces.length && !firsts.length) return '### The notebook\n(empty so far)';
   // Keep the starting state ahead of large dossiers, even on long-running projects.
-  const priority = (b: Block) => isContinuity(b) ? 2 : isDecisions(b) ? 1 : 0;
+  const priority = (b: Block) => isContinuity(b) ? 3 : isDecisions(b) ? 2 : b.type === 'Notes' ? 1 : 0;
   pieces.sort((a, b) => priority(b) - priority(a));
   const kept = firsts.filter(b => b.keep !== false);
   const shown = [...pieces, ...kept];
-  const full: string[] = [], short: string[] = [];
+  const full: string[] = [], privateNotes: string[] = [], short: string[] = [];
   let used = 0;
   for (const block of shown) {
     const index = block.type === 'First message' ? kept.indexOf(block) : -1;
     const text = (index < 0 ? '' : openingName(block, index) + '\n') + fence(block);
-    if (used + text.length <= (audit ? 2 * SHEET_BUDGET : SHEET_BUDGET)) { full.push(text); used += text.length; }
+    if (used + text.length <= (audit ? 2 * SHEET_BUDGET : SHEET_BUDGET)) { (block.type === 'Notes' ? privateNotes : full).push(text); used += text.length; }
     else short.push(`- ${block.type}: ${block.name} — ${block.body.replace(/^Name:.*\n?/im, '').trim().split('\n')[0].slice(0, 100)}`);
   }
   const check = castCheck(blocks);
@@ -282,6 +282,7 @@ export function sheetText(blocks: Block[], fixing = false, audit = false): strin
     ...(pieces.some(b => !NOTE_TYPES.includes(b.type)) ? [`Card size: ${sizeLine(cardSize(blocks))} (rough tokens the story model reads each turn).`] : []),
     ...(check ? [`Cast check: ${castLine(check)}`] : []),
     boardSummaryText(blocks),
+    ...(privateNotes.length ? ['### Paige’s notes (authoring only, never exported). Proposals and open questions are not established facts.', ...privateNotes, '### Card pieces'] : []),
     ...full,
     ...(short.length ? [`More pieces, too many to show in full (names and first lines only; ask {{user}} to paste one if you need it):\n${short.join('\n')}`] : []),
     ...(!fixing && firsts.length ? [`First messages saved so far: ${firsts.length}. Only kept openings are shown. Check each as a separate start.`] : []),
@@ -303,7 +304,7 @@ The card is "${card}". All of its pieces are in the notebook below, as they are 
 - If {{user}} pasted a PLAN FOR PAIGE for this card, skip the intake questions: the plan is the target, worked out with a planner already. Don't ask what went wrong in play or what they wanted from it. Restate the plan against the card, follow the plan rules in your craft notes, and size the fix from there.
 
 #### Fix phase 2: Diagnosis
-- Find causes, not symptoms. For each problem: what happened in play, which piece (or missing piece) made the model do it, and why. Mark each point as on the card, seen in play (or in what the model sees), or predicted, so a guess never sounds like a finding. "The villain died early" is a symptom; "her whole job ends at the landing pad and nothing in the card says what comes after" is a cause.
+- Check each cause before reporting the most important one. For each problem assess what happened in play, which piece (or missing piece) made the model do it, and why. Mark each reported point as on the card, seen in play (or in what the model sees), or predicted, so a guess never sounds like a finding. "The villain died early" is a symptom; "her whole job ends at the landing pad and nothing in the card says what comes after" is a cause.
 - Common problems and where they usually come from:
   - Two characters blur together, or sound alike: their voices and habits aren't distinct enough; each needs its own speech and its own example lines.
   - One trait takes over (the shy one is only ever shy): the trait is written as an adjective, not as behavior with range; give it triggers and other moods.
@@ -468,6 +469,14 @@ ${note.trim()}
 ${rules}`;
 }
 
+// Put this after the conversation so an old, verbose session doesn't set the style.
+// Never restrict the token budget for a dossier to shorten its cover message.
+const CHAT_STYLE = `### Talking to the player
+Give the answer first, in plain language. Use 1–3 short sentences. Aim for under 70 words of chat. Keep Paige’s voice. Skip stage directions, recaps, checklists and the tour of your process.
+Do the full check even when the player asks you to inspect everything. Group related problems. Say what matters, recommend one fix and ask at most one question if a decision is actually needed. Label uncertainty.
+Put the takeaway or question before any long blocks. In Paige’s notes keep durable facts in Decisions and Continuity. For complex repairs you may also maintain one Notes block with Name: Findings for concrete evidence, proposed fixes, open questions and test results worth carrying forward. Mark proposals as unconfirmed. Keep as much useful detail there as needed. No diary, repeated evidence, or running commentary. Update only changed notes in full. Never duplicate their contents in chat. Ask one question at a time, never a questionnaire. Wait for the answer before moving on.
+This brevity applies only to conversation. Write every required piece in full, including conditions, explicit details, voice, examples, openings and working fields. If the player asks for a detailed explanation, expand on that subject for that turn.`;
+
 export function buildMessages(input: { audit?: boolean; review?: string; mode: Mode; blocks: Block[]; turns: ChatTurn[]; userName?: string; fixing?: string; roleplay?: string; perspective?: string; aboutMe?: string; cache?: '5m' | '1h' }): PromptMessage[] {
   // Trim the oldest turns to the budget, but only in steps of TRIM_STEP turns, always keeping more rather than less:
   // that way the start of the chat stays the same for several replies and the provider can keep it cached.
@@ -515,6 +524,6 @@ export function buildMessages(input: { audit?: boolean; review?: string; mode: M
     parts[parts.length - 1].cache_control = mark();
     messages[before] = { ...messages[before], content: parts };
   }
-  messages.push({ role: 'system', content: input.review ?? CARD.post_history_instructions + '\n- Finished blocks use the app\'s format: type label alone on the first line inside the code fence.' });
+  messages.push({ role: 'system', content: input.review ?? [CARD.post_history_instructions, '- Finished blocks use the app\'s format: type label alone on the first line inside the code fence.', CHAT_STYLE].join('\n') });
   return messages;
 }

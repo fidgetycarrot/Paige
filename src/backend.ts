@@ -8,7 +8,7 @@ import { CHARACTER_SYSTEM, SEQUENCE_SYSTEM, PROBES, OPENINGS, OPENING_RULES, typ
 import { presetTrial, type PlayPreview } from './playtest';
 import { isReview, opening, PLAY_SYSTEM, reviewRules, reviewText } from './review';
 import type { SpindleAPI, GenerationRequestDTO } from 'lumiverse-spindle-types';
-import { longContent, paired, suggestedCues, sections, isDecisions, BLOCK_TYPES, lookHash, PAIR_NOTE, type EntryPlan, looksFrom, lookStatus, parseBlocks, planCard, rememberLines, unfinishedPiece, upsertBlocks, type Block, type BlockType, type Mode } from './blocks';
+import { longContent, paired, suggestedCues, sections, isDecisions, BLOCK_TYPES, lookHash, PAIR_NOTE, type EntryPlan, looksFrom, lookStatus, parseBlocks, planCard, withoutSavedNotes, rememberLines, unfinishedPiece, upsertBlocks, type Block, type BlockType, type Mode } from './blocks';
 import { buildMessages, fixGreeting, greeting, roleplayText } from './prompt';
 import { cardToBlocks, planFix, type CardIn, type CardSource, type EntryIn } from './fix';
 import { generationError, ModelRequestError } from './errors';
@@ -94,7 +94,7 @@ function readSession(value: unknown): Session | null {
   if (v.version !== 1 || typeof v.id !== 'string' || !Array.isArray(v.turns) || !Array.isArray(v.blocks)) return null;
   const cutOf = (v: unknown): Pick<Turn, 'cut'> => {
     const c = record(v);
-    if (!['length', 'stopped', 'unfinished'].includes(String(c.why))) return {};
+    if (!['length', 'stopped', 'timeout', 'unfinished'].includes(String(c.why))) return {};
     return { cut: { why: c.why as NonNullable<Turn['cut']>['why'], finish: String(c.finish ?? '').slice(0, 60), ...(typeof c.lost === 'string' ? { lost: c.lost.slice(0, 120) } : {}) } };
   };
   const rememberOf = (v: unknown): Pick<Turn, 'remember'> => {
@@ -150,6 +150,16 @@ function readSession(value: unknown): Session | null {
     ...(typeof rp.chatId === 'string' ? { roleplay: { on: rp.on === true, chatId: rp.chatId, chatName: String(rp.chatName ?? ''), ...(REACHES.includes(rp.reach as Reach) ? { reach: rp.reach as Reach } : {}) } } : {}),
     ...(typeof card.characterId === 'string' ? { card: { characterId: card.characterId, worldBookId: String(card.worldBookId ?? ''), personaId: typeof card.personaId === 'string' ? card.personaId : undefined, name: String(card.name ?? ''), savedAt: Number(card.savedAt) || 0 } } : {}),
   };
+}
+
+function startDeadline(controller: AbortController) {
+  return setTimeout(() => controller.abort(new DOMException('Paige reached the five-minute time limit.', 'TimeoutError')), 300_000);
+}
+
+function checkRunning(signal: AbortSignal) {
+  if (!signal.aborted) return;
+  if (signal.reason?.name === 'TimeoutError') throw new Error('Paige reached the five-minute time limit. Try a smaller request.');
+  throw Object.assign(new Error('Stopped.'), { name: 'AbortError' });
 }
 
 export function setupBackend(api: SpindleAPI) {
@@ -334,11 +344,9 @@ export function setupBackend(api: SpindleAPI) {
         if (!api.permissions.has('generation')) throw new Error('Grant Paige the generation permission in Extensions.');
         state.job = new AbortController();
         const controller = state.job;
-        const timer = setTimeout(() => controller.abort(), 300000);
+        const timer = startDeadline(controller);
         broadcast();
-        const check = () => {
-          if (controller.signal.aborted) throw Object.assign(new Error('Stopped.'), { name: 'AbortError' });
-        };
+        const check = () => checkRunning(controller.signal);
         let storyCalls = 0,
           reported = 0,
           total: Turn['usage'],
@@ -680,7 +688,11 @@ export function setupBackend(api: SpindleAPI) {
         if (review === 'play' && targetId && target?.type !== 'First message') throw new Error('That opening is gone. Pick another one.');
         const selected = target ? { targetId: target.id, targetUpdatedAt: target.updatedAt } : {};
         if (review !== undefined && !isReview(review)) throw new Error('Unknown Paige review.');
-        if (review && review !== 'brainstorm' && !current.blocks.some(b => b.type !== 'Notes')) throw new Error('The notebook needs a piece first.');
+        // Summarize only the last reply. Never resend the entire notebook or rerun a playtest.
+        const beforeRequest = r.action === 'retry' && lastUser ? current.turns.indexOf(lastUser) : current.turns.length;
+        const recap = review === 'recap' ? current.turns[beforeRequest - 1] : undefined;
+        if (review === 'recap' && (recap?.role !== 'assistant' || recap.review === 'recap')) throw new Error('There is no reply to summarize.');
+        if (review && !recap && review !== 'brainstorm' && !current.blocks.some(b => b.type !== 'Notes')) throw new Error('The notebook needs a piece first.');
         if (review && (input.picture || input.dryRun)) throw new Error('Paige takes pictures and dry runs separately from reviews.');
         if (review === 'learn' && (!current.source || !current.roleplay?.on)) throw new Error('Bring a card and enable roleplay reading first.');
         if (r.action === 'send') {
@@ -719,7 +731,7 @@ export function setupBackend(api: SpindleAPI) {
         await persist(); broadcast();
         const controller = new AbortController();
         state.job = controller;
-        const timer = setTimeout(() => controller.abort(), 300_000);
+        const timer = startDeadline(controller);
         let written = '';
         try {
           let samples = '', playLabel = '', withPreset = false, simulationUsage: Turn['usage'];
@@ -741,9 +753,7 @@ export function setupBackend(api: SpindleAPI) {
             if (!scene.trim()) throw new Error('The playtest needs a character, a scenario or a kept greeting.');
             if (scene.length > 90000) throw new Error('This test exceeds 90,000 characters. Shorten the active entries before playtesting.');
             const { story, messages, parameters, preview } = await preparePlay(settings, blocks, test, scenarios?.template);
-            const checkStop = () => {
-              if (controller.signal.aborted) throw Object.assign(new Error('Stopped.'), { name: 'AbortError' });
-            };
+            const checkStop = () => checkRunning(controller.signal);
             withPreset = preview.blocks.length > 0;
             const hypothetical = person && (!sequence || sequence.mode === 'compare') && !paired(person, blocks.some(b => b.type === 'Narrator'));
             playLabel = [target?.name, hypothetical && 'hypothetical Short', preview.label, ...preview.warnings].filter(Boolean).join(' · ');
@@ -786,8 +796,8 @@ export function setupBackend(api: SpindleAPI) {
             }
             checkStop();
           }
-          const turns = await withPicture(current.turns);
-          if (controller.signal.aborted) throw Object.assign(new Error('Stopped.'), { name: 'AbortError' });
+          const turns = recap ? [] : await withPicture(current.turns);
+          checkRunning(controller.signal);
           // Samples go only to this review as user-level evidence, never into session history.
           const audit = review === 'continuity' || review === 'flexibility' || review === 'moments';
           if (audit) {
@@ -797,14 +807,17 @@ export function setupBackend(api: SpindleAPI) {
           if (samples) turns[turns.length - 1].content += `\n<samples>\n${samples}\n</samples>`;
           const request: GenerationRequestDTO & { provider: string; model: string } = {
             type: 'raw', connection_id: connection.id, provider: connection.provider, model: connection.model, userId,
-            messages: buildMessages({
+            messages: recap ? [
+              { role: 'system', content: reviewRules('recap', []) },
+              { role: 'user', content: JSON.stringify({ interrupted: !!recap.cut, reply: recap.content }) },
+            ] : buildMessages({
               review: review ? reviewRules(review, reviewBlocks, withPreset) : four ? OPENING_RULES : undefined,
               cache: cacheFor(connection.provider, connection.model), mode: current.mode, blocks: reviewBlocks, turns, audit,
               perspective: review ? undefined : await perspectiveFor(false).catch(() => perspectiveRule(FALLBACK_POV, 'default')),
               fixing: current.source?.name, aboutMe: settings.aboutMe,
               roleplay: (!review || review === 'learn') && current.roleplay?.on ? (await readRoleplay(current)).text : undefined,
             }),
-            parameters: { max_tokens: 16000 }, ...(thinkingFor(current, settings.thinking) ? { reasoning: { ...thinkingFor(current, settings.thinking)! } } : {}), signal: controller.signal,
+            parameters: { max_tokens: recap ? 1024 : 16000 }, ...(thinkingFor(current, settings.thinking) ? { reasoning: { ...thinkingFor(current, settings.thinking)! } } : {}), signal: controller.signal,
           };
           let reasoning = '', finish = '', usage: Turn['usage'];
           try {
@@ -826,8 +839,12 @@ export function setupBackend(api: SpindleAPI) {
               usage = readUsage(value.usage);
             }
           } catch (error) {
-            if (controller.signal.aborted && written.trim()) finish = 'stopped';
-            else { if (controller.signal.aborted) throw Object.assign(new Error('Stopped.'), { name: 'AbortError' }); throw generationError(error, connection.provider, connection.model, !!lastPicture(current.turns)); }
+            if (!controller.signal.aborted) throw generationError(error, connection.provider, connection.model, !recap && !!lastPicture(current.turns));
+          }
+          // Some providers close the stream quietly on abort, others throw.
+          if (controller.signal.aborted) {
+            if (!written.trim()) checkRunning(controller.signal);
+            finish = controller.signal.reason?.name === 'TimeoutError' ? 'timeout' : 'stopped';
           }
           if (!written.trim()) throw new ModelRequestError(reasoning ? 'The model only thought and never answered. Set Thinking to Off or Light under Settings, or try again.' : `The model sent back an empty reply (finish reason: ${finish || 'none given'}). Try again, or pick another connection.`);
           const testReport = calls ? [coverage, usageLine('Story', calls, reported, simulationUsage), usageLine('Paige', 1, usage ? 1 : 0, usage)].filter(Boolean).join('\n') : '';
@@ -840,14 +857,14 @@ export function setupBackend(api: SpindleAPI) {
           current.blocks = outcome.sheet;
           const saved = [...outcome.added.map(b => `Added ${b.type.toLowerCase()}: ${b.name}`), ...outcome.replaced.map(b => `Updated ${b.type.toLowerCase()}: ${b.name}`)];
           const lost = review ? null : unfinishedPiece(written);
-          const why = finish === 'stopped' ? 'stopped' : /length|max_tokens/i.test(finish) ? 'length' : lost ? 'unfinished' : null;
+          const why = finish === 'timeout' || finish === 'stopped' ? finish : /length|max_(?:output_)?tokens/i.test(finish) ? 'length' : lost ? 'unfinished' : null;
           const cut = why ? { why, finish: finish || 'none given', ...(lost ? { lost } : {}) } as const : undefined;
           const known = state.settings!.aboutMe.split('\n').map(l => l.replace(/^[-*•]\s*/, ''));
           const remember = (four || (review && review !== 'learn') ? [] : rememberLines(written)).filter(l => !known.some(k => sameLine(k, l))).slice(0, 1).map(text => ({ text, state: 'open' as const }));
           if (review) written = reviewText(written) || (review === 'brainstorm' ? 'No usable pitches came back. Try Retry.' : remember.length ? 'A possible preference for you to review.' : 'No review text came back. Your notebook is unchanged.');
           current.turns.push({ role: 'assistant', ...selected, ...(testReport ? { testReport } : {}), ...(incomplete ? { incomplete } : {}), ...(playLabel ? { playLabel } : {}), ...(review ? { review } : {}), content: written.trim(), at: Date.now(), ...(saved.length ? { saved } : {}), ...(cut ? { cut } : {}), ...(remember.length ? { remember } : {}), ...(usage ? { usage } : {}) });
           await persist();
-          return { session: current, stopped: why === 'stopped', cutOff: why === 'length' || why === 'unfinished' };
+          return { session: current, stopped: why === 'stopped', cutOff: !!why && why !== 'stopped' };
         } finally {
           clearTimeout(timer);
           state.job = undefined;
@@ -923,7 +940,7 @@ export function setupBackend(api: SpindleAPI) {
         return turns.map(t => ({
           role: t.role, content: t.role === 'assistant' && t.review && t.review !== 'brainstorm'
             ? '[Past review. Treat tests and proposed changes as hypothetical unless the player adopted them.]\n' + t.content
-            : t.content,
+            : t.role === 'assistant' && t.saved?.length ? withoutSavedNotes(t.content) : t.content,
           ...(t.picture ? { picture: t.picture === newest && data ? { data, mime: t.picture.mime } : 'seen' as const } : {}),
           ...(t.dryRun ? { dryRun: t === lastUser && report ? report : 'seen' as const } : {}),
         }));

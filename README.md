@@ -25,6 +25,12 @@ Give it these permissions: generation, characters, world_books, personas, preset
    - Your persona, if you made one with Paige, is created in Lumiverse.
    - Pressing it again later updates the same card instead of making a second one. Lorebook entries you added by hand stay.
 
+**Notebook → Card pieces** holds the playable material. **Paige’s notes** holds the starting state, decisions, board notes and any findings from a complex repair. Paige can record evidence and open questions there while you discuss one decision at a time. Edit the latest version there. The notes stay with this project, appear in backups and go to Paige for authoring. They stay out of exported cards and story simulations. Older notebooks use the same storage format and need no conversion. Review buttons remain read-only.
+
+**Short replies.** In either mode, Paige aims for one to three plain sentences and one decision at a time. She keeps established facts in the notebook. Ask for a detailed explanation whenever you want one. Dossiers, opening scenes and story simulations keep their full writing budget.
+
+**Short version** appears under the latest long or interrupted Paige reply. It makes one optional call on Paige’s connection with just that reply and whether it was interrupted. It leaves the notebook unchanged. The summary stays in chat. For new replies the panel distinguishes the five-minute time limit from a model length limit. Older stopped replies have no recorded cause. Finished pieces stay saved. **Retry** may roll back the last reply’s notebook edits before generating again.
+
 **Full screen & Full board** (top right, or **Full board** inside the Story Board header) opens Paige over the whole window. Pick **Side by side** (chat on the left, live Story Board or Notebook on the right), **Full board** (a full-window two-column war room with the big pinboard on the left and active pressure tracks + weight meter on the right, plus a **Show labels** toggle), or **Wide chat**. **Split view** / **Back to side panel** or Esc steps back. She remembers your layout.
 
 **Save a backup** in Settings downloads the whole chat and notebook as a file. **Load a backup** brings one back, and also takes Paige's own `session.json` from her storage folder. Whatever was open is kept in Paige's storage.
@@ -96,7 +102,7 @@ Cast, slimming and learning use one model call apiece. Retry repeats the whole c
 
 ### Starting state and continuity
 
-In **Notebook → Starting state**, keep a short account of what already happened, what happens for the first time in each opening, who knows what, and what could change later. For example, two regulars have been meeting at the ferry for months. The captain sees them together for the first time today. She can suspect a deal without knowing its terms. A later confrontation depends on what they say.
+In **Notebook → Paige’s notes → Starting state**, keep a short account of what already happened, what happens for the first time in each opening, who knows what, and what could change later. For example, two regulars have been meeting at the ferry for months. The captain sees them together for the first time today. She can suspect a deal without knowing its terms. A later confrontation depends on what they say.
 
 Paige is asked to maintain this note as decisions change. You can correct it directly or clear and save it. It travels with the notebook, backups and authoring requests. Paige excludes the note from card exports and story simulations. On an existing draft, start by recording the agreed facts. Saving the note leaves the playable text alone.
 
@@ -139,7 +145,7 @@ Each playtest and retry reads fresh saved settings. Paige uses Lumi’s same-ori
 
 This is a draft simulation. Paige builds the opening from your first kept greeting or scenario and estimates which entries fire using whole-word matches. She applies readable preset blocks, saved switches and other prompt variables, common sampler settings and a 1,800-token response cap. Lumi resolves remaining macros in a dry pass. Live history, Grimoire, recursive lore activation, sealed blocks, character tag filters and custom provider request bodies are outside the simulation. Chat-dependent macros and message placement can differ from live play.
 
-Open **Decisions for this card** to review or edit choices Paige records during the interview. **Keep the full cast when trimming** replaces suggestions to cut people with a reminder to keep them. Decisions stay in this session and its backup. Saving a card or a fix leaves them out of the story.
+In **Notebook → Paige’s notes**, open **Decisions for this card** to review or edit choices Paige records during the interview. **Keep the full cast when trimming** replaces suggestions to cut people with a reminder to keep them. Decisions stay in this session and its backup. Saving a card or a fix leaves them out of the story.
 
 Open **Story text preview** in a character or place dossier to see what Paige prepares for the story. A paired character’s Short can include a brief want and public behavior cues. Paige adds a first-name trigger when the name appears on its own in playable text and passes checks for titles and collisions. Check the trigger list for ambiguous names. Explicit aliases still work.
 

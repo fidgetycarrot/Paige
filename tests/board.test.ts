@@ -261,7 +261,15 @@ Jory Kett -> You : sign the manifest [want]
 
       // 2. Four tabs exist: Chat, Board, Notebook, Settings
       const tabs = [...root.querySelectorAll('[role="tab"]')].map(t => t.textContent?.trim());
-      expect(tabs).toEqual(['Chat', 'Board', 'Notebook (3)', 'Settings']);
+      expect(tabs).toEqual(['Chat', 'Board', 'Notebook (2)', 'Settings']);
+
+      const noteTab = root.querySelectorAll<HTMLButtonElement>('.pg-notebook-switch button')[1];
+      expect(noteTab.textContent).toBe('Paige’s notes (1)');
+      expect(root.querySelector('.pg-card-page .pg-group')?.textContent).not.toContain('How they fit');
+      expect(root.querySelector('.pg-private .pg-group')?.textContent).toContain('How they fit');
+      noteTab.click();
+      expect(root.querySelector<HTMLElement>('.pg-card-page')!.hidden).toBe(true);
+      expect(root.querySelector<HTMLElement>('.pg-private')!.hidden).toBe(false);
 
       // 3. Chat stream shows a compact Board pill instead of an inline SVG diagram
       expect(root.querySelector('.pg-log svg.pg-board-svg')).toBeNull();
@@ -289,6 +297,7 @@ Jory Kett -> You : sign the manifest [want]
 
       const sheetView = root.querySelector<HTMLElement>('#pg-sheet-view')!;
       expect(sheetView.hidden).toBe(false);
+      expect(sheetView.querySelector<HTMLElement>('.pg-card-page')!.hidden).toBe(false);
       expect(sheetView.querySelector('.pg-drive-card')?.textContent).toContain('ENGINE & DRIVE');
       expect(sheetView.querySelector('.pg-app-spec summary')?.textContent).toContain('Full picture spec');
 

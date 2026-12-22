@@ -60,6 +60,7 @@ export function listOf(value: string): string[] {
 export interface ParsedBlock { type: BlockType; name: string; body: string }
 
 /** Every labeled code block in a reply, in order. Unlabeled fences (sample lines, anything else) are left alone. */
+const CLOSED_FENCES = /(^|\n)[ \t]*(```+|~~~+)([^\n]*)\n([\s\S]*?)\n[ \t]*\2[ \t]*(?=\n|$)/g;
 const REMEMBER = /^[ \t]*[*_#]*[ \t]*remember[ \t]*[*_:]*[ \t]*$/i;
 /** Is this fenced piece a line Paige suggests remembering, rather than a notebook piece? */
 export function isRemember(info: string, body: string): boolean {
@@ -67,9 +68,8 @@ export function isRemember(info: string, body: string): boolean {
 }
 /** The lines Paige suggests adding to the about-me note, from finished Remember pieces. */
 export function rememberLines(reply: string): string[] {
-  const fences = /(^|\n)[ \t]*(```+|~~~+)([^\n]*)\n([\s\S]*?)\n[ \t]*\2[ \t]*(?=\n|$)/g;
   const lines: string[] = [];
-  for (const m of reply.matchAll(fences)) {
+  for (const m of reply.matchAll(CLOSED_FENCES)) {
     if (!isRemember(m[3], m[4])) continue;
     const body = m[3].trim() ? m[4] : m[4].replace(/^\s*[^\n]*\n?/, '');
     const line = body.replace(/\s+/g, ' ').replace(/^[-*•]\s*/, '').trim();
@@ -80,8 +80,7 @@ export function rememberLines(reply: string): string[] {
 
 /** A piece Paige started but never closed, because the reply ended first. Returns its first line, or null. */
 export function unfinishedPiece(reply: string): string | null {
-  const fences = /(^|\n)[ \t]*(```+|~~~+)([^\n]*)\n([\s\S]*?)\n[ \t]*\2[ \t]*(?=\n|$)/g;
-  const rest = reply.replace(fences, '\n');
+  const rest = reply.replace(CLOSED_FENCES, '\n');
   const open = /(^|\n)[ \t]*(```+|~~~+)([^\n]*)\n([\s\S]*)$/.exec(rest);
   if (!open) return null;
   const info = open[3].trim() || (open[4].split('\n').find(l => l.trim()) ?? '').trim();
@@ -91,8 +90,7 @@ export function unfinishedPiece(reply: string): string | null {
 
 export function parseBlocks(reply: string): ParsedBlock[] {
   const found: ParsedBlock[] = [];
-  const fences = /(^|\n)[ \t]*(```+|~~~+)([^\n]*)\n([\s\S]*?)\n[ \t]*\2[ \t]*(?=\n|$)/g;
-  for (const match of reply.matchAll(fences)) {
+  for (const match of reply.matchAll(CLOSED_FENCES)) {
     const info = match[3].trim();
     let content = match[4].replace(/\r/g, '');
     let type = info ? labelOf(info) : null;
@@ -117,6 +115,13 @@ export function parseBlocks(reply: string): ParsedBlock[] {
     found.push({ type, name: name.slice(0, 120) || (type === 'First message' ? '' : defaultNoteName), body });
   }
   return found;
+}
+
+// The current notebook supplies these notes once. Keep older copies in the
+// saved transcript for backups, but don't feed superseded facts back to Paige.
+export function withoutSavedNotes(reply: string): string {
+  return reply.replace(CLOSED_FENCES, (block, prefix) =>
+    parseBlocks(block)[0]?.type === 'Notes' ? prefix : block).trim() || '(Updated Paige’s notes.)';
 }
 
 const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
