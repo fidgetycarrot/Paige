@@ -516,7 +516,7 @@ function sessionPrefix(mode: Mode, imported: boolean): string {
   return prefix;
 }
 
-export function buildMessages(input: { audit?: boolean; review?: string; mode: Mode; blocks: Block[]; turns: ChatTurn[]; userName?: string; fixing?: string; roleplay?: string; perspective?: string; aboutMe?: string; cache?: '5m' | '1h' }): PromptMessage[] {
+export function buildMessages(input: { audit?: boolean; review?: string; mode: Mode; blocks: Block[]; turns: ChatTurn[]; userName?: string; fixing?: string; roleplay?: string; perspective?: string; aboutMe?: string; cache?: '5m' | '1h'; notebookLast?: boolean }): PromptMessage[] {
   const kept = chatHistory(input.turns);
   const imported = input.fixing !== undefined;
   const system = sessionPrefix(input.mode, imported) + '\n\n' + aboutMeText(input.aboutMe ?? '');
@@ -547,7 +547,10 @@ export function buildMessages(input: { audit?: boolean; review?: string; mode: M
   const evidence = [imported ? 'Imported card: ' + input.fixing : '',
     sheetText(input.blocks, imported || !!input.review, input.audit, input.mode === 'surprise')].filter(Boolean).join('\n\n');
   const notebook: Part = { type: 'text', text: `${evidence}\n\n(That's the notebook as it stands now. {{user}}'s newest message follows.)` };
-  if (messages[newest].role === 'user') messages[newest] = { role: 'user', content: [notebook, ...toParts(messages[newest].content)] };
+  // GPT models save the cache at the end of the newest user message and only reuse it if everything up to there comes back
+  // unchanged. So for them that message stays exactly as written, and the notebook goes after it with the reminders.
+  if (input.notebookLast) { if (messages[newest].role !== 'user') messages.push({ role: 'user', content: '(Continue.)' }); }
+  else if (messages[newest].role === 'user') messages[newest] = { role: 'user', content: [notebook, ...toParts(messages[newest].content)] };
   else messages.push({ role: 'user', content: [notebook] });
   const before = messages.length - 2;
   if (input.cache && before >= 1 && messages[before].role !== 'system') {
@@ -565,6 +568,7 @@ export function buildMessages(input: { audit?: boolean; review?: string; mode: M
     messages[1] = { role: 'user', content: [transcript, ...toParts(messages[1].content)] };
   }
   const task = input.review ?? [CARD.post_history_instructions, '- Finished blocks use the app\'s format: type label alone on the first line inside the code fence.', CHAT_STYLE, ...(input.mode === 'surprise' ? [SURPRISE_REMINDER] : [])].join('\n');
-  messages.push({ role: 'system', content: [input.perspective, task].filter(Boolean).join('\n') });
+  const late = input.notebookLast ? `${evidence}\n\n(That's the notebook as it stands now. Answer {{user}}'s newest message, just above it.)\n` : '';
+  messages.push({ role: 'system', content: [late, input.perspective, task].filter(Boolean).join('\n') });
   return messages;
 }

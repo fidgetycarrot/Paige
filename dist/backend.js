@@ -3488,7 +3488,10 @@ ${raw.dryRun}
   const notebook = { type: "text", text: `${evidence}
 
 (That's the notebook as it stands now. {{user}}'s newest message follows.)` };
-  if (messages[newest].role === "user")
+  if (input.notebookLast) {
+    if (messages[newest].role !== "user")
+      messages.push({ role: "user", content: "(Continue.)" });
+  } else if (messages[newest].role === "user")
     messages[newest] = { role: "user", content: [notebook, ...toParts(messages[newest].content)] };
   else
     messages.push({ role: "user", content: [notebook] });
@@ -3511,7 +3514,11 @@ ${raw.dryRun}
   }
   const task = input.review ?? [CARD.post_history_instructions, "- Finished blocks use the app's format: type label alone on the first line inside the code fence.", CHAT_STYLE, ...input.mode === "surprise" ? [SURPRISE_REMINDER] : []].join(`
 `);
-  messages.push({ role: "system", content: [input.perspective, task].filter(Boolean).join(`
+  const late = input.notebookLast ? `${evidence}
+
+(That's the notebook as it stands now. Answer {{user}}'s newest message, just above it.)
+` : "";
+  messages.push({ role: "system", content: [late, input.perspective, task].filter(Boolean).join(`
 `) });
   return messages;
 }
@@ -3787,6 +3794,7 @@ function writingOpeners(session) {
   const before = turns[turns.length - 2];
   return before?.role === "assistant" && /first messages?/i.test(before.content) && /\?\s*$/.test(before.content.trim());
 }
+var notebookLast = (model) => /(?:^|\/)(?:chatgpt|gpt)-/i.test(model);
 function cacheFor(provider, model) {
   if (!/claude|anthropic/i.test(model))
     return;
@@ -4759,6 +4767,7 @@ ${samples}
             ] : buildMessages({
               review: review ? reviewRules(review, reviewBlocks, withPreset) : four ? OPENING_RULES : undefined,
               cache: cacheFor(connection.provider, connection.model),
+              notebookLast: notebookLast(connection.model),
               mode: current.mode,
               blocks: reviewBlocks,
               turns,
@@ -4919,6 +4928,7 @@ ${samples}
         const messages = step.kind === "check" ? checkMessages(current.blocks) : buildMessages({
           review: task,
           cache: cacheFor(connection.provider, connection.model),
+          notebookLast: notebookLast(connection.model),
           mode: current.mode,
           blocks: current.blocks,
           turns: await withPicture(current.turns),
@@ -5336,6 +5346,7 @@ if (typeof spindle !== "undefined")
 export {
   cacheFor,
   freshSession,
+  notebookLast,
   readUsage,
   setupBackend,
   thinkingFor,

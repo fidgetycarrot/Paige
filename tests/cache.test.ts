@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { cacheFor, readUsage } from '../src/backend';
+import { cacheFor, notebookLast, readUsage } from '../src/backend';
 import { buildMessages, chatHistory, HISTORY_BUDGET } from '../src/prompt';
 import { withoutSavedPieces, type Block } from '../src/blocks';
 
@@ -160,5 +160,27 @@ describe('which connections cache, and reading what a reply cost', () => {
     expect(readUsage({ input_tokens: 5, output_tokens: 0, input_tokens_details: { cached_tokens: 4 } })).toEqual({ in: 5, out: 0, cached: 4 });
     expect(readUsage({ prompt_tokens: 10 })).toBeUndefined();
     expect(readUsage(undefined)).toBeUndefined();
+  });
+});
+
+describe('GPT models reuse the chat', () => {
+  const build = (turns: ReturnType<typeof chat>, sheet = blocks, extra = {}) => buildMessages({ mode: 'full', blocks: sheet, turns, notebookLast: true, ...extra });
+  test('everything up to the newest message comes back unchanged, even when the notebook changed', () => {
+    const turns = chat(8), first = build(turns);
+    const changed = [{ ...blocks[0], body: 'Name: Quillon Dask\nREWRITTEN', updatedAt: 2 }];
+    const next = build([...turns, { role: 'assistant', content: 'Sure.', at: 98 }, { role: 'user', content: 'And then?', at: 99 }], changed);
+    expect(first.at(-2)!.role).toBe('user');
+    expect(next.slice(0, first.length - 1)).toEqual(first.slice(0, -1));
+    expect(String(next.at(-1)!.content)).toContain('REWRITTEN');
+    expect(JSON.stringify(next.slice(0, -1))).not.toContain('Quillon Dask');
+  });
+  test('a picture, a missing newest message and a review still work', () => {
+    const last = build([{ role: 'user', content: 'hi', at: 1 }, { role: 'assistant', content: 'hey', at: 2 }] as never);
+    expect(last.at(-2)).toEqual({ role: 'user', content: '(Continue.)' });
+    expect(String(build(chat(8), blocks, { review: 'REVIEW_TASK' }).at(-1)!.content)).toMatch(/Quillon Dask[\s\S]*REVIEW_TASK/);
+  });
+  test('only GPT models get it', () => {
+    expect(['openai/gpt-6.3-astra', 'gpt-6-luna', 'chatgpt-6'].every(notebookLast)).toBe(true);
+    expect(['anthropic/claude-opus-5.6', 'deepseek/deepseek-v4', 'zai/glm-5.1'].some(notebookLast)).toBe(false);
   });
 });

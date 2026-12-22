@@ -62,6 +62,8 @@ export function writingOpeners(session: Session): boolean {
  * and charge about a tenth to read it again. Only switched on where it's known to work; other providers may reject the markers.
  * The hour-long cache costs a bit more to write but survives a break, which fits how long a Paige session runs.
  */
+/** GPT models cache up to the end of the newest user message, so the notebook has to come after it. */
+export const notebookLast = (model: string) => /(?:^|\/)(?:chatgpt|gpt)-/i.test(model);
 export function cacheFor(provider: string, model: string): '5m' | '1h' | undefined {
   if (!/claude|anthropic/i.test(model)) return undefined;
   if (provider === 'openrouter') return '1h';
@@ -847,7 +849,7 @@ export function setupBackend(api: SpindleAPI) {
               { role: 'user', content: JSON.stringify({ interrupted: !!recap.cut, reply: coverReply(recap.content, current) }) },
             ] : buildMessages({
               review: review ? reviewRules(review, reviewBlocks, withPreset) : four ? OPENING_RULES : undefined,
-              cache: cacheFor(connection.provider, connection.model), mode: current.mode, blocks: reviewBlocks, turns, audit,
+              cache: cacheFor(connection.provider, connection.model), notebookLast: notebookLast(connection.model), mode: current.mode, blocks: reviewBlocks, turns, audit,
               perspective: review ? undefined : await perspectiveFor(false).catch(() => perspectiveRule(FALLBACK_POV, 'default')),
               fixing: current.source?.name, aboutMe: settings.aboutMe,
               roleplay: (!review || review === 'learn') && current.roleplay?.on ? (await readRoleplay(current)).text : undefined,
@@ -983,7 +985,7 @@ export function setupBackend(api: SpindleAPI) {
         const task = step.kind === 'plan' ? planTask(current.blocks) : step.kind === 'write' ? writeTask(step.want) : '';
         const openings = step.kind === 'write' && step.want.some(w => w.type === 'First message');
         const messages = step.kind === 'check' ? checkMessages(current.blocks) : buildMessages({
-          review: task, cache: cacheFor(connection.provider, connection.model), mode: current.mode, blocks: current.blocks,
+          review: task, cache: cacheFor(connection.provider, connection.model), notebookLast: notebookLast(connection.model), mode: current.mode, blocks: current.blocks,
           turns: await withPicture(current.turns), aboutMe: settings.aboutMe,
           perspective: openings ? await perspectiveFor(false).catch(() => perspectiveRule(FALLBACK_POV, 'default')) : undefined,
         });
